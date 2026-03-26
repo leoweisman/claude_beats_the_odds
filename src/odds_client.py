@@ -179,11 +179,6 @@ class OddsClient:
             self.credits_used = int(used)
         if remaining is not None:
             self.credits_remaining = int(remaining)
-            # Warn if credits are getting low (below 20% of a typical monthly budget)
-            if self.credits_remaining < 4000:
-                logger.warning(
-                    "API credits running low! %d remaining.", self.credits_remaining
-                )
 
     def _filter_bookmakers(
         self, games: list[dict], target_bookmakers: set[str]
