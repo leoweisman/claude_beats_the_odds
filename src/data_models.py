@@ -1,0 +1,115 @@
+"""
+Pydantic data models for the CFB Betting Analysis Agent.
+
+Defines structured types for games, picks, and weekly reports.
+All models include a 'sport' field to support multi-sport analysis.
+"""
+
+import uuid
+from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+class Game(BaseModel):
+    """A single game with odds data from The-Odds-API."""
+
+    game_id: str = Field(description="Unique game ID from The-Odds-API")
+    sport: str = Field(description="Sport key: 'ncaaf', 'ncaab', or 'ncaaw'")
+    week: int = Field(description="Week number (0 for bowl/tournament games)")
+    season: int = Field(description="Season year (e.g., 2026)")
+    home_team: str = Field(description="Home team name")
+    away_team: str = Field(description="Away team name")
+    commence_time: datetime = Field(description="Game start time (UTC)")
+    odds_snapshot: dict = Field(
+        default_factory=dict,
+        description="Raw odds data at time of analysis, keyed by bookmaker",
+    )
+    closing_odds: Optional[dict] = Field(
+        default=None,
+        description="Odds at kickoff — filled in during post-mortem",
+    )
+
+
+class Pick(BaseModel):
+    """A single betting pick with full reasoning and metadata."""
+
+    pick_id: str = Field(
+        default_factory=lambda: str(uuid.uuid4()),
+        description="Unique pick ID (UUID)",
+    )
+    game_id: str = Field(description="References Game.game_id")
+    sport: str = Field(description="Sport key: 'ncaaf', 'ncaab', or 'ncaaw'")
+    week: int = Field(description="Week number")
+    season: int = Field(description="Season year")
+    home_team: str = Field(description="Home team name")
+    away_team: str = Field(description="Away team name")
+    timestamp: datetime = Field(
+        default_factory=datetime.utcnow,
+        description="When the pick was made (UTC)",
+    )
+    pull_timing: str = Field(
+        default="standard",
+        description="'standard' (Thu/Fri) or 'early_pull'",
+    )
+    bet_type: str = Field(description="'spread', 'total', or 'moneyline'")
+    selection: str = Field(
+        description="Human-readable selection, e.g. 'Illinois -3.5', 'Over 47.5', 'TCU ML'"
+    )
+    odds: int = Field(description="American odds at time of pick (e.g., -110, +150)")
+    bookmaker: str = Field(
+        default="",
+        description="Which bookmaker the odds came from",
+    )
+    unit_size: float = Field(description="Bet size in units (0.25 to 2.0)")
+    confidence: str = Field(
+        description="Confidence level: 'low', 'medium', 'high', 'very_high', or 'max'"
+    )
+    reasoning: str = Field(description="Full text reasoning from Claude")
+    key_factors: list[str] = Field(
+        default_factory=list,
+        description="Bullet-point summary of key factors",
+    )
+    data_sources: list[str] = Field(
+        default_factory=list,
+        description="URLs / sources consulted during analysis",
+    )
+    model_version: str = Field(
+        default="claude-opus-4-6",
+        description="Claude model version used for analysis",
+    )
+    closing_odds: Optional[int] = Field(
+        default=None,
+        description="Closing line odds — filled in post-mortem",
+    )
+    result: Optional[str] = Field(
+        default=None,
+        description="'win', 'loss', or 'push' — filled in post-mortem",
+    )
+    pnl_units: Optional[float] = Field(
+        default=None,
+        description="Profit/loss in units — filled in post-mortem",
+    )
+
+
+class WeeklyReport(BaseModel):
+    """Summary of a week's picks and performance."""
+
+    week: int
+    season: int
+    sport: str = Field(default="ncaaf", description="Sport key")
+    total_picks: int = Field(default=0)
+    record: str = Field(
+        default="0-0-0",
+        description="W-L-P record string, e.g. '5-3-0'",
+    )
+    weekly_pnl: float = Field(default=0.0, description="Profit/loss in units this week")
+    season_pnl: float = Field(
+        default=0.0, description="Cumulative season profit/loss in units"
+    )
+    avg_clv: Optional[float] = Field(
+        default=None,
+        description="Average closing line value for the week",
+    )
+    picks: list[Pick] = Field(default_factory=list)
