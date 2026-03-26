@@ -1,0 +1,316 @@
+"""
+The-Odds-API client for the CFB Betting Analysis Agent.
+
+Fetches odds data, filters to configured bookmakers, tracks API credit
+usage, and saves raw response snapshots to disk.
+"""
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+import requests
+
+from src.config_loader import PROJECT_ROOT, get_bookmakers, get_markets, get_sport_key
+
+logger = logging.getLogger(__name__)
+
+# Where raw API responses are saved
+SNAPSHOTS_DIR = PROJECT_ROOT / "data" / "odds_snapshots"
+
+
+class OddsClient:
+    """
+    Wrapper around The-Odds-API v4.
+
+    Handles fetching odds, filtering bookmakers, tracking credit usage,
+    and saving raw snapshots.
+    """
+
+    def __init__(self, config: dict):
+        """
+        Initialize the odds client.
+
+        Args:
+            config: Loaded config dictionary (from config_loader.load_config).
+        """
+        self.api_key = config["odds_api"]["api_key"]
+        self.base_url = config["odds_api"]["base_url"]
+        self.region = config["odds_api"].get("bookmaker_regions", "us")
+        self.odds_format = config["odds_api"].get("odds_format", "american")
+        self.config = config
+
+        # Credit tracking — updated from API response headers
+        self.credits_used: Optional[int] = None
+        self.credits_remaining: Optional[int] = None
+
+    def fetch_odds(
+        self,
+        sport_alias: str,
+        markets: list[str] | None = None,
+        bookmakers: list[str] | None = None,
+        save_snapshot: bool = True,
+    ) -> list[dict[str, Any]]:
+        """
+        Fetch current odds for all available games in the given sport.
+
+        Args:
+            sport_alias: Short sport name ('ncaaf', 'ncaab', 'ncaaw').
+            markets: Markets to fetch. Defaults to config value (spreads, totals, h2h).
+            bookmakers: Bookmaker keys to filter to. Defaults to config value.
+            save_snapshot: Whether to save the raw response as a JSON snapshot.
+
+        Returns:
+            List of game dicts with odds filtered to only the configured bookmakers.
+        """
+        sport_key = get_sport_key(self.config, sport_alias)
+        markets = markets or get_markets(self.config)
+        target_bookmakers = set(bookmakers or get_bookmakers(self.config))
+
+        # The-Odds-API v4 endpoint
+        url = f"{self.base_url}/sports/{sport_key}/odds"
+        params = {
+            "apiKey": self.api_key,
+            "regions": self.region,
+            "markets": ",".join(markets),
+            "oddsFormat": self.odds_format,
+        }
+
+        logger.info(
+            "Fetching odds: sport=%s, markets=%s, region=%s",
+            sport_key,
+            ",".join(markets),
+            self.region,
+        )
+
+        try:
+            response = requests.get(url, params=params, timeout=30)
+            response.raise_for_status()
+        except requests.exceptions.Timeout:
+            logger.error("API request timed out for %s", sport_key)
+            raise
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else "unknown"
+            if status == 401:
+                logger.error("Invalid API key. Check your config.yaml.")
+            elif status == 429:
+                logger.error("Rate limited by The-Odds-API. Wait and try again.")
+            elif status == 422:
+                logger.error(
+                    "Invalid request — sport key '%s' may not exist or season is inactive.",
+                    sport_key,
+                )
+            else:
+                logger.error("HTTP error %s fetching odds: %s", status, e)
+            raise
+        except requests.exceptions.RequestException as e:
+            logger.error("Network error fetching odds: %s", e)
+            raise
+
+        # Update credit tracking from response headers
+        self._update_credits(response.headers)
+
+        raw_games = response.json()
+        logger.info(
+            "Received %d games from API (credits remaining: %s)",
+            len(raw_games),
+            self.credits_remaining,
+        )
+
+        # Filter bookmakers in the response to only include our configured set
+        filtered_games = self._filter_bookmakers(raw_games, target_bookmakers)
+
+        # Save snapshot
+        if save_snapshot:
+            self._save_snapshot(sport_alias, filtered_games)
+
+        return filtered_games
+
+    def fetch_scores(
+        self,
+        sport_alias: str,
+        days_from: int = 3,
+    ) -> list[dict[str, Any]]:
+        """
+        Fetch recent scores/results for completed games.
+
+        Args:
+            sport_alias: Short sport name ('ncaaf', 'ncaab', 'ncaaw').
+            days_from: How many days back to fetch scores (default 3).
+
+        Returns:
+            List of game score dicts from the API.
+        """
+        sport_key = get_sport_key(self.config, sport_alias)
+        url = f"{self.base_url}/sports/{sport_key}/scores"
+        params = {
+            "apiKey": self.api_key,
+            "daysFrom": days_from,
+        }
+
+        logger.info("Fetching scores: sport=%s, days_from=%d", sport_key, days_from)
+
+        try:
+            response = requests.get(url, params=params, timeout=30)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            logger.error("Error fetching scores: %s", e)
+            raise
+
+        self._update_credits(response.headers)
+        return response.json()
+
+    def get_remaining_credits(self) -> Optional[int]:
+        """
+        Return the last-known remaining API credits.
+
+        Returns None if no API call has been made yet in this session.
+        """
+        return self.credits_remaining
+
+    def _update_credits(self, headers: dict) -> None:
+        """Parse credit usage from API response headers."""
+        used = headers.get("x-requests-used")
+        remaining = headers.get("x-requests-remaining")
+
+        if used is not None:
+            self.credits_used = int(used)
+        if remaining is not None:
+            self.credits_remaining = int(remaining)
+            # Warn if credits are getting low (below 20% of a typical monthly budget)
+            if self.credits_remaining < 4000:
+                logger.warning(
+                    "API credits running low! %d remaining.", self.credits_remaining
+                )
+
+    def _filter_bookmakers(
+        self, games: list[dict], target_bookmakers: set[str]
+    ) -> list[dict]:
+        """
+        Filter each game's bookmakers to only include our configured set.
+
+        Args:
+            games: Raw game list from the API.
+            target_bookmakers: Set of bookmaker keys to keep.
+
+        Returns:
+            Same game list, but with each game's bookmakers filtered.
+        """
+        filtered = []
+        for game in games:
+            game_copy = dict(game)
+            if "bookmakers" in game_copy:
+                game_copy["bookmakers"] = [
+                    bm
+                    for bm in game_copy["bookmakers"]
+                    if bm.get("key") in target_bookmakers
+                ]
+            filtered.append(game_copy)
+        return filtered
+
+    def _save_snapshot(self, sport_alias: str, games: list[dict]) -> Path:
+        """
+        Save raw API response data as a timestamped JSON file.
+
+        Args:
+            sport_alias: Short sport name for the filename.
+            games: Filtered game data to save.
+
+        Returns:
+            Path to the saved snapshot file.
+        """
+        SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        filename = f"{sport_alias}_{timestamp}.json"
+        filepath = SNAPSHOTS_DIR / filename
+
+        snapshot = {
+            "sport": sport_alias,
+            "fetched_at": datetime.utcnow().isoformat(),
+            "credits_remaining": self.credits_remaining,
+            "game_count": len(games),
+            "games": games,
+        }
+
+        with open(filepath, "w") as f:
+            json.dump(snapshot, f, indent=2, default=str)
+
+        logger.info("Saved odds snapshot to %s", filepath)
+        return filepath
+
+
+def format_odds_display(games: list[dict], sport: str = "ncaaf") -> str:
+    """
+    Format game odds into a clean, readable CLI display.
+
+    Args:
+        games: List of game dicts (filtered, from fetch_odds).
+        sport: Sport alias for display header.
+
+    Returns:
+        Formatted string ready to print.
+    """
+    if not games:
+        return f"No games found for {sport}."
+
+    lines = []
+    lines.append(f"\n{'='*70}")
+    lines.append(f"  CURRENT ODDS — {sport.upper()}  ({len(games)} games)")
+    lines.append(f"{'='*70}")
+
+    for game in games:
+        home = game.get("home_team", "???")
+        away = game.get("away_team", "???")
+        commence = game.get("commence_time", "")
+        lines.append(f"\n  {away} @ {home}")
+
+        if commence:
+            try:
+                dt = datetime.fromisoformat(commence.replace("Z", "+00:00"))
+                lines.append(f"  Kickoff: {dt.strftime('%a %b %d, %I:%M %p UTC')}")
+            except (ValueError, AttributeError):
+                lines.append(f"  Kickoff: {commence}")
+
+        bookmakers = game.get("bookmakers", [])
+        if not bookmakers:
+            lines.append("  (no odds available from configured bookmakers)")
+            continue
+
+        # Display odds by market type
+        for bm in bookmakers:
+            bm_name = bm.get("title", bm.get("key", "???"))
+            for market in bm.get("markets", []):
+                market_key = market.get("key", "")
+                outcomes = market.get("outcomes", [])
+
+                if market_key == "spreads":
+                    for o in outcomes:
+                        name = o.get("name", "")
+                        point = o.get("point", "")
+                        price = o.get("price", "")
+                        sign = "+" if isinstance(point, (int, float)) and point > 0 else ""
+                        lines.append(
+                            f"    {bm_name:12s} | Spread: {name} {sign}{point} ({price:+d})"
+                        )
+
+                elif market_key == "totals":
+                    for o in outcomes:
+                        name = o.get("name", "")  # Over / Under
+                        point = o.get("point", "")
+                        price = o.get("price", "")
+                        lines.append(
+                            f"    {bm_name:12s} | Total:  {name} {point} ({price:+d})"
+                        )
+
+                elif market_key == "h2h":
+                    for o in outcomes:
+                        name = o.get("name", "")
+                        price = o.get("price", "")
+                        lines.append(
+                            f"    {bm_name:12s} | ML:     {name} ({price:+d})"
+                        )
+
+    lines.append(f"\n{'='*70}\n")
+    return "\n".join(lines)
