@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import logging
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -91,14 +92,18 @@ def find_matching_game(
     Returns:
         Matching game dict, or None if no match found.
     """
-    t1 = team1.lower()
-    t2 = team2.lower()
+    def normalize(s: str) -> str:
+        """Lowercase and strip punctuation for fuzzy matching."""
+        return re.sub(r"[^a-z0-9 ]", "", s.lower())
+
+    t1 = normalize(team1)
+    t2 = normalize(team2)
 
     for game in games:
-        home = game.get("home_team", "").lower()
-        away = game.get("away_team", "").lower()
+        home = normalize(game.get("home_team", ""))
+        away = normalize(game.get("away_team", ""))
 
-        # Check if both teams are represented in this game
+        # Check if both search terms appear across the two team names
         teams = [home, away]
         t1_match = any(t1 in team for team in teams)
         t2_match = any(t2 in team for team in teams)
