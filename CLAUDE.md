@@ -1,0 +1,112 @@
+# CLAUDE.md — CFB Betting Analysis Agent
+
+## Project Summary
+
+This is a college football betting analysis system that uses Claude (via Claude Code) to evaluate weekly matchups, generate picks against real sportsbook odds, and track performance. No real money is wagered — all picks are paper-traded and logged for research purposes.
+
+The operator (user) is not a professional software developer. They have limited Python experience in a data science context. Code should be clean, well-commented, and easy to follow. Error messages should be descriptive and actionable.
+
+## Git Discipline
+
+This is critical — the operator is not experienced with version control, so Claude Code must handle git proactively:
+
+- **Initialize git first**, before writing any code
+- **Commit after each working milestone** — every module, every passing test suite, every feature addition
+- **Write clear commit messages** using conventional commit format: `feat:`, `fix:`, `chore:`, `test:`, `docs:`
+- **Never make one giant commit.** Small, incremental commits are the safety net. If something breaks, we need to be able to revert to the last working state cleanly.
+- **If a build step breaks something**, explain to the operator what went wrong and offer to revert to the last commit before attempting a fix
+- **Before making large refactors**, always commit the current working state first
+
+The operator may not know git commands. If they need to do something with git, tell them the exact command to run or do it for them.
+
+## Tech Stack
+
+- **Python 3.11+** — all code is Python
+- **Pydantic** — data validation and models
+- **SQLite** — primary data store (via Python's built-in sqlite3)
+- **PyYAML** — configuration management
+- **Requests** — HTTP calls to The-Odds-API
+- **smtplib** — email notifications (built-in)
+
+## Architecture
+
+See `PROJECT_SPEC.md` for the full specification. Key points:
+
+- The weekly analysis is **manually triggered** by the operator via CLI
+- Claude Code serves as the analytical engine (the operator runs Claude Code and feeds it odds data + prompts)
+- All odds data comes from The-Odds-API (https://the-odds-api.com)
+- Picks are logged to both JSON files and a SQLite database
+- A separate post-mortem script scores picks after games complete
+
+## Key Design Principles
+
+1. **Append-only logging** — never overwrite or delete pick data
+2. **Fail gracefully** — if the API is down or a parse fails, log the error and continue with available data
+3. **Credit-conscious** — The-Odds-API has limited monthly credits; minimize redundant calls
+4. **Human-readable output** — CLI output, JSON logs, and email notifications should all be easy to read
+5. **Extensible** — this will eventually support multiple seasons and potentially other sports
+
+## File Locations
+
+- Config: `config/config.yaml` (never commit — contains API keys)
+- Config template: `config/config.example.yaml` (commit this)
+- Pick logs: `data/picks/`
+- Odds snapshots: `data/odds_snapshots/`
+- Results: `data/results/`
+- SQLite DB: `data/cfb_agent.db`
+
+## Commands
+
+```bash
+# Install dependencies
+pip install -r requirements.txt
+
+# Weekly analysis run — CFB (default sport)
+python scripts/weekly_analysis.py --week 5 --season 2026
+
+# Weekly analysis run — men's college basketball
+python scripts/weekly_analysis.py --week 0 --season 2026 --sport ncaab
+
+# Weekly analysis run (early pull)
+python scripts/weekly_analysis.py --week 5 --season 2026 --early-pull
+
+# Manual game lookup
+python scripts/manual_lookup.py "Team A" "Team B" --week 5 --season 2026
+python scripts/manual_lookup.py "St. Johns" "Duke" --sport ncaab --week 0 --season 2026
+
+# Post-mortem scoring
+python scripts/post_mortem.py --week 5 --season 2026 --with-clv
+
+# Season report
+python scripts/season_report.py --season 2026
+```
+
+## Multi-Sport Support
+
+The system supports multiple sports via The-Odds-API sport keys:
+- `ncaaf` → `americanfootball_ncaaf` (primary — college football)
+- `ncaab` → `basketball_ncaab` (men's college basketball)
+- `ncaaw` → `basketball_ncaaw` (women's college basketball)
+
+All data models, logs, and database tables include a `sport` field. Game filtering logic is sport-aware: CFB uses ranked-team scoping; basketball shows all available games.
+
+## Code Style
+
+- Use type hints throughout
+- Use Pydantic models for all data structures
+- Keep functions focused and well-documented with docstrings
+- Use logging module (not print statements) for operational output
+- Print statements are acceptable for CLI user-facing output only
+- Handle all API errors gracefully with retries where appropriate
+
+## Testing
+
+- Unit tests in `tests/` directory
+- Test P&L calculations thoroughly — this math must be correct
+- Mock API calls in tests (don't burn real credits)
+
+## Git
+
+- `.gitignore` must include: `config/config.yaml`, `data/`, `*.db`, `__pycache__/`, `.env`
+- Commit `config/config.example.yaml` as a template
+- Commit `data/.gitkeep` files to preserve directory structure

@@ -1,0 +1,60 @@
+# Copy this to config.yaml and fill in your values
+# DO NOT commit config.yaml to version control
+
+odds_api:
+  api_key: "YOUR_API_KEY_HERE"
+  base_url: "https://api.the-odds-api.com/v4"
+  sports:
+    ncaaf: "americanfootball_ncaaf"
+    ncaab: "basketball_ncaab"
+    ncaaw: "basketball_ncaaw"    # Verify this key exists — may need adjustment
+  default_sport: "ncaaf"
+  markets:
+    - "spreads"
+    - "totals"
+    - "h2h"
+  bookmakers:
+    - "fanduel"
+    - "draftkings"
+    - "betmgm"
+    - "williamhill_us"   # This is the API key for Caesars Sportsbook
+    - "fanatics"
+  # NOTE: williamhill_us (Caesars) and fanatics require a paid The-Odds-API subscription.
+  # They are NOT available on the free tier. The $30/month tier includes them.
+  bookmaker_regions: "us"   # Required API parameter — "us" covers all five books above
+  odds_format: "american"
+
+analysis:
+  default_scan_scope: "ranked"  # "ranked", "power4", "all"
+  early_season_expanded_scope: true  # Use power4 scope for weeks 0-3
+  max_deep_dives: 8
+  min_deep_dives: 3
+
+betting:
+  unit_sizes:
+    low: 0.25
+    medium: 0.5
+    high: 1.0
+    very_high: 1.5
+    max: 2.0
+  max_unit_size: 2.0
+  default_juice: -110
+
+notifications:
+  email:
+    enabled: true
+    smtp_server: "smtp.gmail.com"
+    smtp_port: 587
+    sender_email: "your.email@gmail.com"
+    sender_password: "YOUR_APP_PASSWORD"  # Gmail app password
+    recipient_emails:
+      - "your.email@gmail.com"
+
+logging:
+  log_model_version: true
+  log_full_reasoning: true
+  log_data_sources: true
+
+season:
+  year: 2026
+  week_0_start: "2026-08-29"  # Approximate — update when schedule is published
