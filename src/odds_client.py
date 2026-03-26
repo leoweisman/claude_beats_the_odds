@@ -198,6 +198,9 @@ class OddsClient:
         Returns:
             Same game list, but with each game's bookmakers filtered.
         """
+        # Track which configured bookmakers actually appear in the data
+        found_bookmakers: set[str] = set()
+
         filtered = []
         for game in games:
             game_copy = dict(game)
@@ -207,7 +210,20 @@ class OddsClient:
                     for bm in game_copy["bookmakers"]
                     if bm.get("key") in target_bookmakers
                 ]
+                for bm in game_copy["bookmakers"]:
+                    found_bookmakers.add(bm.get("key", ""))
             filtered.append(game_copy)
+
+        # Log which bookmakers were found and which are missing
+        missing = target_bookmakers - found_bookmakers
+        if found_bookmakers:
+            logger.info("Bookmakers found: %s", ", ".join(sorted(found_bookmakers)))
+        if missing:
+            logger.info(
+                "Bookmakers configured but not in API response (may require paid tier): %s",
+                ", ".join(sorted(missing)),
+            )
+
         return filtered
 
     def _save_snapshot(self, sport_alias: str, games: list[dict]) -> Path:
