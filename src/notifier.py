@@ -1,0 +1,307 @@
+"""
+Email notification system for the CFB Betting Analysis Agent.
+
+Sends pick summaries via Gmail SMTP after analysis sessions.
+Supports HTML email with plain-text fallback.
+"""
+
+import logging
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import Optional
+
+from src.data_models import Pick
+
+logger = logging.getLogger(__name__)
+
+# Sport display names
+SPORT_NAMES = {
+    "ncaaf": "CFB",
+    "ncaab": "NCAAM",
+    "ncaaw": "NCAAW",
+}
+
+
+def send_picks_email(
+    picks: list[Pick],
+    passes: list[dict] | None = None,
+    sport: str = "ncaaf",
+    week: int = 0,
+    season: int = 2026,
+    round_name: str = "",
+    config: dict | None = None,
+    dry_run: bool = False,
+) -> str:
+    """
+    Send an email summarizing this session's picks.
+
+    Args:
+        picks: List of Pick objects to include.
+        passes: List of pass dicts with 'game' and 'reason' keys.
+        sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
+        week: Week number.
+        season: Season year.
+        round_name: Optional round name (e.g., "Sweet 16") for display.
+        config: Loaded config dict with email settings.
+        dry_run: If True, return the email body without sending.
+
+    Returns:
+        The formatted email body (HTML). In dry_run mode, also prints to stdout.
+    """
+    passes = passes or []
+    sport_label = SPORT_NAMES.get(sport, sport.upper())
+    week_label = round_name if round_name else f"Week {week}"
+    subject = f"[{sport_label}] Agent Picks — {week_label}, {season}"
+
+    html_body = _build_html_body(picks, passes, sport_label, week_label, season)
+    text_body = _build_text_body(picks, passes, sport_label, week_label, season)
+
+    if dry_run:
+        print(f"\n{'='*60}")
+        print(f"  DRY RUN — Email Preview")
+        print(f"  Subject: {subject}")
+        print(f"{'='*60}")
+        print(text_body)
+        print(f"{'='*60}")
+        print(f"  (HTML version also generated — {len(html_body)} chars)")
+        print(f"{'='*60}\n")
+        return html_body
+
+    # Send for real
+    if config is None:
+        raise ValueError("Config required to send email. Pass the loaded config dict.")
+
+    email_config = config.get("notifications", {}).get("email", {})
+    if not email_config.get("enabled", False):
+        logger.info("Email notifications disabled in config.")
+        return html_body
+
+    smtp_server = email_config["smtp_server"]
+    smtp_port = email_config["smtp_port"]
+    sender = email_config["sender_email"]
+    password = email_config["sender_password"]
+    recipients = email_config["recipient_emails"]
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = ", ".join(recipients)
+
+    msg.attach(MIMEText(text_body, "plain"))
+    msg.attach(MIMEText(html_body, "html"))
+
+    try:
+        with smtplib.SMTP(smtp_server, smtp_port) as server:
+            server.starttls()
+            server.login(sender, password)
+            server.sendmail(sender, recipients, msg.as_string())
+        logger.info("Email sent to %s", ", ".join(recipients))
+    except smtplib.SMTPAuthenticationError:
+        logger.error(
+            "Email auth failed. Check your Gmail app password in config.yaml. "
+            "You need a Gmail App Password, not your regular password. "
+            "See: https://support.google.com/accounts/answer/185833"
+        )
+        raise
+    except smtplib.SMTPException as e:
+        logger.error("Failed to send email: %s", e)
+        raise
+
+    return html_body
+
+
+# ---------------------------------------------------------------------------
+# Plain-text body
+# ---------------------------------------------------------------------------
+
+def _build_text_body(
+    picks: list[Pick],
+    passes: list[dict],
+    sport_label: str,
+    week_label: str,
+    season: int,
+) -> str:
+    """Build a clean plain-text email body."""
+    lines = []
+    lines.append(f"{sport_label} Agent Picks — {week_label}, {season}")
+    lines.append("=" * 50)
+    lines.append("")
+
+    total_games = len(set(_game_key(p) for p in picks)) + len(passes)
+    total_units = sum(p.unit_size for p in picks)
+
+    lines.append(f"Games analyzed: {total_games}")
+    lines.append(f"Picks made: {len(picks)}")
+    lines.append(f"Passes: {len(passes)}")
+    lines.append(f"Total units wagered: {total_units:.2f}u")
+    lines.append("")
+
+    # Picks
+    if picks:
+        lines.append("-" * 50)
+        lines.append("PICKS")
+        lines.append("-" * 50)
+
+        for i, pick in enumerate(picks, 1):
+            lines.append("")
+            lines.append(f"  {i}. {pick.away_team} vs. {pick.home_team}")
+            lines.append(f"     {pick.bet_type.upper()}: {pick.selection}")
+            lines.append(
+                f"     {pick.bookmaker or 'Best available'} ({pick.odds:+d}) — "
+                f"{pick.unit_size}u [{pick.confidence}]"
+            )
+
+            # Brief reasoning (first 2-3 sentences)
+            brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
+            if brief:
+                lines.append(f"     {brief}")
+
+            if pick.key_factors:
+                for factor in pick.key_factors[:5]:
+                    lines.append(f"       - {factor}")
+
+    # Passes
+    if passes:
+        lines.append("")
+        lines.append("-" * 50)
+        lines.append("PASSES")
+        lines.append("-" * 50)
+
+        for p in passes:
+            lines.append(f"  {p.get('game', '???')}: {p.get('reason', 'No edge found.')}")
+
+    lines.append("")
+    lines.append("— CFB Betting Analysis Agent")
+    lines.append("")
+
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# HTML body
+# ---------------------------------------------------------------------------
+
+def _build_html_body(
+    picks: list[Pick],
+    passes: list[dict],
+    sport_label: str,
+    week_label: str,
+    season: int,
+) -> str:
+    """Build an HTML email body that reads well on mobile."""
+    total_games = len(set(_game_key(p) for p in picks)) + len(passes)
+    total_units = sum(p.unit_size for p in picks)
+
+    # Confidence → color mapping
+    conf_colors = {
+        "low": "#888888",
+        "medium": "#2196F3",
+        "high": "#4CAF50",
+        "very_high": "#FF9800",
+        "max": "#f44336",
+    }
+
+    picks_html = ""
+    for pick in picks:
+        color = conf_colors.get(pick.confidence, "#333333")
+
+        factors_html = ""
+        if pick.key_factors:
+            factors_html = "<ul style='margin:4px 0 0 0;padding-left:20px;'>"
+            for f in pick.key_factors[:5]:
+                factors_html += f"<li style='margin:2px 0;'>{_esc(f)}</li>"
+            factors_html += "</ul>"
+
+        brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
+        reasoning_html = f"<p style='margin:6px 0 0 0;color:#555;font-size:14px;'>{_esc(brief)}</p>" if brief else ""
+
+        picks_html += f"""
+        <div style="border:1px solid #ddd;border-radius:8px;padding:14px;margin-bottom:12px;background:#fafafa;">
+            <div style="font-size:15px;font-weight:bold;color:#333;">
+                {_esc(pick.away_team)} vs. {_esc(pick.home_team)}
+            </div>
+            <div style="margin-top:6px;">
+                <span style="background:{color};color:white;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:bold;">
+                    {pick.confidence.upper()}
+                </span>
+                <span style="margin-left:8px;font-size:15px;font-weight:bold;">
+                    {_esc(pick.selection)}
+                </span>
+            </div>
+            <div style="margin-top:4px;font-size:14px;color:#555;">
+                {pick.bet_type.upper()} — {_esc(pick.bookmaker) or 'Best available'}
+                ({pick.odds:+d}) — {pick.unit_size}u
+            </div>
+            {reasoning_html}
+            {factors_html}
+        </div>
+        """
+
+    passes_html = ""
+    if passes:
+        passes_html = "<h3 style='color:#888;margin-top:20px;'>Passes</h3>"
+        for p in passes:
+            passes_html += f"""
+            <div style="padding:8px 0;border-bottom:1px solid #eee;color:#777;font-size:14px;">
+                <strong>{_esc(p.get('game', '???'))}</strong>: {_esc(p.get('reason', 'No edge found.'))}
+            </div>
+            """
+
+    html = f"""\
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:600px;margin:0 auto;padding:16px;color:#333;">
+    <h2 style="margin:0 0 4px 0;">{sport_label} Agent Picks</h2>
+    <p style="margin:0 0 16px 0;color:#777;font-size:14px;">
+        {week_label}, {season}
+    </p>
+
+    <div style="background:#f0f4f8;border-radius:8px;padding:12px;margin-bottom:20px;font-size:14px;">
+        <strong>Games analyzed:</strong> {total_games} &nbsp;|&nbsp;
+        <strong>Picks:</strong> {len(picks)} &nbsp;|&nbsp;
+        <strong>Passes:</strong> {len(passes)} &nbsp;|&nbsp;
+        <strong>Total units:</strong> {total_units:.2f}u
+    </div>
+
+    {picks_html}
+    {passes_html}
+
+    <p style="margin-top:24px;color:#aaa;font-size:12px;">
+        — CFB Betting Analysis Agent
+    </p>
+</body>
+</html>"""
+
+    return html
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _game_key(pick: Pick) -> str:
+    """Unique key for a game from a pick."""
+    return f"{pick.away_team}@{pick.home_team}"
+
+
+def _truncate_reasoning(reasoning: str, max_sentences: int = 3) -> str:
+    """Extract the first N sentences from reasoning text."""
+    if not reasoning:
+        return ""
+    sentences = reasoning.replace("\n", " ").split(". ")
+    truncated = ". ".join(sentences[:max_sentences])
+    if not truncated.endswith("."):
+        truncated += "."
+    return truncated
+
+
+def _esc(text: str) -> str:
+    """Basic HTML escaping."""
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
