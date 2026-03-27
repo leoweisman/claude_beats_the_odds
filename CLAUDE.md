@@ -61,23 +61,32 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 # Install dependencies
 pip install -r requirements.txt
 
-# Weekly analysis run — CFB (default sport)
+# --- March Madness / Tournament Analysis (primary workflow) ---
+
+# Pull odds and generate analysis plan for tonight's games
+python scripts/run_analysis.py --sports ncaab ncaaw --round "Sweet 16" --season 2026
+
+# With seeds file
+python scripts/run_analysis.py --sports ncaab --round "Sweet 16" --season 2026 --seeds data/seeds.json
+
+# --- Email ---
+
+# Preview pick summary email (dry run)
+python scripts/send_picks_email.py --week 0 --season 2026 --sport ncaab --round "Sweet 16" --dry-run
+
+# Send pick summary email
+python scripts/send_picks_email.py --week 0 --season 2026 --sport ncaab --round "Sweet 16"
+
+# --- Manual game lookup ---
+python scripts/manual_lookup.py "St. Johns" "Duke" --sport ncaab --odds-only
+
+# --- Weekly analysis run — CFB (default sport) ---
 python scripts/weekly_analysis.py --week 5 --season 2026
 
-# Weekly analysis run — men's college basketball
-python scripts/weekly_analysis.py --week 0 --season 2026 --sport ncaab
-
-# Weekly analysis run (early pull)
-python scripts/weekly_analysis.py --week 5 --season 2026 --early-pull
-
-# Manual game lookup
-python scripts/manual_lookup.py "Team A" "Team B" --week 5 --season 2026
-python scripts/manual_lookup.py "St. Johns" "Duke" --sport ncaab --week 0 --season 2026
-
-# Post-mortem scoring
+# --- Post-mortem scoring ---
 python scripts/post_mortem.py --week 5 --season 2026 --with-clv
 
-# Season report
+# --- Season report ---
 python scripts/season_report.py --season 2026
 ```
 
@@ -89,6 +98,105 @@ The system supports multiple sports via The-Odds-API sport keys:
 - `ncaaw` → `basketball_ncaaw` (women's college basketball)
 
 All data models, logs, and database tables include a `sport` field. Game filtering logic is sport-aware: CFB uses ranked-team scoping; basketball shows all available games.
+
+## March Madness Analysis Workflow
+
+When the operator asks you to analyze tonight's March Madness games (or similar), follow this end-to-end workflow. You are the analyst — you do the research and make the picks.
+
+### Step 1: Pull odds and generate the analysis plan
+
+Run the orchestration script. Include `ncaaw` if the operator wants women's games too. The operator will tell you the round name and which sports to include. If they provide a seeds file, pass it with `--seeds`.
+
+```bash
+source venv/bin/activate
+python scripts/run_analysis.py --sports ncaab ncaaw --round "Sweet 16" --season 2026
+```
+
+This pulls live odds, filters to today's games, and writes `data/analysis_plan.md` with a full prompt for each game. Read that file — it contains the games and odds tables.
+
+### Step 2: Analyze each game
+
+Read `data/analysis_plan.md`. For each game listed:
+
+1. **Use web search** to research both teams — recent performance, injuries, advanced stats (KenPom/NET for men's, HerHoopStats/NET for women's), tournament results so far.
+2. **Work through the analysis framework** in the prompt: team performance, key stats, personnel, matchup dynamics, situational factors, and market analysis.
+3. **Produce a PICK or PASS** for each bet type (spread, total, moneyline) using the exact structured output format:
+
+```
+---
+GAME: Away Team vs. Home Team
+BET_TYPE: spread | total | moneyline
+SELECTION: Team +2.5
+BOOK: FanDuel
+ODDS: -110
+CONFIDENCE: low | medium | high | very_high
+UNITS: 0.25 | 0.5 | 1.0 | 1.5 | 2.0
+KEY_FACTORS:
+- factor 1
+- factor 2
+- factor 3
+PRIMARY_RISK: one sentence
+SOURCES: url1, url2
+REASONING: 2-3 paragraph explanation
+---
+```
+
+For passes:
+```
+---
+GAME: Away Team vs. Home Team
+BET_TYPE: spread | total | moneyline
+PASS: One sentence explaining why there's no value.
+---
+```
+
+**Important analysis guidelines:**
+- Do NOT force picks. Passing is valid and valuable.
+- Be specific about which sportsbook has the best line.
+- Reference the actual odds from the odds table — don't guess.
+- Total weekly exposure should generally not exceed 10-12 units across all games.
+- Max 2.0 units per pick. No more than 2 picks at "very_high" confidence per session.
+
+### Step 3: Parse and log all picks
+
+After completing all analyses, collect ALL the structured pick/pass blocks from your analysis output and parse them:
+
+```python
+from src.pick_parser import parse_analysis_output
+from src.pick_logger import log_picks
+
+# Paste or reference all structured output blocks
+analysis_text = """..."""  # All --- delimited blocks
+
+picks, passes = parse_analysis_output(
+    analysis_text,
+    sport="ncaab",  # or "ncaaw" — parse each sport separately
+    week=0,
+    season=2026,
+)
+
+log_picks(picks)
+```
+
+Do this for each sport analyzed. Confirm to the operator how many picks were logged.
+
+### Step 4: Send the email
+
+```bash
+python scripts/send_picks_email.py --week 0 --season 2026 --sport ncaab --round "Sweet 16"
+```
+
+If the operator hasn't configured email yet, use `--dry-run` to show them the formatted summary instead.
+
+If both men's and women's picks were logged, send separate emails per sport or inform the operator and let them choose.
+
+### Quick-start one-liner for the operator
+
+The operator can trigger this entire workflow by telling you something like:
+
+> "Analyze tonight's Sweet 16 games — men's and women's. Pull the odds, research each game, make picks, and email me the summary."
+
+You should then execute Steps 1-4 autonomously, checking in with the operator only if you need seeds or if there are ambiguities about which games to analyze.
 
 ## Code Style
 
