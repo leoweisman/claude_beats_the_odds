@@ -143,3 +143,188 @@ REASONING: Huge value.
 """
     picks, _ = parse_analysis_output(text)
     assert picks[0].unit_size == 2.0
+
+
+# ─── Parsing against real odds data ──────────────────────────────────
+#
+# When the session's odds data is passed in, each pick is tied to the
+# real game and checked against what the book was actually offering.
+
+from datetime import datetime, timezone
+
+from src.pick_parser import parse_analysis
+
+
+def _book(key, title, home_spread, home_price, away_price, total, over, under, home_ml, away_ml,
+          home="Georgia Bulldogs", away="Auburn Tigers"):
+    """Build one bookmaker's odds for a test game (Auburn @ Georgia by default)."""
+    return {
+        "key": key,
+        "title": title,
+        "markets": [
+            {"key": "spreads", "outcomes": [
+                {"name": home, "price": home_price, "point": home_spread},
+                {"name": away, "price": away_price, "point": -home_spread},
+            ]},
+            {"key": "totals", "outcomes": [
+                {"name": "Over", "price": over, "point": total},
+                {"name": "Under", "price": under, "point": total},
+            ]},
+            {"key": "h2h", "outcomes": [
+                {"name": home, "price": home_ml},
+                {"name": away, "price": away_ml},
+            ]},
+        ],
+    }
+
+
+GAMES = [
+    {
+        "id": "evt_auburn_georgia",
+        "commence_time": "2026-10-03T19:30:00Z",
+        "home_team": "Georgia Bulldogs",
+        "away_team": "Auburn Tigers",
+        "bookmakers": [
+            _book("fanduel", "FanDuel", -10.5, -110, -110, 47.5, -105, -115, -400, 310),
+            _book("williamhill_us", "Caesars", -10.0, -115, -105, 48.0, -110, -110, -410, 320),
+        ],
+    },
+    {
+        "id": "evt_gt_clemson",
+        "commence_time": "2026-10-03T23:00:00Z",
+        "home_team": "Clemson Tigers",
+        "away_team": "Georgia Tech Yellow Jackets",
+        "bookmakers": [
+            _book("fanduel", "FanDuel", -3.5, -110, -110, 55.5, -110, -110, -170, 145,
+                  home="Clemson Tigers", away="Georgia Tech Yellow Jackets"),
+        ],
+    },
+]
+
+
+def _block(game="Auburn Tigers at Georgia Bulldogs", bet_type="spread",
+           selection="Auburn Tigers +10.5", book="FanDuel", odds="-110"):
+    """Build one structured pick block."""
+    return f"""
+---
+GAME: {game}
+BET_TYPE: {bet_type}
+SELECTION: {selection}
+BOOK: {book}
+ODDS: {odds}
+CONFIDENCE: medium
+UNITS: 0.5
+KEY_FACTORS:
+- a factor
+PRIMARY_RISK: a risk
+SOURCES: espn.com
+REASONING: Some reasoning.
+---
+"""
+
+
+def _parse(text):
+    return parse_analysis(text, sport="ncaaf", week=5, season=2026, games=GAMES,
+                          model_version="claude-test-model")
+
+
+class TestMatchingToGames:
+    def test_pick_gets_real_game_id_kickoff_and_canonical_names(self):
+        result = _parse(_block())
+        assert result.errors == []
+        pick = result.picks[0]
+        assert pick.game_id == "evt_auburn_georgia"
+        assert pick.commence_time == datetime(2026, 10, 3, 19, 30, tzinfo=timezone.utc)
+        assert pick.home_team == "Georgia Bulldogs"
+        assert pick.away_team == "Auburn Tigers"
+        assert pick.model_version == "claude-test-model"
+
+    def test_short_names_and_reversed_order_still_match(self):
+        result = _parse(_block(game="Georgia vs. Auburn", selection="Auburn +10.5"))
+        assert result.errors == []
+        pick = result.picks[0]
+        # Home/away come from the odds data, not from the order written
+        assert pick.home_team == "Georgia Bulldogs"
+        assert pick.selection_side == "away"
+
+    def test_georgia_is_not_confused_with_georgia_tech(self):
+        result = _parse(_block(game="Georgia Tech at Clemson", selection="Clemson -3.5"))
+        assert result.errors == []
+        assert result.picks[0].game_id == "evt_gt_clemson"
+        assert result.picks[0].selection_side == "home"
+
+    def test_unknown_game_is_rejected(self):
+        result = _parse(_block(game="Alabama at LSU", selection="LSU -3.5"))
+        assert result.picks == []
+        assert "does not match" in result.errors[0]
+
+    def test_pass_gets_game_id(self):
+        text = "\n---\nGAME: Auburn at Georgia\nBET_TYPE: total\nPASS: Fair number.\n---\n"
+        result = _parse(text)
+        assert result.passes[0]["game_id"] == "evt_auburn_georgia"
+
+
+class TestSideAndLine:
+    def test_spread_favorite(self):
+        pick = _parse(_block(selection="Georgia Bulldogs -10.5")).picks[0]
+        assert (pick.selection_side, pick.line) == ("home", -10.5)
+
+    def test_spread_underdog(self):
+        pick = _parse(_block()).picks[0]
+        assert (pick.selection_side, pick.line) == ("away", 10.5)
+
+    def test_total(self):
+        pick = _parse(_block(bet_type="total", selection="Under 47.5", odds="-115")).picks[0]
+        assert (pick.selection_side, pick.line) == ("under", 47.5)
+
+    def test_moneyline(self):
+        pick = _parse(_block(bet_type="moneyline", selection="Auburn Tigers ML", odds="+310")).picks[0]
+        assert (pick.selection_side, pick.line, pick.odds) == ("away", None, 310)
+
+    def test_caesars_is_matched_by_display_name(self):
+        pick = _parse(_block(selection="Auburn +10", book="Caesars", odds="-105")).picks[0]
+        assert pick.bookmaker == "Caesars"
+        assert pick.bookmaker_key == "williamhill_us"
+        assert pick.line == 10.0
+
+
+class TestOddsChecks:
+    """A pick must be at a line and price the book was really offering."""
+
+    def test_wrong_price_is_rejected(self):
+        result = _parse(_block(odds="-105"))
+        assert result.picks == []
+        assert "FanDuel is offering Auburn Tigers +10.5 (-110)" in result.errors[0]
+
+    def test_wrong_line_is_rejected(self):
+        result = _parse(_block(selection="Auburn Tigers +11.5"))
+        assert result.picks == []
+        assert "not Auburn Tigers +11.5 (-110)" in result.errors[0]
+
+    def test_line_from_a_different_book_is_rejected(self):
+        # +10 (-105) is the Caesars number, not FanDuel's
+        result = _parse(_block(selection="Auburn Tigers +10", odds="-105"))
+        assert result.picks == []
+
+    def test_book_without_odds_is_rejected(self):
+        result = _parse(_block(book="DraftKings"))
+        assert result.picks == []
+        assert "has no odds for this game" in result.errors[0]
+
+    def test_bad_bet_type_is_rejected(self):
+        result = _parse(_block(bet_type="team total"))
+        assert result.picks == []
+        assert "BET_TYPE" in result.errors[0]
+
+    def test_one_bad_pick_does_not_block_the_good_ones(self):
+        text = _block() + _block(bet_type="total", selection="Over 99.5")
+        result = _parse(text)
+        assert len(result.picks) == 1
+        assert len(result.errors) == 1
+
+
+def test_without_odds_data_side_and_line_are_still_filled_in():
+    picks, _ = parse_analysis_output(SAMPLE_OUTPUT, sport="ncaab", week=0, season=2026)
+    assert (picks[0].selection_side, picks[0].line) == ("away", 2.5)
+    assert (picks[1].selection_side, picks[1].line) == ("under", 139.5)
+    assert picks[0].game_id.startswith("manual_")

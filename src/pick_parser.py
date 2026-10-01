@@ -26,29 +26,59 @@ GAME: Away Team vs. Home Team
 BET_TYPE: spread
 PASS: No value found.
 ---
+
+When the odds data for the session is passed in (the `games` argument),
+every pick is also tied to the real game from The-Odds-API and checked
+against that game's odds: the book must exist, and the line and price
+must be what that book was actually offering. A pick that fails any
+check is rejected and reported as an error instead of being logged.
 """
 
 import logging
 import re
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 from src.data_models import Pick
+from src.team_names import match_strength, normalize_name, pick_side
 
 logger = logging.getLogger(__name__)
 
+VALID_BET_TYPES = {"spread", "total", "moneyline"}
+VALID_CONFIDENCE = {"low", "medium", "high", "very_high", "max"}
 
-def parse_analysis_output(
+# Which The-Odds-API market holds each bet type
+MARKET_KEYS = {"spread": "spreads", "total": "totals", "moneyline": "h2h"}
+
+
+@dataclass
+class ParseResult:
+    """Everything found in one piece of analysis output."""
+
+    picks: list[Pick] = field(default_factory=list)
+    passes: list[dict] = field(default_factory=list)
+    # One human-readable message per pick block that was rejected
+    errors: list[str] = field(default_factory=list)
+
+
+class PickError(Exception):
+    """A pick block could not be turned into a valid pick. The message says why."""
+
+
+def parse_analysis(
     text: str,
     sport: str = "ncaab",
     week: int = 0,
     season: int = 2026,
+    games: list[dict[str, Any]] | None = None,
     game_id: str = "",
     pull_timing: str = "standard",
-) -> tuple[list[Pick], list[dict]]:
+    model_version: str = "unknown",
+) -> ParseResult:
     """
-    Parse Claude's structured analysis output into Pick objects and passes.
+    Parse Claude's structured analysis output into picks, passes, and errors.
 
     Looks for --- delimited blocks containing GAME/BET_TYPE/SELECTION/etc.
     fields or GAME/BET_TYPE/PASS fields.
@@ -58,14 +88,17 @@ def parse_analysis_output(
         sport: Sport alias.
         week: Week number.
         season: Season year.
-        game_id: Game ID from The-Odds-API (if known).
-        pull_timing: 'standard' or 'early_pull'.
+        games: Game dicts from OddsClient.fetch_odds() for this session. When
+            given, each pick is matched to its game and checked against the odds.
+        game_id: Game ID to use when `games` is not given (if known).
+        pull_timing: 'standard', 'early_pull', or 'on_demand'.
+        model_version: The Claude model that produced the analysis.
 
     Returns:
-        Tuple of (list of Pick objects, list of pass dicts).
+        ParseResult with picks, passes, and a list of error messages for
+        any pick blocks that were rejected.
     """
-    picks: list[Pick] = []
-    passes: list[dict] = []
+    result = ParseResult()
 
     # Split on --- delimiters to find structured blocks
     blocks = re.split(r"\n---\s*\n", text)
@@ -79,30 +112,71 @@ def parse_analysis_output(
         if not re.search(r"^GAME:", block, re.MULTILINE):
             continue
 
+        game_name = _extract_field(block, "GAME")
+        bet_type = _extract_field(block, "BET_TYPE")
+
         # Check if it's a PASS block
         pass_match = re.search(r"^PASS:\s*(.+)", block, re.MULTILINE)
         if pass_match:
-            game_name = _extract_field(block, "GAME")
-            bet_type = _extract_field(block, "BET_TYPE")
-            passes.append({
+            pass_dict = {
                 "game": game_name,
                 "bet_type": bet_type,
                 "reason": pass_match.group(1).strip(),
-            })
+            }
+            matched = _find_game(game_name, games) if games else None
+            if matched:
+                pass_dict["game_id"] = matched.get("id", "")
+            result.passes.append(pass_dict)
             continue
 
-        # Try to parse as a pick
+        # Otherwise it should be a pick
         try:
-            pick = _parse_pick_block(
-                block, sport, week, season, game_id, pull_timing
+            result.picks.append(
+                _parse_pick_block(
+                    block, sport, week, season, games, game_id, pull_timing, model_version
+                )
             )
-            if pick:
-                picks.append(pick)
-        except Exception as e:
-            logger.warning("Failed to parse pick block: %s\nBlock:\n%s", e, block[:200])
+        except PickError as e:
+            message = f"{game_name or 'Unknown game'} ({bet_type or 'no bet type'}): {e}"
+            logger.warning("Rejected pick block — %s", message)
+            result.errors.append(message)
 
-    logger.info("Parsed %d pick(s) and %d pass(es) from analysis output.", len(picks), len(passes))
-    return picks, passes
+    logger.info(
+        "Parsed %d pick(s), %d pass(es), %d rejected block(s) from analysis output.",
+        len(result.picks),
+        len(result.passes),
+        len(result.errors),
+    )
+    return result
+
+
+def parse_analysis_output(
+    text: str,
+    sport: str = "ncaab",
+    week: int = 0,
+    season: int = 2026,
+    game_id: str = "",
+    pull_timing: str = "standard",
+    games: list[dict[str, Any]] | None = None,
+    model_version: str = "unknown",
+) -> tuple[list[Pick], list[dict]]:
+    """
+    Parse analysis output and return just (picks, passes).
+
+    Same as parse_analysis(), for callers that don't need the error list.
+    Rejected pick blocks are logged as warnings.
+    """
+    result = parse_analysis(
+        text,
+        sport=sport,
+        week=week,
+        season=season,
+        games=games,
+        game_id=game_id,
+        pull_timing=pull_timing,
+        model_version=model_version,
+    )
+    return result.picks, result.passes
 
 
 def _parse_pick_block(
@@ -110,12 +184,19 @@ def _parse_pick_block(
     sport: str,
     week: int,
     season: int,
+    games: list[dict[str, Any]] | None,
     game_id: str,
     pull_timing: str,
-) -> Pick | None:
-    """Parse a single structured pick block into a Pick object."""
+    model_version: str,
+) -> Pick:
+    """
+    Parse a single structured pick block into a Pick object.
+
+    Raises:
+        PickError: If the block is missing fields or fails a check.
+    """
     game = _extract_field(block, "GAME")
-    bet_type = _extract_field(block, "BET_TYPE")
+    bet_type = _extract_field(block, "BET_TYPE").lower().strip()
     selection = _extract_field(block, "SELECTION")
     odds_str = _extract_field(block, "ODDS")
     confidence = _extract_field(block, "CONFIDENCE")
@@ -123,18 +204,24 @@ def _parse_pick_block(
     book = _extract_field(block, "BOOK")
 
     # Required fields
-    if not all([game, bet_type, selection, odds_str]):
-        logger.warning("Missing required fields in pick block: game=%s, bet_type=%s, selection=%s, odds=%s",
-                       game, bet_type, selection, odds_str)
-        return None
+    missing = [
+        name
+        for name, value in [
+            ("GAME", game), ("BET_TYPE", bet_type), ("SELECTION", selection), ("ODDS", odds_str)
+        ]
+        if not value
+    ]
+    if missing:
+        raise PickError(f"missing required field(s): {', '.join(missing)}")
+
+    if bet_type not in VALID_BET_TYPES:
+        raise PickError(f"BET_TYPE '{bet_type}' is not spread, total, or moneyline")
 
     # Parse odds — handle formats like "-110", "+150", "−110" (unicode minus)
-    odds_str = odds_str.replace("−", "-").replace("+", "+").strip()
     try:
-        odds = int(odds_str)
+        odds = int(odds_str.replace("−", "-").strip())
     except ValueError:
-        logger.warning("Could not parse odds '%s'", odds_str)
-        return None
+        raise PickError(f"could not read ODDS '{odds_str}' as American odds")
 
     # Parse units
     try:
@@ -144,54 +231,231 @@ def _parse_pick_block(
 
     # Normalize confidence
     confidence = (confidence or "medium").lower().strip()
-    valid_confidence = {"low", "medium", "high", "very_high", "max"}
-    if confidence not in valid_confidence:
+    if confidence not in VALID_CONFIDENCE:
         # Try fuzzy matching
         confidence = confidence.replace(" ", "_").replace("-", "_")
-        if confidence not in valid_confidence:
+        if confidence not in VALID_CONFIDENCE:
             confidence = "medium"
 
-    # Parse team names from GAME field
-    home_team, away_team = _parse_game_teams(game)
+    # Work out which game this is
+    commence_time: Optional[datetime] = None
+    bookmaker_key = ""
+    if games is not None:
+        matched = _find_game(game, games)
+        if matched is None:
+            raise PickError(
+                f"GAME '{game}' does not match exactly one game in the odds data"
+            )
+        home_team = matched.get("home_team", "")
+        away_team = matched.get("away_team", "")
+        game_id = matched.get("id", "")
+        commence_time = _parse_time(matched.get("commence_time", ""))
+    else:
+        matched = None
+        home_team, away_team = _parse_game_teams(game)
+        game_id = game_id or f"manual_{home_team}_{away_team}".replace(" ", "_")
 
-    # Parse key factors
+    # Work out the side and the number from the selection text
+    side, line = _parse_selection(selection, bet_type, home_team, away_team)
+    if matched is not None and side is None:
+        raise PickError(f"could not tell which side SELECTION '{selection}' is")
+
+    # Check the pick against what the book was actually offering
+    if matched is not None:
+        book, bookmaker_key = _check_against_odds(
+            matched, bet_type, side, line, odds, book, home_team, away_team
+        )
+
+    # Parse key factors, primary risk, sources, reasoning
     key_factors = _extract_list(block, "KEY_FACTORS")
-
-    # Parse primary risk
     primary_risk = _extract_field(block, "PRIMARY_RISK")
-
-    # Parse sources
     sources_raw = _extract_field(block, "SOURCES")
     data_sources = [s.strip() for s in sources_raw.split(",")] if sources_raw else []
-
-    # Parse reasoning (can be multi-line)
     reasoning = _extract_multiline_field(block, "REASONING")
 
-    # If we have primary risk but it's not in reasoning, prepend it
+    # If we have primary risk but it's not in reasoning, append it
     if primary_risk and reasoning and primary_risk not in reasoning:
         reasoning = f"{reasoning}\n\nPrimary risk: {primary_risk}"
 
     return Pick(
         pick_id=str(uuid.uuid4()),
-        game_id=game_id or f"manual_{home_team}_{away_team}".replace(" ", "_"),
+        game_id=game_id,
         sport=sport,
         week=week,
         season=season,
         home_team=home_team,
         away_team=away_team,
+        commence_time=commence_time,
         timestamp=datetime.now(timezone.utc),
         pull_timing=pull_timing,
-        bet_type=bet_type.lower().strip(),
+        bet_type=bet_type,
         selection=selection,
+        selection_side=side,
+        line=line,
         odds=odds,
         bookmaker=book or "",
+        bookmaker_key=bookmaker_key,
         unit_size=min(unit_size, 2.0),
         confidence=confidence,
         reasoning=reasoning or "",
         key_factors=key_factors,
         data_sources=data_sources,
+        model_version=model_version,
     )
 
+
+# ---------------------------------------------------------------------------
+# Matching picks to games and odds
+# ---------------------------------------------------------------------------
+
+def _find_game(game_str: str, games: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """
+    Find the one game in the odds data that a GAME field refers to.
+
+    The two teams may be written in either order and with short names
+    ("Auburn at Georgia" matches "Auburn Tigers" @ "Georgia Bulldogs").
+
+    Returns:
+        The matching game dict, or None if zero or several games match.
+    """
+    first, second = _parse_game_teams(game_str)
+    if first == second:
+        # No recognizable separator between the team names
+        return None
+
+    best_score, best_games = 0, []
+    for game in games:
+        home, away = game.get("home_team", ""), game.get("away_team", "")
+        # Try both orderings and keep the better one
+        straight = min(match_strength(first, home), match_strength(second, away))
+        flipped = min(match_strength(first, away), match_strength(second, home))
+        score = max(straight, flipped)
+        if score > best_score:
+            best_score, best_games = score, [game]
+        elif score == best_score and score > 0:
+            best_games.append(game)
+
+    return best_games[0] if len(best_games) == 1 else None
+
+
+def _parse_selection(
+    selection: str, bet_type: str, home_team: str, away_team: str
+) -> tuple[Optional[str], Optional[float]]:
+    """
+    Turn a selection like "Auburn +10.5", "Under 47.5", or "TCU ML" into
+    a side ('home', 'away', 'over', 'under') and a number.
+
+    Returns:
+        (side, line). Either may be None if it can't be worked out; line
+        is always None for moneylines.
+    """
+    text = selection.replace("−", "-").strip().strip('"')
+
+    if bet_type == "total":
+        match = re.match(r"^(over|under)\s+(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+        if not match:
+            return None, None
+        return match.group(1).lower(), float(match.group(2))
+
+    if bet_type == "spread":
+        match = re.match(
+            r"^(.*?)\s*([+-]?\d+(?:\.\d+)?|pk|pick(?:'?em)?)$", text, re.IGNORECASE
+        )
+        if not match:
+            return None, None
+        number = match.group(2).lower()
+        line = 0.0 if number.startswith("p") else float(number)
+        return pick_side(match.group(1), home_team, away_team), line
+
+    # Moneyline: drop a trailing "ML" / "moneyline"
+    team = re.sub(r"\s*(ML|moneyline)\s*$", "", text, flags=re.IGNORECASE)
+    return pick_side(team, home_team, away_team), None
+
+
+def _check_against_odds(
+    game: dict[str, Any],
+    bet_type: str,
+    side: str,
+    line: Optional[float],
+    odds: int,
+    book: str,
+    home_team: str,
+    away_team: str,
+) -> tuple[str, str]:
+    """
+    Confirm a pick's book, line, and price against the game's odds data.
+
+    Returns:
+        (bookmaker display name, bookmaker API key).
+
+    Raises:
+        PickError: If the book isn't in the data or wasn't offering that
+            line at that price.
+    """
+    if not book:
+        raise PickError("missing required field(s): BOOK")
+
+    wanted = normalize_name(book)
+    bookmaker = next(
+        (
+            bm
+            for bm in game.get("bookmakers", [])
+            if wanted in (normalize_name(bm.get("title", "")), normalize_name(bm.get("key", "")))
+        ),
+        None,
+    )
+    if bookmaker is None:
+        available = ", ".join(bm.get("title", "?") for bm in game.get("bookmakers", []))
+        raise PickError(f"BOOK '{book}' has no odds for this game (available: {available or 'none'})")
+
+    title = bookmaker.get("title", book)
+    market = next(
+        (m for m in bookmaker.get("markets", []) if m.get("key") == MARKET_KEYS[bet_type]),
+        None,
+    )
+    if market is None:
+        raise PickError(f"{title} is not offering a {bet_type} on this game")
+
+    outcome_name = {
+        "home": home_team, "away": away_team, "over": "Over", "under": "Under"
+    }[side]
+    outcome = next(
+        (o for o in market.get("outcomes", []) if o.get("name") == outcome_name), None
+    )
+    if outcome is None:
+        raise PickError(f"{title} has no {bet_type} price for {outcome_name}")
+
+    actual_line, actual_odds = outcome.get("point"), outcome.get("price")
+    line_ok = bet_type == "moneyline" or (actual_line is not None and float(actual_line) == line)
+    if not line_ok or actual_odds != odds:
+        offered = _describe(outcome_name, bet_type, actual_line, actual_odds)
+        picked = _describe(outcome_name, bet_type, line, odds)
+        raise PickError(f"{title} is offering {offered}, not {picked}")
+
+    return title, bookmaker.get("key", "")
+
+
+def _describe(name: str, bet_type: str, line: Optional[float], odds: Optional[int]) -> str:
+    """Format a line and price for an error message, e.g. 'Auburn Tigers +10.5 (-110)'."""
+    price = f"({odds:+d})" if isinstance(odds, int) else "(no price)"
+    if bet_type == "moneyline" or line is None:
+        return f"{name} {price}"
+    if bet_type == "total":
+        return f"{name} {line:g} {price}"
+    return f"{name} {line:+g} {price}"
+
+
+def _parse_time(value: str) -> Optional[datetime]:
+    """Parse an ISO time string from the API ('2026-10-03T19:30:00Z')."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Field extraction
+# ---------------------------------------------------------------------------
 
 def _extract_field(block: str, field_name: str) -> str:
     """Extract a single-line field value from a block."""
