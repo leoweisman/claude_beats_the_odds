@@ -1,0 +1,65 @@
+"""Tests for the picks email: nothing here sends mail (dry-run / builders only)."""
+
+from src.notifier import _build_html_body, _build_text_body, send_picks_email
+from src.pick_logger import get_latest_session, log_session
+from tests.test_pick_logger import make_pick
+
+PASSES = [
+    {"game": "Auburn Tigers at Georgia Bulldogs", "bet_type": "total",
+     "reason": "Fair number.", "game_id": "evt_georgia_auburn"},
+    {"game": "UCF Knights at Houston Cougars", "bet_type": "spread",
+     "reason": "No edge.", "game_id": "evt_ucf_houston"},
+]
+REJECTED = [
+    "Auburn Tigers at Georgia Bulldogs (spread): FanDuel is offering "
+    "Auburn Tigers +10.5 (-110), not Auburn Tigers +11.5 (-110)",
+]
+
+
+class TestRejectedPicksInEmail:
+    def test_text_email_lists_each_rejection_with_its_reason(self):
+        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, REJECTED)
+        assert "REJECTED PICKS — not logged" in body
+        assert REJECTED[0] in body
+        assert "Rejected picks (NOT logged): 1" in body
+        # Rejections come before the picks so they can't be missed
+        assert body.index("REJECTED PICKS") < body.index("PICKS\n")
+
+    def test_html_email_lists_each_rejection_with_its_reason(self):
+        html = _build_html_body([make_pick()], PASSES, "CFB", "Week 5", 2026, REJECTED)
+        assert "Rejected picks — not logged (1)" in html
+        assert "not Auburn Tigers +11.5 (-110)" in html
+
+    def test_no_rejected_section_when_nothing_was_rejected(self):
+        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [])
+        assert "REJECTED" not in body
+        assert "Rejected" not in _build_html_body([make_pick()], PASSES, "CFB", "Week 5", 2026)
+
+    def test_rejections_are_shown_even_with_no_picks(self, capsys):
+        send_picks_email([], PASSES, sport="ncaaf", week=5, season=2026,
+                         dry_run=True, rejected=REJECTED)
+        out = capsys.readouterr().out
+        assert "(1 rejected)" in out          # flagged in the subject line
+        assert REJECTED[0] in out
+
+
+def test_a_game_with_a_pick_and_a_pass_is_counted_once():
+    # One pick on Auburn/Georgia, a pass on the same game, a pass on another game
+    body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026)
+    assert "Games analyzed: 2" in body
+
+
+class TestSessionLog:
+    def test_latest_session_round_trips(self, tmp_path):
+        log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path)
+        session = get_latest_session("ncaaf", 5, 2026, picks_dir=tmp_path)
+        assert session == {"passes": PASSES, "rejected": REJECTED}
+
+    def test_sessions_are_appended_and_the_latest_wins(self, tmp_path):
+        log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path)
+        log_session("ncaaf", 5, 2026, PASSES[:1], [], picks_dir=tmp_path)
+        session = get_latest_session("ncaaf", 5, 2026, picks_dir=tmp_path)
+        assert session == {"passes": PASSES[:1], "rejected": []}
+
+    def test_no_session_recorded_gives_empty_lists(self, tmp_path):
+        assert get_latest_session("ncaaf", 9, 2026, picks_dir=tmp_path) == {"passes": [], "rejected": []}

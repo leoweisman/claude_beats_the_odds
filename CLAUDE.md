@@ -176,7 +176,7 @@ After completing all analyses, collect ALL the structured pick/pass blocks from 
 ```python
 import json
 from src.pick_parser import parse_analysis
-from src.pick_logger import log_picks
+from src.pick_logger import log_picks, log_session
 
 # Paste or reference all structured output blocks
 analysis_text = """..."""  # All --- delimited blocks
@@ -195,9 +195,12 @@ result = parse_analysis(
 )
 
 logged = log_picks(result.picks)
+
+# Record passes and rejected picks so the email can show them (once, after the final parse)
+log_session("ncaab", 0, 2026, result.passes, result.errors)
 ```
 
-Always pass `games`. Each pick is then matched to the real The-Odds-API game (ID and kickoff time) and checked against the snapshot: the book must have odds for that game, and the line and price must be exactly what that book was offering. Picks that fail are left out of `result.picks` and explained in `result.errors` — fix the block (never the snapshot) and parse again. Logging the same game and bet type twice is skipped automatically, so re-running is safe.
+Always pass `games`. Each pick is then matched to the real The-Odds-API game (ID and kickoff time) and checked against the snapshot: the book must have odds for that game, and the line and price must be exactly what that book was offering. Picks that fail are left out of `result.picks` and explained in `result.errors` — fix the block (never the snapshot) and parse again. Any rejection still standing at the final parse must be passed to `log_session` so it is listed in the picks email with its reason; rejected picks are never dropped silently. Logging the same game and bet type twice is skipped automatically, so re-running is safe.
 
 Do this for each sport analyzed. Confirm to the operator how many picks were logged, and report any `result.errors`.
 

@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_models import Pick
 from src.notifier import send_picks_email
-from src.pick_logger import get_picks
+from src.pick_logger import get_latest_session, get_picks
 
 logging.basicConfig(
     level=logging.INFO,
@@ -145,6 +145,8 @@ def _build_sample_picks() -> tuple[list[Pick], list[dict]]:
 def main():
     args = parse_args()
 
+    rejected: list[str] = []
+
     if args.sample:
         picks, passes = _build_sample_picks()
         sport = "ncaab"
@@ -158,10 +160,14 @@ def main():
         round_name = args.round
 
         picks = get_picks(sport=sport, season=season, week=week)
-        passes = []  # Passes aren't stored in DB — would need to be passed in
 
-        if not picks:
-            print(f"\nNo picks found for {sport}, week {week}, season {season}.")
+        # Passes and rejected picks come from the latest recorded session
+        session = get_latest_session(sport, week, season)
+        passes = session["passes"]
+        rejected = session["rejected"]
+
+        if not picks and not passes and not rejected:
+            print(f"\nNothing found for {sport}, week {week}, season {season}.")
             print("Log some picks first, or use --sample to test with sample data.")
             sys.exit(0)
 
@@ -184,6 +190,7 @@ def main():
         round_name=round_name,
         config=config,
         dry_run=args.dry_run,
+        rejected=rejected,
     )
 
 

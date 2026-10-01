@@ -212,6 +212,93 @@ def find_duplicate(pick: Pick, db_path: Path | None = None) -> Optional[sqlite3.
         conn.close()
 
 
+def _session_file(sport: str, week: int, season: int, picks_dir: Path | None) -> Path:
+    """Path of the file holding a week's passes and rejected picks."""
+    return (picks_dir or PICKS_DIR) / f"{sport}_week_{week}_{season}_sessions.json"
+
+
+def log_session(
+    sport: str,
+    week: int,
+    season: int,
+    passes: list[dict],
+    rejected: list[str],
+    picks_dir: Path | None = None,
+) -> Path:
+    """
+    Record an analysis session's passes and rejected picks.
+
+    Picks go to the database; this keeps the rest of the session's outcome
+    so the picks email can show what was passed on and — importantly —
+    any pick that was rejected and why, instead of it vanishing silently.
+
+    Each call appends one session to data/picks/{sport}_week_{week}_{season}_sessions.json.
+    Call it once per session, after the final parse.
+
+    Args:
+        sport: Sport alias.
+        week: Week number.
+        season: Season year.
+        passes: Pass dicts from the parser ('game', 'bet_type', 'reason').
+        rejected: Error messages from the parser, one per rejected pick.
+        picks_dir: Optional override for the pick log directory.
+
+    Returns:
+        Path of the sessions file.
+    """
+    filepath = _session_file(sport, week, season, picks_dir)
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+
+    if filepath.exists():
+        with open(filepath) as f:
+            data = json.load(f)
+    else:
+        data = {"sport": sport, "week": week, "season": season, "sessions": []}
+
+    data["sessions"].append(
+        {
+            "logged_at": datetime.now(timezone.utc).isoformat(),
+            "passes": passes,
+            "rejected": rejected,
+        }
+    )
+    with open(filepath, "w") as f:
+        json.dump(data, f, indent=2, default=str)
+
+    logger.info(
+        "Recorded session: %d pass(es), %d rejected pick(s) -> %s",
+        len(passes),
+        len(rejected),
+        filepath,
+    )
+    return filepath
+
+
+def get_latest_session(
+    sport: str,
+    week: int,
+    season: int,
+    picks_dir: Path | None = None,
+) -> dict:
+    """
+    Load the most recent session's passes and rejected picks for a week.
+
+    Returns:
+        Dict with 'passes' and 'rejected' lists (both empty if no session
+        has been recorded for that week).
+    """
+    filepath = _session_file(sport, week, season, picks_dir)
+    if not filepath.exists():
+        return {"passes": [], "rejected": []}
+
+    with open(filepath) as f:
+        sessions = json.load(f).get("sessions", [])
+    if not sessions:
+        return {"passes": [], "rejected": []}
+    latest = sessions[-1]
+    return {"passes": latest.get("passes", []), "rejected": latest.get("rejected", [])}
+
+
 def _log_pick_json(pick: Pick, picks_dir: Path | None = None) -> None:
     """
     Append a pick to the weekly JSON file.

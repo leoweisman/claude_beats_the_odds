@@ -32,6 +32,7 @@ def send_picks_email(
     round_name: str = "",
     config: dict | None = None,
     dry_run: bool = False,
+    rejected: list[str] | None = None,
 ) -> str:
     """
     Send an email summarizing this session's picks.
@@ -39,6 +40,8 @@ def send_picks_email(
     Args:
         picks: List of Pick objects to include.
         passes: List of pass dicts with 'game' and 'reason' keys.
+        rejected: Messages for picks that were rejected and NOT logged
+            (e.g. the line didn't match the book's odds), each with its reason.
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number.
         season: Season year.
@@ -50,12 +53,15 @@ def send_picks_email(
         The formatted email body (HTML). In dry_run mode, also prints to stdout.
     """
     passes = passes or []
+    rejected = rejected or []
     sport_label = SPORT_NAMES.get(sport, sport.upper())
     week_label = round_name if round_name else f"Week {week}"
     subject = f"[{sport_label}] Agent Picks — {week_label}, {season}"
+    if rejected:
+        subject += f" ({len(rejected)} rejected)"
 
-    html_body = _build_html_body(picks, passes, sport_label, week_label, season)
-    text_body = _build_text_body(picks, passes, sport_label, week_label, season)
+    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected)
+    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected)
 
     if dry_run:
         print(f"\n{'='*60}")
@@ -121,21 +127,35 @@ def _build_text_body(
     sport_label: str,
     week_label: str,
     season: int,
+    rejected: list[str] | None = None,
 ) -> str:
     """Build a clean plain-text email body."""
+    rejected = rejected or []
     lines = []
     lines.append(f"{sport_label} Agent Picks — {week_label}, {season}")
     lines.append("=" * 50)
     lines.append("")
 
-    total_games = len(set(_game_key(p) for p in picks)) + len(passes)
+    total_games = _count_games(picks, passes)
     total_units = sum(p.unit_size for p in picks)
 
     lines.append(f"Games analyzed: {total_games}")
     lines.append(f"Picks made: {len(picks)}")
     lines.append(f"Passes: {len(passes)}")
+    if rejected:
+        lines.append(f"Rejected picks (NOT logged): {len(rejected)}")
     lines.append(f"Total units wagered: {total_units:.2f}u")
     lines.append("")
+
+    # Rejected picks go first so they can't be missed
+    if rejected:
+        lines.append("-" * 50)
+        lines.append("REJECTED PICKS — not logged")
+        lines.append("-" * 50)
+        lines.append("  These picks failed a check and were left out of the log:")
+        for message in rejected:
+            lines.append(f"  - {message}")
+        lines.append("")
 
     # Picks
     if picks:
@@ -188,10 +208,30 @@ def _build_html_body(
     sport_label: str,
     week_label: str,
     season: int,
+    rejected: list[str] | None = None,
 ) -> str:
     """Build an HTML email body that reads well on mobile."""
-    total_games = len(set(_game_key(p) for p in picks)) + len(passes)
+    rejected = rejected or []
+    total_games = _count_games(picks, passes)
     total_units = sum(p.unit_size for p in picks)
+
+    # Rejected picks go first so they can't be missed
+    rejected_html = ""
+    rejected_count_html = ""
+    if rejected:
+        items = "".join(f"<li style='margin:4px 0;'>{_esc(m)}</li>" for m in rejected)
+        rejected_html = f"""
+        <div style="border:1px solid #e0a8a8;border-radius:8px;padding:14px;margin-bottom:16px;background:#fdf3f3;">
+            <div style="font-size:15px;font-weight:bold;color:#a12626;">
+                Rejected picks — not logged ({len(rejected)})
+            </div>
+            <div style="margin-top:4px;font-size:13px;color:#555;">
+                These picks failed a check and were left out of the log:
+            </div>
+            <ul style="margin:6px 0 0 0;padding-left:20px;font-size:14px;color:#333;">{items}</ul>
+        </div>
+        """
+        rejected_count_html = f" &nbsp;|&nbsp; <strong>Rejected:</strong> {len(rejected)}"
 
     # Confidence → color mapping
     conf_colors = {
@@ -262,9 +302,10 @@ def _build_html_body(
         <strong>Games analyzed:</strong> {total_games} &nbsp;|&nbsp;
         <strong>Picks:</strong> {len(picks)} &nbsp;|&nbsp;
         <strong>Passes:</strong> {len(passes)} &nbsp;|&nbsp;
-        <strong>Total units:</strong> {total_units:.2f}u
+        <strong>Total units:</strong> {total_units:.2f}u{rejected_count_html}
     </div>
 
+    {rejected_html}
     {picks_html}
     {passes_html}
 
@@ -284,6 +325,18 @@ def _build_html_body(
 def _game_key(pick: Pick) -> str:
     """Unique key for a game from a pick."""
     return f"{pick.away_team}@{pick.home_team}"
+
+
+def _count_games(picks: list[Pick], passes: list[dict]) -> int:
+    """
+    Count the distinct games covered by picks and passes.
+
+    A game with a spread pick and a total pass counts once. Games are
+    identified by their API game ID when there is one, otherwise by name.
+    """
+    games = {p.game_id or _game_key(p) for p in picks}
+    games |= {p.get("game_id") or p.get("game", "") for p in passes}
+    return len(games)
 
 
 def _truncate_reasoning(reasoning: str, max_sentences: int = 3) -> str:
