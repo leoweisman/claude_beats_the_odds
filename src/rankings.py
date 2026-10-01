@@ -28,6 +28,14 @@ ESPN_RANKINGS_URL = (
     "https://site.api.espn.com/apis/site/v2/sports/football/college-football/rankings"
 )
 
+# ESPN writes a few FBS schools differently from The-Odds-API. Map ESPN's
+# school name to the odds API's so those teams still match if they're ranked.
+# (Found by comparing every ESPN team name against the odds API's team list.)
+ESPN_LOCATION_ALIASES = {
+    "App State": "Appalachian State",
+    "Massachusetts": "UMass",
+}
+
 # Current rankings (read by the game filter)
 RANKINGS_FILE = PROJECT_ROOT / "data" / "rankings.json"
 # One dated copy per poll release, kept as a record of what each run used
@@ -103,6 +111,7 @@ def _teams_from_poll(poll: dict[str, Any], label: str) -> list[dict[str, Any]]:
         location, mascot = team.get("location", ""), team.get("name", "")
         if not location or "current" not in entry:
             raise ValueError(f"Unexpected team entry in ESPN's {label} poll")
+        location = ESPN_LOCATION_ALIASES.get(location, location)
         teams.append(
             {
                 "rank": entry["current"],

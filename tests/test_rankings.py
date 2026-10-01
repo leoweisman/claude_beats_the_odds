@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
+from src.game_filter import find_rank
 from src.rankings import update_rankings
 
 
@@ -89,3 +90,18 @@ def test_failure_with_no_earlier_file_says_so(tmp_path):
     assert status.fresh is False
     assert status.team_count == 0
     assert "no earlier rankings file" in status.message
+
+
+def test_espn_names_that_differ_from_the_odds_api_are_translated(tmp_path):
+    """ESPN says "App State"; The-Odds-API says "Appalachian State Mountaineers"."""
+    response = _espn_response()
+    response.json.return_value["rankings"][1]["ranks"][24]["team"] = {
+        "location": "App State", "name": "Mountaineers"
+    }
+    with patch("src.rankings.requests.get", return_value=response):
+        update_rankings(tmp_path / "rankings.json", tmp_path / "archive")
+
+    teams = json.loads((tmp_path / "rankings.json").read_text())["teams"]
+    assert teams[24]["name"] == "Appalachian State Mountaineers"
+    assert find_rank("Appalachian State Mountaineers", teams) == "#25"
+    assert find_rank("West Virginia Mountaineers", teams) is None
