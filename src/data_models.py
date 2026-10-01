@@ -6,7 +6,7 @@ All models include a 'sport' field to support multi-sport analysis.
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -45,22 +45,38 @@ class Pick(BaseModel):
     season: int = Field(description="Season year")
     home_team: str = Field(description="Home team name")
     away_team: str = Field(description="Away team name")
+    commence_time: Optional[datetime] = Field(
+        default=None,
+        description="Scheduled kickoff/tip-off (UTC) from The-Odds-API",
+    )
     timestamp: datetime = Field(
-        default_factory=datetime.utcnow,
+        default_factory=lambda: datetime.now(timezone.utc),
         description="When the pick was made (UTC)",
     )
     pull_timing: str = Field(
         default="standard",
-        description="'standard' (Thu/Fri) or 'early_pull'",
+        description="Where the pick came from: 'standard' (weekly run), 'early_pull', or 'on_demand'",
     )
     bet_type: str = Field(description="'spread', 'total', or 'moneyline'")
     selection: str = Field(
         description="Human-readable selection, e.g. 'Illinois -3.5', 'Over 47.5', 'TCU ML'"
     )
+    selection_side: Optional[str] = Field(
+        default=None,
+        description="Which side was picked: 'home', 'away', 'over', or 'under'",
+    )
+    line: Optional[float] = Field(
+        default=None,
+        description="The number picked: spread points (e.g. -3.5) or the total (e.g. 47.5). None for moneylines",
+    )
     odds: int = Field(description="American odds at time of pick (e.g., -110, +150)")
     bookmaker: str = Field(
         default="",
-        description="Which bookmaker the odds came from",
+        description="Which bookmaker the odds came from (display name, e.g. 'FanDuel')",
+    )
+    bookmaker_key: str = Field(
+        default="",
+        description="The-Odds-API key for the bookmaker (e.g. 'fanduel', 'williamhill_us')",
     )
     unit_size: float = Field(description="Bet size in units (0.25 to 2.0)")
     confidence: str = Field(
@@ -76,12 +92,34 @@ class Pick(BaseModel):
         description="URLs / sources consulted during analysis",
     )
     model_version: str = Field(
-        default="claude-opus-4-6",
-        description="Claude model version used for analysis",
+        default="unknown",
+        description="Claude model version used for analysis (recorded from the actual run)",
+    )
+    # --- Closing line, same book as the pick — filled in post-mortem ---
+    closing_line: Optional[float] = Field(
+        default=None,
+        description="Closing spread/total at the pick's bookmaker (None for moneylines)",
     )
     closing_odds: Optional[int] = Field(
         default=None,
-        description="Closing line odds — filled in post-mortem",
+        description="Closing price at the pick's bookmaker for the side picked",
+    )
+    clv_same_book: Optional[float] = Field(
+        default=None,
+        description="CLV vs. the closing line at the pick's bookmaker. Blank if that book had no closing line",
+    )
+    # --- Consensus closing line (median across all configured books) ---
+    consensus_closing_line: Optional[float] = Field(
+        default=None,
+        description="Median closing spread/total across the configured bookmakers",
+    )
+    consensus_closing_odds: Optional[float] = Field(
+        default=None,
+        description="Median closing price across the configured bookmakers for the side picked",
+    )
+    clv_consensus: Optional[float] = Field(
+        default=None,
+        description="CLV vs. the median closing line across the configured bookmakers",
     )
     result: Optional[str] = Field(
         default=None,

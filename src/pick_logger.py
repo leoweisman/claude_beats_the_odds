@@ -6,12 +6,14 @@ Dual storage system:
   - SQLite database: queryable, used for performance analysis
 
 All writes are append-only — picks are never overwritten or deleted.
+Post-mortem fields (result, closing lines, CLV) are filled in later on
+the database row; the JSON file stays as the original record of the pick.
 """
 
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -51,6 +53,21 @@ CREATE TABLE IF NOT EXISTS picks (
 );
 """
 
+# Columns added after the table was first created. Databases made before
+# these existed get them added automatically (existing rows are left blank).
+# Format: column name -> SQL type.
+ADDED_COLUMNS = {
+    "commence_time": "TEXT",
+    "selection_side": "TEXT",
+    "line": "REAL",
+    "bookmaker_key": "TEXT DEFAULT ''",
+    "closing_line": "REAL",
+    "clv_same_book": "REAL",
+    "consensus_closing_line": "REAL",
+    "consensus_closing_odds": "REAL",
+    "clv_consensus": "REAL",
+}
+
 # Index for common queries
 CREATE_INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_picks_sport_season_week
@@ -58,6 +75,9 @@ CREATE INDEX IF NOT EXISTS idx_picks_sport_season_week
 CREATE INDEX IF NOT EXISTS idx_picks_result
     ON picks(result);
 """
+
+# Columns stored as JSON text rather than plain values
+JSON_COLUMNS = ("key_factors", "data_sources")
 
 
 def _get_db_connection(db_path: Path | None = None) -> sqlite3.Connection:
@@ -76,20 +96,59 @@ def _get_db_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute(CREATE_PICKS_TABLE)
+    _add_missing_columns(conn)
     conn.executescript(CREATE_INDEXES)
     conn.commit()
     return conn
 
 
-def log_pick(pick: Pick, db_path: Path | None = None) -> None:
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """Add any columns from ADDED_COLUMNS that this database doesn't have yet."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(picks)")}
+    for column, sql_type in ADDED_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE picks ADD COLUMN {column} {sql_type}")
+            logger.info("Database upgraded: added column picks.%s", column)
+
+
+def log_pick(
+    pick: Pick,
+    db_path: Path | None = None,
+    picks_dir: Path | None = None,
+    allow_duplicate: bool = False,
+) -> bool:
     """
     Log a single pick to both JSON and SQLite.
+
+    A pick is skipped as a duplicate if one is already logged for the same
+    game, bet type, and pull timing. This makes it safe to re-run a job
+    that failed halfway, while still allowing a later on-demand pick on a
+    game the weekly run already covered (its pull timing differs).
 
     Args:
         pick: The Pick to log.
         db_path: Optional override for database path.
+        picks_dir: Optional override for the JSON pick log directory.
+        allow_duplicate: If True, log the pick even if it looks like a duplicate.
+
+    Returns:
+        True if the pick was logged, False if it was skipped as a duplicate.
     """
-    _log_pick_json(pick)
+    if not allow_duplicate:
+        existing = find_duplicate(pick, db_path)
+        if existing is not None:
+            logger.warning(
+                "Skipped duplicate pick: %s %s on %s vs %s is already logged as '%s' (%s).",
+                pick.pull_timing,
+                pick.bet_type,
+                pick.away_team,
+                pick.home_team,
+                existing["selection"],
+                existing["pick_id"],
+            )
+            return False
+
+    _log_pick_json(pick, picks_dir)
     _log_pick_sqlite(pick, db_path)
     logger.info(
         "Logged pick: %s (%s, week %d, %s)",
@@ -98,31 +157,72 @@ def log_pick(pick: Pick, db_path: Path | None = None) -> None:
         pick.week,
         pick.confidence,
     )
+    return True
 
 
-def log_picks(picks: list[Pick], db_path: Path | None = None) -> None:
+def log_picks(
+    picks: list[Pick],
+    db_path: Path | None = None,
+    picks_dir: Path | None = None,
+) -> list[Pick]:
     """
     Log multiple picks.
 
     Args:
         picks: List of Pick objects.
         db_path: Optional override for database path.
+        picks_dir: Optional override for the JSON pick log directory.
+
+    Returns:
+        The picks that were actually logged (duplicates are left out).
     """
-    for pick in picks:
-        log_pick(pick, db_path)
-    logger.info("Logged %d picks total.", len(picks))
+    logged = [pick for pick in picks if log_pick(pick, db_path, picks_dir)]
+    logger.info(
+        "Logged %d of %d picks (%d skipped as duplicates).",
+        len(logged),
+        len(picks),
+        len(picks) - len(logged),
+    )
+    return logged
 
 
-def _log_pick_json(pick: Pick) -> None:
+def find_duplicate(pick: Pick, db_path: Path | None = None) -> Optional[sqlite3.Row]:
+    """
+    Look for an already-logged pick on the same game, bet type, and pull timing.
+
+    Args:
+        pick: The pick about to be logged.
+        db_path: Optional override for database path.
+
+    Returns:
+        The existing database row, or None if there isn't one.
+    """
+    conn = _get_db_connection(db_path)
+    try:
+        return conn.execute(
+            """
+            SELECT pick_id, selection FROM picks
+            WHERE sport = ? AND season = ? AND game_id = ?
+              AND bet_type = ? AND pull_timing = ?
+            LIMIT 1
+            """,
+            (pick.sport, pick.season, pick.game_id, pick.bet_type, pick.pull_timing),
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def _log_pick_json(pick: Pick, picks_dir: Path | None = None) -> None:
     """
     Append a pick to the weekly JSON file.
 
     File format: data/picks/{sport}_week_{week}_{season}.json
     Each file contains a JSON object with a "picks" list.
     """
-    PICKS_DIR.mkdir(parents=True, exist_ok=True)
+    directory = picks_dir or PICKS_DIR
+    directory.mkdir(parents=True, exist_ok=True)
     filename = f"{pick.sport}_week_{pick.week}_{pick.season}.json"
-    filepath = PICKS_DIR / filename
+    filepath = directory / filename
 
     # Load existing picks or start fresh
     if filepath.exists():
@@ -139,7 +239,7 @@ def _log_pick_json(pick: Pick) -> None:
     # Append the new pick
     pick_dict = pick.model_dump(mode="json")
     data["picks"].append(pick_dict)
-    data["last_updated"] = datetime.utcnow().isoformat()
+    data["last_updated"] = datetime.now(timezone.utc).isoformat()
 
     with open(filepath, "w") as f:
         json.dump(data, f, indent=2, default=str)
@@ -147,43 +247,36 @@ def _log_pick_json(pick: Pick) -> None:
     logger.debug("Wrote pick to %s", filepath)
 
 
+def _pick_to_row(pick: Pick) -> dict:
+    """Convert a Pick into a dict of database column -> value."""
+    row = pick.model_dump(mode="json")
+    for column in JSON_COLUMNS:
+        row[column] = json.dumps(row[column])
+    return row
+
+
+def _row_to_pick(row: sqlite3.Row) -> Pick:
+    """Convert a database row back into a Pick."""
+    data = {key: row[key] for key in row.keys() if key in Pick.model_fields}
+    for column in JSON_COLUMNS:
+        data[column] = json.loads(data[column])
+    # Rows logged before bookmaker_key existed have NULL there
+    if data.get("bookmaker_key") is None:
+        data["bookmaker_key"] = ""
+    return Pick(**data)
+
+
 def _log_pick_sqlite(pick: Pick, db_path: Path | None = None) -> None:
     """Insert a pick into the SQLite database."""
+    row = _pick_to_row(pick)
+    columns = ", ".join(row.keys())
+    placeholders = ", ".join(f":{name}" for name in row.keys())
+
     conn = _get_db_connection(db_path)
     try:
         conn.execute(
-            """
-            INSERT OR IGNORE INTO picks (
-                pick_id, game_id, sport, week, season, home_team, away_team,
-                timestamp, pull_timing, bet_type, selection, odds, bookmaker,
-                unit_size, confidence, reasoning, key_factors, data_sources,
-                model_version, closing_odds, result, pnl_units
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                pick.pick_id,
-                pick.game_id,
-                pick.sport,
-                pick.week,
-                pick.season,
-                pick.home_team,
-                pick.away_team,
-                pick.timestamp.isoformat(),
-                pick.pull_timing,
-                pick.bet_type,
-                pick.selection,
-                pick.odds,
-                pick.bookmaker,
-                pick.unit_size,
-                pick.confidence,
-                pick.reasoning,
-                json.dumps(pick.key_factors),
-                json.dumps(pick.data_sources),
-                pick.model_version,
-                pick.closing_odds,
-                pick.result,
-                pick.pnl_units,
-            ),
+            f"INSERT OR IGNORE INTO picks ({columns}) VALUES ({placeholders})",
+            row,
         )
         conn.commit()
     finally:
@@ -234,35 +327,7 @@ def get_picks(
         query += " ORDER BY timestamp ASC"
 
         rows = conn.execute(query, params).fetchall()
-        picks = []
-        for row in rows:
-            picks.append(
-                Pick(
-                    pick_id=row["pick_id"],
-                    game_id=row["game_id"],
-                    sport=row["sport"],
-                    week=row["week"],
-                    season=row["season"],
-                    home_team=row["home_team"],
-                    away_team=row["away_team"],
-                    timestamp=row["timestamp"],
-                    pull_timing=row["pull_timing"],
-                    bet_type=row["bet_type"],
-                    selection=row["selection"],
-                    odds=row["odds"],
-                    bookmaker=row["bookmaker"],
-                    unit_size=row["unit_size"],
-                    confidence=row["confidence"],
-                    reasoning=row["reasoning"],
-                    key_factors=json.loads(row["key_factors"]),
-                    data_sources=json.loads(row["data_sources"]),
-                    model_version=row["model_version"],
-                    closing_odds=row["closing_odds"],
-                    result=row["result"],
-                    pnl_units=row["pnl_units"],
-                )
-            )
-        return picks
+        return [_row_to_pick(row) for row in rows]
     finally:
         conn.close()
 
@@ -281,15 +346,17 @@ def update_pick_result(
         pick_id: The pick's UUID.
         result: 'win', 'loss', or 'push'.
         pnl_units: Profit/loss in units.
-        closing_odds: Closing line odds (optional, for CLV).
+        closing_odds: Closing line odds (optional, for CLV). If omitted, any
+            closing odds already stored on the pick are kept.
         db_path: Optional override for database path.
     """
     conn = _get_db_connection(db_path)
     try:
+        # COALESCE keeps the stored closing odds when none are passed in
         conn.execute(
             """
             UPDATE picks
-            SET result = ?, pnl_units = ?, closing_odds = ?
+            SET result = ?, pnl_units = ?, closing_odds = COALESCE(?, closing_odds)
             WHERE pick_id = ?
             """,
             (result, pnl_units, closing_odds, pick_id),
