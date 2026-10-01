@@ -121,6 +121,16 @@ class Pick(BaseModel):
         default=None,
         description="CLV vs. the median closing line across the configured bookmakers",
     )
+    closing_snapshot_time: Optional[datetime] = Field(
+        default=None,
+        description="Timestamp of the historical odds snapshot the closing lines came from",
+    )
+    # --- Result — filled in post-mortem ---
+    home_score: Optional[int] = Field(default=None, description="Final home team score")
+    away_score: Optional[int] = Field(default=None, description="Final away team score")
+    graded_at: Optional[datetime] = Field(
+        default=None, description="When the pick was graded (UTC)"
+    )
     result: Optional[str] = Field(
         default=None,
         description="'win', 'loss', or 'push' — filled in post-mortem",

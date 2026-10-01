@@ -1,0 +1,256 @@
+"""
+Grading and closing line value (CLV) for the CFB Betting Analysis Agent.
+
+This module is pure calculation — no API calls, no database. The nightly
+results job and the manual grading command both call these functions, so
+a pick is graded the same way no matter how the score was obtained.
+
+Grading (from the final score):
+  - spread:    the picked team's margin plus the line; above 0 wins, 0 pushes
+  - total:     combined score vs. the line; landing on the line pushes
+  - moneyline: the picked team must win outright; a tie pushes
+
+CLV — did the pick beat the closing line? Two values per pick, both taken
+from the same closing odds snapshot:
+  - same-book CLV: vs. the closing line at the book where the pick was made
+  - consensus CLV: vs. the median closing line across all configured books
+
+CLV units depend on the bet type:
+  - spread / total: POINTS the line moved in the pick's favour. Taking
+    Auburn +10.5 that closes +9.5 is +1.0; taking Over 47.5 that closes
+    49 is +1.5. Positive is good.
+  - moneyline: change in implied win probability (0.03 = 3 percentage
+    points). Taking +150 (40.0%) that closes +130 (43.5%) is +0.035.
+"""
+
+import statistics
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from src.data_models import Pick
+
+# Which The-Odds-API market holds each bet type
+MARKET_KEYS = {"spread": "spreads", "total": "totals", "moneyline": "h2h"}
+
+
+class GradingError(Exception):
+    """A pick can't be graded or compared to a closing line. The message says why."""
+
+
+# ---------------------------------------------------------------------------
+# Grading
+# ---------------------------------------------------------------------------
+
+def grade_pick(pick: Pick, home_score: int, away_score: int) -> str:
+    """
+    Decide whether a pick won, lost, or pushed, from the final score.
+
+    Args:
+        pick: The pick to grade. Needs selection_side (and line, unless
+            it's a moneyline).
+        home_score: Final home team score.
+        away_score: Final away team score.
+
+    Returns:
+        'win', 'loss', or 'push'.
+
+    Raises:
+        GradingError: If the pick is missing the side or line needed to grade it.
+    """
+    side = pick.selection_side
+    if pick.bet_type == "total":
+        if side not in ("over", "under") or pick.line is None:
+            raise GradingError("total pick has no over/under side or no line recorded")
+        difference = (home_score + away_score) - pick.line
+        if side == "under":
+            difference = -difference
+
+    elif pick.bet_type == "spread":
+        if side not in ("home", "away") or pick.line is None:
+            raise GradingError("spread pick has no team side or no line recorded")
+        margin = home_score - away_score if side == "home" else away_score - home_score
+        difference = margin + pick.line
+
+    elif pick.bet_type == "moneyline":
+        if side not in ("home", "away"):
+            raise GradingError("moneyline pick has no team side recorded")
+        difference = home_score - away_score if side == "home" else away_score - home_score
+
+    else:
+        raise GradingError(f"unknown bet type '{pick.bet_type}'")
+
+    if difference > 0:
+        return "win"
+    if difference < 0:
+        return "loss"
+    return "push"
+
+
+# ---------------------------------------------------------------------------
+# Closing lines and CLV
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ClosingLines:
+    """Closing numbers for one pick, read from a closing odds snapshot."""
+
+    # Same book as the pick (None if that book had no closing line)
+    closing_line: Optional[float] = None
+    closing_odds: Optional[int] = None
+    clv_same_book: Optional[float] = None
+    # Median across all configured books that had a closing line
+    consensus_closing_line: Optional[float] = None
+    consensus_closing_odds: Optional[float] = None
+    clv_consensus: Optional[float] = None
+    # Which books the consensus was built from
+    books_used: list[str] = field(default_factory=list)
+    # Problems worth flagging in the post-mortem email (empty if none)
+    notes: list[str] = field(default_factory=list)
+
+
+def american_to_probability(odds: float) -> float:
+    """Convert American odds to implied probability (e.g. -110 -> 0.5238)."""
+    if odds == 0:
+        raise ValueError("American odds cannot be 0.")
+    if odds < 0:
+        return abs(odds) / (abs(odds) + 100.0)
+    return 100.0 / (odds + 100.0)
+
+
+def probability_to_american(probability: float) -> float:
+    """Convert an implied probability back to American odds (0.5238 -> -110)."""
+    if not 0 < probability < 1:
+        raise ValueError("Probability must be between 0 and 1.")
+    if probability > 0.5:
+        return -100.0 * probability / (1.0 - probability)
+    # Exactly 50% is even money, written +100
+    return 100.0 * (1.0 - probability) / probability
+
+
+def calculate_line_clv(pick: Pick, closing_line: Optional[float], closing_odds: Optional[float]) -> float:
+    """
+    Calculate CLV for a pick against one closing line.
+
+    Args:
+        pick: The pick (its line, odds, side, and bet type are used).
+        closing_line: Closing spread/total for the SAME side as the pick
+            (ignored for moneylines).
+        closing_odds: Closing price for the same side (used for moneylines).
+
+    Returns:
+        Points for spreads and totals, implied-probability change for
+        moneylines. Positive means the pick beat the close.
+
+    Raises:
+        GradingError: If the numbers needed aren't available.
+    """
+    if pick.bet_type == "moneyline":
+        if closing_odds is None:
+            raise GradingError("no closing price")
+        return american_to_probability(closing_odds) - american_to_probability(pick.odds)
+
+    if pick.line is None or closing_line is None:
+        raise GradingError("no pick line or closing line")
+
+    if pick.bet_type == "spread":
+        # Spread lines are from the picked team's point of view, so a smaller
+        # closing number is better for us: -3.5 closing -5 is +1.5; +10.5
+        # closing +9.5 is +1.0.
+        return pick.line - closing_line
+
+    if pick.selection_side == "over":
+        return closing_line - pick.line
+    return pick.line - closing_line  # under
+
+
+def find_closing_lines(
+    pick: Pick,
+    closing_game: Optional[dict[str, Any]],
+    bookmaker_keys: list[str],
+) -> ClosingLines:
+    """
+    Read a pick's closing lines from a closing odds snapshot and compute both CLVs.
+
+    Args:
+        pick: The pick to evaluate.
+        closing_game: The game's dict from the closing (historical) odds
+            snapshot, or None if the game wasn't in the snapshot.
+        bookmaker_keys: The configured bookmakers (consensus is the median
+            across whichever of these had a closing line).
+
+    Returns:
+        ClosingLines. Fields that couldn't be determined are left as None and
+        explained in `notes`; the consensus is still filled in when the pick's
+        own book is missing.
+    """
+    closing = ClosingLines()
+    if pick.selection_side is None:
+        closing.notes.append("pick has no side recorded, so it can't be compared to a closing line")
+        return closing
+    if closing_game is None:
+        closing.notes.append("game not found in the closing odds snapshot")
+        return closing
+
+    outcome_name = {
+        "home": closing_game.get("home_team", pick.home_team),
+        "away": closing_game.get("away_team", pick.away_team),
+        "over": "Over",
+        "under": "Under",
+    }[pick.selection_side]
+    market_key = MARKET_KEYS.get(pick.bet_type)
+    is_moneyline = pick.bet_type == "moneyline"
+
+    # Collect each configured book's closing (line, price) for the picked side
+    by_book: dict[str, tuple[Optional[float], int]] = {}
+    for bookmaker in closing_game.get("bookmakers", []):
+        key = bookmaker.get("key", "")
+        if key not in bookmaker_keys:
+            continue
+        for market in bookmaker.get("markets", []):
+            if market.get("key") != market_key:
+                continue
+            for outcome in market.get("outcomes", []):
+                if outcome.get("name") != outcome_name or outcome.get("price") is None:
+                    continue
+                point = outcome.get("point")
+                if is_moneyline or point is not None:
+                    by_book[key] = (None if is_moneyline else float(point), outcome["price"])
+
+    # Same book as the pick
+    if pick.bookmaker_key in by_book:
+        closing.closing_line, closing.closing_odds = by_book[pick.bookmaker_key]
+        closing.clv_same_book = round(
+            calculate_line_clv(pick, closing.closing_line, closing.closing_odds), 4
+        )
+    else:
+        book = pick.bookmaker or pick.bookmaker_key or "the pick's book"
+        closing.notes.append(f"{book} had no closing line, so same-book CLV is blank")
+
+    # Consensus: median across every configured book with a closing line
+    if by_book:
+        closing.books_used = sorted(by_book)
+        probabilities = [american_to_probability(price) for _, price in by_book.values()]
+        closing.consensus_closing_odds = round(
+            probability_to_american(statistics.median(probabilities)), 1
+        )
+        if not is_moneyline:
+            closing.consensus_closing_line = statistics.median(
+                line for line, _ in by_book.values()
+            )
+        closing.clv_consensus = round(
+            calculate_line_clv(pick, closing.consensus_closing_line, closing.consensus_closing_odds),
+            4,
+        )
+    else:
+        closing.notes.append("no configured book had a closing line, so consensus CLV is blank")
+
+    return closing
+
+
+def format_clv(pick: Pick, clv: Optional[float]) -> str:
+    """Format a CLV value for display: '+1.5 pts', '-2.1%', or 'n/a'."""
+    if clv is None:
+        return "n/a"
+    if pick.bet_type == "moneyline":
+        return f"{clv * 100:+.1f}%"
+    return f"{clv:+g} pts"

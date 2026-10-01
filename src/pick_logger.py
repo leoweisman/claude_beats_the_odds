@@ -66,6 +66,10 @@ ADDED_COLUMNS = {
     "consensus_closing_line": "REAL",
     "consensus_closing_odds": "REAL",
     "clv_consensus": "REAL",
+    "closing_snapshot_time": "TEXT",
+    "home_score": "INTEGER",
+    "away_score": "INTEGER",
+    "graded_at": "TEXT",
 }
 
 # Index for common queries
