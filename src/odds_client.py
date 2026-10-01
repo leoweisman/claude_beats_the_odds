@@ -21,6 +21,15 @@ logger = logging.getLogger(__name__)
 SNAPSHOTS_DIR = PROJECT_ROOT / "data" / "odds_snapshots"
 
 
+class OddsAPIError(Exception):
+    """
+    Raised when a request to The-Odds-API fails.
+
+    The message is safe to print, log, or email: it never contains the
+    API key (the raw `requests` errors include the full URL, key and all).
+    """
+
+
 class OddsClient:
     """
     Wrapper around The-Odds-API v4.
@@ -85,29 +94,7 @@ class OddsClient:
             self.region,
         )
 
-        try:
-            response = requests.get(url, params=params, timeout=30)
-            response.raise_for_status()
-        except requests.exceptions.Timeout:
-            logger.error("API request timed out for %s", sport_key)
-            raise
-        except requests.exceptions.HTTPError as e:
-            status = e.response.status_code if e.response is not None else "unknown"
-            if status == 401:
-                logger.error("Invalid API key. Check your config.yaml.")
-            elif status == 429:
-                logger.error("Rate limited by The-Odds-API. Wait and try again.")
-            elif status == 422:
-                logger.error(
-                    "Invalid request — sport key '%s' may not exist or season is inactive.",
-                    sport_key,
-                )
-            else:
-                logger.error("HTTP error %s fetching odds: %s", status, e)
-            raise
-        except requests.exceptions.RequestException as e:
-            logger.error("Network error fetching odds: %s", e)
-            raise
+        response = self._get(url, params, what=f"odds for {sport_key}")
 
         # Update credit tracking from response headers
         self._update_credits(response.headers)
@@ -152,12 +139,7 @@ class OddsClient:
 
         logger.info("Fetching scores: sport=%s, days_from=%d", sport_key, days_from)
 
-        try:
-            response = requests.get(url, params=params, timeout=30)
-            response.raise_for_status()
-        except requests.exceptions.RequestException as e:
-            logger.error("Error fetching scores: %s", e)
-            raise
+        response = self._get(url, params, what=f"scores for {sport_key}")
 
         self._update_credits(response.headers)
         return response.json()
@@ -169,6 +151,51 @@ class OddsClient:
         Returns None if no API call has been made yet in this session.
         """
         return self.credits_remaining
+
+    def _get(self, url: str, params: dict, what: str) -> requests.Response:
+        """
+        Make a GET request and turn any failure into a key-free OddsAPIError.
+
+        Args:
+            url: Full endpoint URL.
+            params: Query parameters (including the API key).
+            what: Short description for error messages, e.g. "odds for ncaaf".
+
+        Returns:
+            The successful response.
+
+        Raises:
+            OddsAPIError: On timeout, HTTP error, or network failure.
+        """
+        try:
+            response = requests.get(url, params=params, timeout=30)
+            response.raise_for_status()
+        except requests.exceptions.Timeout:
+            message = f"The-Odds-API timed out fetching {what}. Try again in a minute."
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else "unknown"
+            if status == 401:
+                hint = "The API key was rejected or the plan is out of credits. Check api_key in config/config.yaml."
+            elif status == 429:
+                hint = "Rate limited. Wait a few seconds and try again."
+            elif status == 422:
+                hint = "The request was invalid: the sport may be out of season or a parameter is wrong."
+            else:
+                hint = "Unexpected error from the API."
+            detail = self._redact(e.response.text[:200]) if e.response is not None else ""
+            message = f"The-Odds-API returned HTTP {status} fetching {what}. {hint} {detail}".strip()
+        except requests.exceptions.RequestException as e:
+            message = f"Network error fetching {what}: {self._redact(str(e))}"
+        else:
+            return response
+
+        logger.error(message)
+        # "from None" drops the original exception, whose text contains the key
+        raise OddsAPIError(message) from None
+
+    def _redact(self, text: str) -> str:
+        """Remove the API key from a piece of text."""
+        return text.replace(self.api_key, "***") if self.api_key else text
 
     def _update_credits(self, headers: dict) -> None:
         """Parse credit usage from API response headers."""
