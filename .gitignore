@@ -1,9 +1,18 @@
 # API keys and secrets
 config/config.yaml
 .env
+.env.*
+!.env.example
 
-# Data directory (pick logs, odds snapshots, results)
+# Data directory (pick logs, odds snapshots, rankings, results, database)
 data/
+
+# Logs written by the scheduled jobs
+logs/
+*.log
+
+# Claude Code local settings and notes
+.claude/
 
 # SQLite databases
 *.db
