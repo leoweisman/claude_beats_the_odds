@@ -55,6 +55,9 @@ class OddsClient:
         self.credits_used: Optional[int] = None
         self.credits_remaining: Optional[int] = None
 
+        # Path of the most recent snapshot saved by fetch_odds (None until one is saved)
+        self.last_snapshot_path: Optional[Path] = None
+
     def fetch_odds(
         self,
         sport_alias: str,
@@ -111,7 +114,7 @@ class OddsClient:
 
         # Save snapshot
         if save_snapshot:
-            self._save_snapshot(sport_alias, filtered_games)
+            self.last_snapshot_path = self._save_snapshot(sport_alias, filtered_games)
 
         return filtered_games
 

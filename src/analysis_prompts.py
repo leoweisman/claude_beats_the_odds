@@ -5,9 +5,14 @@ This module contains prompt text only — it does NOT make API calls.
 These prompts are used by the operator when running Claude Code
 analysis sessions.
 
-Templates use Python str.format() placeholders:
-  {away_team}, {home_team}, {away_seed}, {home_seed},
-  {round_name}, {sport_display}, {odds_table}
+Templates use Python str.format() placeholders, filled in by the
+build_*_prompt() helper functions at the bottom of this file.
+
+College football uses two phases:
+  1. CFB_SCAN — look across every in-scope game and flag 3-8 for a deep dive
+  2. CFB_DEEP_DIVE — research one flagged game and produce picks or passes
+
+March Madness uses a single deep-dive prompt per game.
 """
 
 
@@ -125,7 +130,158 @@ max = 2.0u (rare — exceptional edge only)
 
 
 # ---------------------------------------------------------------------------
-# Helper function
+# College Football — Phase 1: High-Level Scan
+# ---------------------------------------------------------------------------
+
+CFB_SCAN = """\
+You are a sports betting analyst evaluating this week's college football slate. \
+Your goal is NOT to predict winners — it is to identify games where the betting line \
+may not accurately reflect the true probability, creating potential value.
+
+**College Football — Week {week}, {season}**
+
+Rankings shown next to team names are from the current poll. {rankings_note}
+
+## In-Scope Games and Current Odds
+
+{games_section}
+
+## What To Do
+
+1. Review each game's spread, total, and moneyline.
+
+2. For each game, do a quick assessment considering:
+   - Is this line where you'd expect it? Does anything look off?
+   - Any major injury news, suspensions, or roster changes?
+   - Situational factors: rivalry game, look-ahead spot, letdown spot, bye week \
+advantage, travel/time zone considerations?
+   - Recent performance trends — is either team playing significantly above or \
+below expectations?
+
+3. Flag the top {min_deep_dives}-{max_deep_dives} games that warrant a deep dive. \
+For each, briefly explain WHY — what makes you think there might be value?
+
+4. Explicitly note any games you considered but are PASSING on, and why.
+
+Be disciplined. Not every game has value. If the lines look sharp across the board, \
+it's fine to flag only {min_deep_dives} games. Quality over quantity.
+
+## Output Format
+
+After your assessment, list each flagged game in this exact structure, using the \
+team names exactly as written in the game headings above:
+
+---
+FLAG: [Away Team] at [Home Team]
+WHY: [one or two sentences on where the value might be]
+---
+"""
+
+
+# ---------------------------------------------------------------------------
+# College Football — Phase 2: Deep Dive (one game)
+# ---------------------------------------------------------------------------
+
+CFB_DEEP_DIVE = """\
+You are a sports betting analyst specializing in college football. Your job is NOT \
+to predict winners — it is to identify where the betting line may not accurately \
+reflect the true probability of an outcome, creating potential value.
+
+**Deep dive: {away_label} at {home_label}**
+College Football — Week {week}, {season}
+Kickoff: {kickoff}
+
+## Current Odds
+
+{odds_table}
+
+## Research Instructions
+
+Search the web for current information on both teams. Specifically investigate:
+
+### 1. Team Performance & Stats
+- Overall record, conference record
+- Offensive and defensive efficiency rankings (SP+, FPI, or similar)
+- Recent game results (last 3-5 games) — are they trending up or down?
+- ATS record this season
+- Relevant splits: home/away, vs. ranked opponents, as favorite/underdog
+
+### 2. Personnel
+- Key injuries or questionable players — especially QB, top skill players, and key \
+defensive players
+- Any suspensions, transfers, or eligibility issues?
+- Depth chart changes or position battles?
+
+### 3. Matchup Dynamics
+- Offensive scheme vs. defensive scheme — any structural advantages?
+- Pace of play (fast vs. slow) — implications for the total?
+- Turnover tendencies, red zone efficiency
+- Special teams factors (field goal kicking in particular)
+
+### 4. Situational Factors
+- Is this a rivalry game? Rivalry games tend to be closer regardless of talent gap.
+- Look-ahead spot? (Does the favored team have a marquee game next week?)
+- Letdown spot? (Is the favored team coming off a big emotional win?)
+- Travel and time zone impact for the away team?
+- Weather forecast for outdoor games? (Wind and precipitation matter more than \
+temperature for totals.)
+- Bye week advantage? (Fresh vs. rusty?)
+
+### 5. Market Analysis
+- Where is this line relative to where it opened?
+- Does the line movement suggest sharp or public money?
+- Are any of the sportsbooks in the odds table outliers on the number?
+
+## Output Format
+
+For EACH bet type you have an opinion on (spread, total, moneyline), provide a \
+PICK or PASS. You may make multiple picks on the same game, or PASS on everything.
+
+Format each pick in this exact structure so it can be logged:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: spread | total | moneyline
+SELECTION: [e.g. "{away_team} +3.5", "Under 47.5", or "{home_team} ML"]
+BOOK: [the sportsbook from the odds table with the best number for this pick]
+ODDS: [American odds at that book, e.g., -110]
+CONFIDENCE: low | medium | high | very_high | max
+UNITS: 0.25 | 0.5 | 1.0 | 1.5 | 2.0
+KEY_FACTORS:
+- [factor 1]
+- [factor 2]
+- [factor 3]
+PRIMARY_RISK: [one sentence — the most likely way this pick loses]
+SOURCES: [comma-separated list of URLs or source names]
+REASONING: [2-3 paragraph explanation of your analysis and why you see value here]
+---
+
+If you are PASSING on a bet type, say so explicitly:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: [spread | total | moneyline]
+PASS: [one sentence explaining why there's no value]
+---
+
+## Important Reminders
+
+- **The line and price must come straight from the odds table.** The SELECTION \
+number and the ODDS must be exactly what the BOOK you name is showing above. A pick \
+at a line or price that book is not offering will be rejected.
+- **Use the full team names** exactly as written in the GAME line.
+- **Do not force picks.** Passing is a valid and valuable outcome. The best bettors \
+pass on far more games than they bet.
+- **Confidence should match your edge.** Don't default to "low" on everything — if \
+your research reveals a genuine edge, have conviction. Conversely, don't inflate \
+confidence without supporting data.
+- **Unit sizing guide:** low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u, \
+max = 2.0u (rare — exceptional edge only)
+{exposure_note}"""
+
+
+# ---------------------------------------------------------------------------
+# Helper functions
 # ---------------------------------------------------------------------------
 
 def build_march_madness_prompt(
@@ -162,4 +318,78 @@ def build_march_madness_prompt(
         home_seed=home_seed,
         round_name=round_name,
         odds_table=odds_table,
+    )
+
+
+def build_cfb_scan_prompt(
+    week: int,
+    season: int,
+    games_section: str,
+    rankings_note: str = "",
+    min_deep_dives: int = 3,
+    max_deep_dives: int = 8,
+) -> str:
+    """
+    Build the Phase 1 college football scan prompt.
+
+    Args:
+        week: Week number.
+        season: Season year.
+        games_section: Pre-formatted text with a heading and odds table per game.
+        rankings_note: Optional sentence about the rankings (e.g. a stale-data warning).
+        min_deep_dives: Fewest games to flag.
+        max_deep_dives: Most games to flag.
+
+    Returns:
+        Fully formatted prompt string.
+    """
+    return CFB_SCAN.format(
+        week=week,
+        season=season,
+        games_section=games_section,
+        rankings_note=rankings_note,
+        min_deep_dives=min_deep_dives,
+        max_deep_dives=max_deep_dives,
+    )
+
+
+def build_cfb_deep_dive_prompt(
+    away_team: str,
+    home_team: str,
+    week: int,
+    season: int,
+    kickoff: str,
+    odds_table: str,
+    away_rank: str = "",
+    home_rank: str = "",
+    exposure_note: str = "",
+) -> str:
+    """
+    Build the Phase 2 college football deep-dive prompt for one game.
+
+    Args:
+        away_team: Away team's full name from the odds data (e.g. "Auburn Tigers").
+        home_team: Home team's full name from the odds data.
+        week: Week number.
+        season: Season year.
+        kickoff: Kickoff time for display (e.g. "Sat Oct 03, 3:30 PM ET").
+        odds_table: Pre-formatted odds table (from format_odds_table).
+        away_rank: Ranking label for the away team (e.g. "#17"), or "" if unranked.
+        home_rank: Ranking label for the home team, or "" if unranked.
+        exposure_note: Optional note about picks already made this week, so
+            total exposure and very-high-confidence limits can be respected.
+
+    Returns:
+        Fully formatted prompt string.
+    """
+    return CFB_DEEP_DIVE.format(
+        away_team=away_team,
+        home_team=home_team,
+        away_label=f"{away_rank} {away_team}".strip(),
+        home_label=f"{home_rank} {home_team}".strip(),
+        week=week,
+        season=season,
+        kickoff=kickoff,
+        odds_table=odds_table,
+        exposure_note=f"\n{exposure_note}\n" if exposure_note else "",
     )

@@ -52,6 +52,7 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 - Config template: `config/config.example.yaml` (commit this)
 - Pick logs: `data/picks/`
 - Odds snapshots: `data/odds_snapshots/`
+- Rankings: `data/rankings.json` (current), `data/rankings/` (dated copies)
 - Results: `data/results/`
 - SQLite DB: `data/cfb_agent.db`
 
@@ -80,7 +81,18 @@ python scripts/send_picks_email.py --week 0 --season 2026 --sport ncaab --round 
 # --- Manual game lookup ---
 python scripts/manual_lookup.py "St. Johns" "Duke" --sport ncaab --odds-only
 
-# --- Weekly analysis run — CFB (default sport) ---
+# --- College football weekly analysis ---
+
+# Refresh the AP Top 25 from ESPN (free; run_analysis.py also does this itself)
+python scripts/update_rankings.py
+
+# Pull odds, keep this week's ranked-team games, write scan + deep-dive prompts
+python scripts/run_analysis.py --sports ncaaf --week 5 --season 2026
+
+# Same, also including a game outside the ranked-team filter
+python scripts/run_analysis.py --sports ncaaf --week 5 --season 2026 --include "Memphis"
+
+# Older interactive version (type picks in by hand)
 python scripts/weekly_analysis.py --week 5 --season 2026
 
 # --- Post-mortem scoring ---
@@ -162,23 +174,32 @@ PASS: One sentence explaining why there's no value.
 After completing all analyses, collect ALL the structured pick/pass blocks from your analysis output and parse them:
 
 ```python
-from src.pick_parser import parse_analysis_output
+import json
+from src.pick_parser import parse_analysis
 from src.pick_logger import log_picks
 
 # Paste or reference all structured output blocks
 analysis_text = """..."""  # All --- delimited blocks
 
-picks, passes = parse_analysis_output(
+# The odds snapshot this session's analysis plan was built from
+# (its path is on the "Odds snapshot:" line at the top of data/analysis_plan.md)
+games = json.load(open("data/odds_snapshots/<snapshot file>.json"))["games"]
+
+result = parse_analysis(
     analysis_text,
-    sport="ncaab",  # or "ncaaw" — parse each sport separately
+    sport="ncaab",  # or "ncaaw" / "ncaaf" — parse each sport separately
     week=0,
     season=2026,
+    games=games,                 # ties each pick to the real game and checks its odds
+    model_version="<model id>",  # the Claude model actually doing the analysis
 )
 
-log_picks(picks)
+logged = log_picks(result.picks)
 ```
 
-Do this for each sport analyzed. Confirm to the operator how many picks were logged.
+Always pass `games`. Each pick is then matched to the real The-Odds-API game (ID and kickoff time) and checked against the snapshot: the book must have odds for that game, and the line and price must be exactly what that book was offering. Picks that fail are left out of `result.picks` and explained in `result.errors` — fix the block (never the snapshot) and parse again. Logging the same game and bet type twice is skipped automatically, so re-running is safe.
+
+Do this for each sport analyzed. Confirm to the operator how many picks were logged, and report any `result.errors`.
 
 ### Step 4: Send the email
 

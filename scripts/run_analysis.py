@@ -13,8 +13,11 @@ Usage:
   # Just men's tournament
   python scripts/run_analysis.py --sports ncaab --round "Sweet 16" --season 2026
 
-  # CFB weekly analysis
+  # CFB weekly analysis (updates rankings, keeps ranked-team games this week)
   python scripts/run_analysis.py --sports ncaaf --week 5 --season 2026
+
+  # CFB, also including a game outside the ranked-team filter
+  python scripts/run_analysis.py --sports ncaaf --week 5 --season 2026 --include "Memphis"
 """
 
 import argparse
@@ -23,13 +26,26 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.analysis_prompts import build_march_madness_prompt
+from src.analysis_prompts import (
+    build_cfb_deep_dive_prompt,
+    build_cfb_scan_prompt,
+    build_march_madness_prompt,
+)
 from src.config_loader import load_config
+from src.game_filter import (
+    filter_by_window,
+    filter_games,
+    find_rank,
+    load_rankings,
+    unmatched_ranked_teams,
+)
 from src.odds_client import OddsClient
 from src.odds_formatter import format_odds_table
+from src.rankings import update_rankings
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,6 +61,7 @@ SPORT_NAMES = {
 }
 
 OUTPUT_DIR = Path(__file__).parent.parent / "data"
+EASTERN = ZoneInfo("America/New_York")
 
 
 def parse_args() -> argparse.Namespace:
@@ -73,6 +90,18 @@ def parse_args() -> argparse.Namespace:
         help="Path to a JSON file with team seeds (optional)",
     )
     parser.add_argument(
+        "--include",
+        nargs="+",
+        default=[],
+        metavar="TEAM",
+        help="Football: team names to include even if unranked (e.g. --include Memphis)",
+    )
+    parser.add_argument(
+        "--no-rankings-update",
+        action="store_true",
+        help="Football: use the existing data/rankings.json instead of refreshing it",
+    )
+    parser.add_argument(
         "--output",
         type=str,
         default="",
@@ -99,29 +128,14 @@ def load_seeds(seeds_path: str) -> dict[str, str]:
         return json.load(f)
 
 
-def filter_todays_games(games: list[dict]) -> list[dict]:
-    """
-    Filter to only games happening today (or within the next 24 hours).
-
-    This avoids pulling futures/contingent lines for later rounds.
-    """
-    now = datetime.now(timezone.utc)
-    today_games = []
-
-    for game in games:
-        commence = game.get("commence_time", "")
-        if not commence:
-            continue
-        try:
-            dt = datetime.fromisoformat(commence.replace("Z", "+00:00"))
-            # Include games within the next 36 hours
-            hours_away = (dt - now).total_seconds() / 3600
-            if -6 <= hours_away <= 36:
-                today_games.append(game)
-        except (ValueError, AttributeError):
-            continue
-
-    return today_games
+def format_kickoff(game: dict) -> str:
+    """Format a game's start time in Eastern time, e.g. 'Sat Oct 03, 3:30 PM ET'."""
+    try:
+        dt = datetime.fromisoformat(game.get("commence_time", "").replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return "time unknown"
+    local = dt.astimezone(EASTERN)
+    return f"{local.strftime('%a %b %d')}, {local.strftime('%I:%M %p').lstrip('0')} ET"
 
 
 def main():
@@ -141,6 +155,10 @@ def main():
 
     # Collect all games across sports
     all_games: list[tuple[str, dict]] = []  # (sport, game)
+    snapshot_paths: list[str] = []
+    # Football only: ranking label per team name, and notes for the plan header
+    ranks: dict[str, str] = {}
+    football_notes: list[str] = []
 
     for sport in args.sports:
         sport_name = SPORT_NAMES.get(sport, sport.upper())
@@ -152,19 +170,59 @@ def main():
             print(f"  ERROR pulling {sport}: {e}")
             continue
 
-        # Filter to today's games
-        todays = filter_todays_games(games)
-        print(f"  Found {len(games)} total games, {len(todays)} today/tomorrow")
+        if client.last_snapshot_path:
+            snapshot_paths.append(str(client.last_snapshot_path))
+
+        # Keep only games inside this run's time window
+        in_window = filter_by_window(games, sport)
+
+        if sport == "ncaaf":
+            # Refresh rankings, then keep ranked-team games (plus any --include teams)
+            if not args.no_rankings_update:
+                status = update_rankings()
+                print(f"  {status.message}")
+                if not status.fresh:
+                    football_notes.append(status.message)
+            rankings = load_rankings()
+            selected = filter_games(
+                in_window,
+                sport=sport,
+                week=args.week,
+                config=config,
+                manual_overrides=args.include,
+                rankings=rankings,
+            )
+            for game in selected:
+                for team in (game.get("home_team", ""), game.get("away_team", "")):
+                    ranks[team] = find_rank(team, rankings) or ""
+
+            idle = unmatched_ranked_teams(rankings, in_window)
+            if idle:
+                note = (
+                    "Ranked teams with no game in this window (bye week, or a name "
+                    f"the filter didn't recognize): {', '.join(idle)}"
+                )
+                football_notes.append(note)
+                print(f"  {note}")
+            print(
+                f"  Found {len(games)} total games, {len(in_window)} this week "
+                f"not yet kicked off, {len(selected)} in scope"
+            )
+        else:
+            selected = in_window
+            print(f"  Found {len(games)} total games, {len(selected)} today/tomorrow")
 
         credits = client.get_remaining_credits()
         if credits is not None:
             print(f"  API credits remaining: {credits}")
 
-        for game in todays:
+        # Earliest kickoff first
+        selected = sorted(selected, key=lambda g: g.get("commence_time", ""))
+        for game in selected:
             all_games.append((sport, game))
 
     if not all_games:
-        print("\nNo games found for today. Check that the sport(s) are in season.")
+        print("\nNo games found for this run. Check that the sport(s) are in season.")
         sys.exit(0)
 
     # Build the analysis plan
@@ -174,6 +232,10 @@ def main():
     plan_lines.append(f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
     plan_lines.append(f"Sports: {', '.join(args.sports)}")
     plan_lines.append(f"Games: {len(all_games)}")
+    for path in snapshot_paths:
+        plan_lines.append(f"Odds snapshot: {path}")
+    for note in football_notes:
+        plan_lines.append(f"Note: {note}")
     plan_lines.append(f"")
 
     # Summary of games
@@ -182,24 +244,58 @@ def main():
     for i, (sport, game) in enumerate(all_games, 1):
         home = game.get("home_team", "???")
         away = game.get("away_team", "???")
-        sport_label = "M" if sport == "ncaab" else ("W" if sport == "ncaaw" else "CFB")
-        home_seed = seeds.get(home, "")
-        away_seed = seeds.get(away, "")
-        plan_lines.append(f"{i}. [{sport_label}] {away_seed} {away} vs. {home_seed} {home}")
+        if sport == "ncaaf":
+            away_label = f"{ranks.get(away, '')} {away}".strip()
+            home_label = f"{ranks.get(home, '')} {home}".strip()
+            plan_lines.append(f"{i}. [CFB] {away_label} at {home_label} — {format_kickoff(game)}")
+        else:
+            sport_label = "M" if sport == "ncaab" else "W"
+            home_seed = seeds.get(home, "")
+            away_seed = seeds.get(away, "")
+            plan_lines.append(f"{i}. [{sport_label}] {away_seed} {away} vs. {home_seed} {home}")
 
     plan_lines.append(f"")
     plan_lines.append(f"---")
     plan_lines.append(f"")
 
+    # Football Phase 1: one scan prompt covering every in-scope game
+    football_games = [game for sport, game in all_games if sport == "ncaaf"]
+    if football_games:
+        sections = []
+        for game in football_games:
+            home = game.get("home_team", "???")
+            away = game.get("away_team", "???")
+            away_label = f"{ranks.get(away, '')} {away}".strip()
+            home_label = f"{ranks.get(home, '')} {home}".strip()
+            sections.append(
+                f"### {away_label} at {home_label}\n"
+                f"Kickoff: {format_kickoff(game)}\n\n"
+                f"{format_odds_table(game)}"
+            )
+        analysis_config = config.get("analysis", {})
+        scan_prompt = build_cfb_scan_prompt(
+            week=args.week,
+            season=season,
+            games_section="\n\n".join(sections),
+            rankings_note=" ".join(football_notes),
+            min_deep_dives=analysis_config.get("min_deep_dives", 3),
+            max_deep_dives=analysis_config.get("max_deep_dives", 8),
+        )
+        plan_lines.append(f"## Phase 1: Scan of All College Football Games")
+        plan_lines.append(f"")
+        plan_lines.append(scan_prompt)
+        plan_lines.append(f"")
+        plan_lines.append(f"---")
+        plan_lines.append(f"")
+        plan_lines.append(f"## Phase 2: Deep Dives")
+        plan_lines.append(f"")
+        plan_lines.append(f"Use the prompt below for each game flagged in Phase 1.")
+        plan_lines.append(f"")
+
     # Generate individual prompts
-    prompts: list[str] = []
     for i, (sport, game) in enumerate(all_games, 1):
         home = game.get("home_team", "???")
         away = game.get("away_team", "???")
-        sport_name = SPORT_NAMES.get(sport, sport)
-
-        home_seed = seeds.get(home, "TBD")
-        away_seed = seeds.get(away, "TBD")
 
         odds_table = format_odds_table(game)
 
@@ -208,16 +304,22 @@ def main():
                 sport=sport,
                 away_team=away,
                 home_team=home,
-                away_seed=away_seed,
-                home_seed=home_seed,
+                away_seed=seeds.get(away, "TBD"),
+                home_seed=seeds.get(home, "TBD"),
                 round_name=round_name,
                 odds_table=odds_table,
             )
         else:
-            # CFB — use a simpler format for now
-            prompt = f"Deep dive: {away} at {home} — {round_name}\n\n{odds_table}"
-
-        prompts.append(prompt)
+            prompt = build_cfb_deep_dive_prompt(
+                away_team=away,
+                home_team=home,
+                week=args.week,
+                season=season,
+                kickoff=format_kickoff(game),
+                odds_table=odds_table,
+                away_rank=ranks.get(away, ""),
+                home_rank=ranks.get(home, ""),
+            )
 
         plan_lines.append(f"## Game {i}: {away} vs. {home} ({sport.upper()})")
         plan_lines.append(f"")
@@ -250,9 +352,14 @@ def main():
         home = game.get("home_team", "???")
         away = game.get("away_team", "???")
         sport_label = sport.upper()
-        home_seed = seeds.get(home, "")
-        away_seed = seeds.get(away, "")
-        print(f"    {i}. [{sport_label}] {away_seed} {away} vs. {home_seed} {home}")
+        if sport == "ncaaf":
+            away_label = f"{ranks.get(away, '')} {away}".strip()
+            home_label = f"{ranks.get(home, '')} {home}".strip()
+            print(f"    {i}. [{sport_label}] {away_label} at {home_label} — {format_kickoff(game)}")
+        else:
+            home_seed = seeds.get(home, "")
+            away_seed = seeds.get(away, "")
+            print(f"    {i}. [{sport_label}] {away_seed} {away} vs. {home_seed} {home}")
 
     print(f"\n  The analysis plan with full prompts is at:")
     print(f"    {output_path}")
