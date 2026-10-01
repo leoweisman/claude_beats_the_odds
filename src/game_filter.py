@@ -7,22 +7,31 @@ Determines which games are in scope for analysis based on:
   3. Early-season fallback (Power-4 conference games, weeks 0-3)
   4. Basketball: all available games (tournament mode)
 
-Rankings are loaded from a local JSON file that the operator updates
-each week, or the system prompts for manual input.
+Rankings are loaded from data/rankings.json, which src/rankings.py
+refreshes from ESPN each week (it can also be edited by hand).
+
+Also decides which games fall inside the time window for a run, so a
+football run covers this week's slate and never next week's.
 """
 
 import json
 import logging
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from src.config_loader import PROJECT_ROOT
+from src.team_names import match_strength, normalize_name
 
 logger = logging.getLogger(__name__)
 
 # Where rankings data is stored
 RANKINGS_DIR = PROJECT_ROOT / "data"
 RANKINGS_FILE = RANKINGS_DIR / "rankings.json"
+
+# Football weeks are judged in Eastern time: a week's slate ends early Monday
+EASTERN = ZoneInfo("America/New_York")
 
 # Power-4 conferences (post-realignment, 2024+)
 POWER_4_CONFERENCES = {
@@ -59,32 +68,37 @@ POWER_4_TEAMS = {
 }
 
 
-def load_rankings(filepath: Path | None = None) -> list[str]:
+def load_rankings(filepath: Path | None = None) -> list[Any]:
     """
     Load current rankings from a local JSON file.
 
-    The file should contain a JSON object with a "teams" key holding
-    an ordered list of team names (index 0 = #1, index 24 = #25).
+    The file holds a "teams" list. Each entry is either a dict written by
+    src/rankings.py, or (if you edit the file by hand) a plain string with
+    the team's full name exactly as The-Odds-API writes it.
 
     Example rankings.json:
     {
-        "source": "AP Poll",
-        "as_of": "2026-09-15",
-        "teams": ["Georgia", "Ohio State", "Texas", ...]
+        "source": "ESPN rankings feed",
+        "as_of": "2026-09-27T07:00Z",
+        "teams": [
+            {"rank": 1, "poll": "AP", "name": "Texas Longhorns",
+             "location": "Texas", "mascot": "Longhorns"},
+            "Georgia Bulldogs"
+        ]
     }
 
     Args:
         filepath: Path to rankings file. Defaults to data/rankings.json.
 
     Returns:
-        List of ranked team names (up to 25). Empty list if file not found.
+        List of ranked team entries. Empty list if file not found.
     """
     path = filepath or RANKINGS_FILE
     if not path.exists():
         logger.warning(
-            "Rankings file not found at %s. "
-            "Create it with current Top 25 teams, or use --early-pull mode "
-            "which expands scope to all Power-4 games.",
+            "Rankings file not found at %s. Run scripts/update_rankings.py "
+            "to create it, or use --early-pull mode which expands scope to "
+            "all Power-4 games.",
             path,
         )
         return []
@@ -93,8 +107,144 @@ def load_rankings(filepath: Path | None = None) -> list[str]:
         data = json.load(f)
 
     teams = data.get("teams", [])
-    logger.info("Loaded %d ranked teams from %s", len(teams), path)
+    logger.info("Loaded %d ranked team entries from %s", len(teams), path)
     return teams
+
+
+def find_rank(team_name: str, rankings: list[Any]) -> Optional[str]:
+    """
+    Look up a team's ranking by its full The-Odds-API name.
+
+    Args:
+        team_name: Full team name from the odds data, e.g. "Georgia Bulldogs".
+        rankings: Ranked team entries from load_rankings().
+
+    Returns:
+        A label like "#5" (or "#5 CFP" for a CFP ranking, which takes
+        priority over the AP poll), "ranked" for hand-entered teams with
+        no number, or None if the team isn't ranked.
+    """
+    best: Optional[tuple[int, int, str]] = None  # (poll priority, rank, label)
+    for entry in rankings:
+        if not _entry_matches(entry, team_name):
+            continue
+        if isinstance(entry, str) or "rank" not in entry:
+            candidate = (2, 0, "ranked")
+        elif entry.get("poll") == "CFP":
+            candidate = (0, entry["rank"], f"#{entry['rank']} CFP")
+        else:
+            candidate = (1, entry["rank"], f"#{entry['rank']}")
+        if best is None or candidate < best:
+            best = candidate
+    return best[2] if best else None
+
+
+def _entry_matches(entry: Any, team_name: str) -> bool:
+    """
+    Check whether one rankings entry refers to the given team.
+
+    Polls call a team "Georgia"; the odds data calls it "Georgia Bulldogs".
+    Matching on location AND mascot keeps "Texas" from matching Texas Tech
+    and "Miami" from matching Miami (OH).
+    """
+    full = normalize_name(team_name)
+    if isinstance(entry, str):
+        return normalize_name(entry) == full
+
+    if normalize_name(entry.get("name", "")) == full:
+        return True
+    location = normalize_name(entry.get("location", ""))
+    mascot = normalize_name(entry.get("mascot", ""))
+    return bool(location and mascot) and full.startswith(location + " ") and full.endswith(" " + mascot)
+
+
+def unmatched_ranked_teams(rankings: list[Any], games: list[dict[str, Any]]) -> list[str]:
+    """
+    List ranked teams that don't appear in any game in the odds data.
+
+    Usually this just means the team has a bye week, but it can also
+    reveal a name the matcher doesn't recognize — worth a glance.
+
+    Args:
+        rankings: Ranked team entries from load_rankings().
+        games: Every game returned by the odds API (before filtering).
+
+    Returns:
+        Display names of the ranked teams with no game.
+    """
+    api_names = {g.get(side, "") for g in games for side in ("home_team", "away_team")}
+    missing = []
+    for entry in rankings:
+        if not any(_entry_matches(entry, name) for name in api_names):
+            name = entry if isinstance(entry, str) else entry.get("name", "?")
+            if name not in missing:
+                missing.append(name)
+    return missing
+
+
+def filter_by_window(
+    games: list[dict[str, Any]],
+    sport: str = "ncaaf",
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Keep only the games inside the time window for this run.
+
+    Football: games that have NOT kicked off yet and start before 6:00 AM
+    Eastern on the coming Monday — i.e. the rest of this week's slate.
+    The odds API also lists next week's games; those are left out.
+
+    Basketball: games from 6 hours ago to 36 hours ahead (tonight's and
+    tomorrow's tournament games).
+
+    Args:
+        games: Game dicts from the odds API.
+        sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
+        now: The current time (timezone-aware). Defaults to the real time;
+            tests pass a fixed value.
+
+    Returns:
+        The games inside the window, in their original order.
+    """
+    now = now or datetime.now(timezone.utc)
+
+    if sport == "ncaaf":
+        window_start = now
+        window_end = _next_monday_morning(now)
+    else:
+        window_start = now - timedelta(hours=6)
+        window_end = now + timedelta(hours=36)
+
+    in_window = []
+    for game in games:
+        try:
+            kickoff = datetime.fromisoformat(game.get("commence_time", "").replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            continue
+        # Football uses a strict start so a game kicking off right now is excluded
+        after_start = kickoff > window_start if sport == "ncaaf" else kickoff >= window_start
+        if after_start and kickoff <= window_end:
+            in_window.append(game)
+
+    logger.info(
+        "Time window (%s): %d of %d games between %s and %s",
+        sport,
+        len(in_window),
+        len(games),
+        window_start.strftime("%a %b %d %H:%M UTC"),
+        window_end.strftime("%a %b %d %H:%M UTC"),
+    )
+    return in_window
+
+
+def _next_monday_morning(now: datetime) -> datetime:
+    """Return the first Monday 6:00 AM Eastern after the given time."""
+    local = now.astimezone(EASTERN)
+    days_ahead = (0 - local.weekday()) % 7  # Monday is weekday 0
+    candidate = datetime.combine(local.date() + timedelta(days=days_ahead), time(6, 0), EASTERN)
+    if candidate <= local:
+        candidate = datetime.combine(candidate.date() + timedelta(days=7), time(6, 0), EASTERN)
+    return candidate
 
 
 def filter_games(
@@ -103,7 +253,7 @@ def filter_games(
     week: int = 1,
     config: dict | None = None,
     manual_overrides: list[str] | None = None,
-    rankings: list[str] | None = None,
+    rankings: list[Any] | None = None,
     early_pull: bool = False,
 ) -> list[dict[str, Any]]:
     """
@@ -120,8 +270,9 @@ def filter_games(
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number for the current analysis.
         config: Loaded config dict (for analysis settings).
-        manual_overrides: List of team names to always include.
-        rankings: List of ranked team names. If None, loads from file.
+        manual_overrides: Team names to always include. Short names work
+            ("Memphis" matches "Memphis Tigers").
+        rankings: Ranked team entries. If None, loads from file.
         early_pull: If True, treat as early-season expanded scope.
 
     Returns:
@@ -140,9 +291,6 @@ def filter_games(
     if rankings is None:
         rankings = load_rankings()
 
-    ranked_set = {t.lower() for t in rankings}
-    override_set = {t.lower() for t in manual_overrides}
-
     # Check if we should use early-season expanded scope
     use_expanded = early_pull or _is_early_season(week, config)
 
@@ -150,17 +298,19 @@ def filter_games(
     for game in games:
         home = game.get("home_team", "").strip()
         away = game.get("away_team", "").strip()
-        home_lower = home.lower()
-        away_lower = away.lower()
 
-        # Priority 1: manual overrides
-        if home_lower in override_set or away_lower in override_set:
+        # Priority 1: manual overrides (exact name or the start of it)
+        if any(
+            match_strength(override, team) >= 2
+            for override in manual_overrides
+            for team in (home, away)
+        ):
             logger.debug("Manual override: %s vs %s", away, home)
             in_scope.append(game)
             continue
 
         # Priority 2: ranked teams
-        if home_lower in ranked_set or away_lower in ranked_set:
+        if find_rank(home, rankings) or find_rank(away, rankings):
             logger.debug("Ranked team match: %s vs %s", away, home)
             in_scope.append(game)
             continue
@@ -172,13 +322,13 @@ def filter_games(
             continue
 
     logger.info(
-        "Filtered %d → %d in-scope games (week=%d, expanded=%s, ranked=%d, overrides=%d)",
+        "Filtered %d → %d in-scope games (week=%d, expanded=%s, ranked entries=%d, overrides=%d)",
         len(games),
         len(in_scope),
         week,
         use_expanded,
-        len(ranked_set),
-        len(override_set),
+        len(rankings),
+        len(manual_overrides),
     )
     return in_scope
 

@@ -1,0 +1,186 @@
+"""
+College football rankings for the game filter.
+
+The-Odds-API doesn't provide rankings, so the AP Top 25 (and the CFP
+rankings once they start in November) come from ESPN's public rankings
+feed. That feed is unofficial and needs no API key.
+
+If the feed can't be reached or returns something unexpected, the
+rankings file from the last successful update is left in place and the
+caller is told the rankings are stale, so a weekly run can carry on and
+say so in its email.
+"""
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from src.config_loader import PROJECT_ROOT
+
+logger = logging.getLogger(__name__)
+
+ESPN_RANKINGS_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/rankings"
+)
+
+# Current rankings (read by the game filter)
+RANKINGS_FILE = PROJECT_ROOT / "data" / "rankings.json"
+# One dated copy per poll release, kept as a record of what each run used
+RANKINGS_ARCHIVE_DIR = PROJECT_ROOT / "data" / "rankings"
+
+
+@dataclass
+class RankingsStatus:
+    """The outcome of a rankings update."""
+
+    fresh: bool  # True if the rankings were just downloaded successfully
+    team_count: int  # How many ranked teams are in the current file
+    as_of: str  # Poll date of the rankings now in the file ("" if none)
+    message: str  # Human-readable summary, suitable for CLI output or an email
+
+
+def fetch_espn_rankings() -> dict[str, Any]:
+    """
+    Download the current AP Top 25 (plus CFP rankings, if published) from ESPN.
+
+    Returns:
+        A rankings dict ready to save:
+        {
+            "source": "ESPN rankings feed",
+            "headline": "2026 NCAA Football Rankings - AP Poll Week 5",
+            "as_of": "2026-09-27T07:00Z",
+            "fetched_at": "...",
+            "teams": [
+                {"rank": 1, "poll": "AP", "name": "Texas Longhorns",
+                 "location": "Texas", "mascot": "Longhorns"},
+                ...
+            ]
+        }
+
+    Raises:
+        ValueError: If the feed's contents aren't what we expect.
+        requests.exceptions.RequestException: If the feed can't be reached.
+    """
+    response = requests.get(ESPN_RANKINGS_URL, timeout=20)
+    response.raise_for_status()
+    polls = response.json().get("rankings", [])
+
+    ap = next((p for p in polls if p.get("type") == "ap"), None)
+    if ap is None:
+        raise ValueError("ESPN feed did not include the AP Top 25")
+
+    teams = _teams_from_poll(ap, "AP")
+    if len(teams) != 25:
+        raise ValueError(f"ESPN's AP poll had {len(teams)} teams, expected 25")
+
+    # CFP rankings only exist from early November; include them when present
+    cfp = next(
+        (p for p in polls if p.get("type") == "cfp" or "playoff" in p.get("name", "").lower()),
+        None,
+    )
+    if cfp is not None:
+        teams += _teams_from_poll(cfp, "CFP")
+
+    return {
+        "source": "ESPN rankings feed",
+        "headline": ap.get("headline", ""),
+        "as_of": ap.get("date", ""),
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "teams": teams,
+    }
+
+
+def _teams_from_poll(poll: dict[str, Any], label: str) -> list[dict[str, Any]]:
+    """Pull rank, location, and mascot for each team in one ESPN poll."""
+    teams = []
+    for entry in poll.get("ranks", []):
+        team = entry.get("team", {})
+        location, mascot = team.get("location", ""), team.get("name", "")
+        if not location or "current" not in entry:
+            raise ValueError(f"Unexpected team entry in ESPN's {label} poll")
+        teams.append(
+            {
+                "rank": entry["current"],
+                "poll": label,
+                "name": f"{location} {mascot}".strip(),
+                "location": location,
+                "mascot": mascot,
+            }
+        )
+    return teams
+
+
+def update_rankings(
+    rankings_file: Path | None = None,
+    archive_dir: Path | None = None,
+) -> RankingsStatus:
+    """
+    Refresh the rankings file from ESPN, falling back to the existing file.
+
+    Args:
+        rankings_file: Optional override for the rankings file path.
+        archive_dir: Optional override for the dated-copies folder.
+
+    Returns:
+        RankingsStatus describing whether the rankings are fresh or stale.
+    """
+    path = rankings_file or RANKINGS_FILE
+    archive = archive_dir or RANKINGS_ARCHIVE_DIR
+
+    try:
+        rankings = fetch_espn_rankings()
+    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+        reason = f"{type(e).__name__}: {e}"
+        logger.warning("Could not update rankings from ESPN (%s).", reason)
+        return _stale_status(path, reason)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(rankings, f, indent=2)
+
+    # Keep a dated copy (one per poll release; re-running the same week overwrites it)
+    archive.mkdir(parents=True, exist_ok=True)
+    poll_date = rankings["as_of"][:10] or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with open(archive / f"rankings_{poll_date}.json", "w") as f:
+        json.dump(rankings, f, indent=2)
+
+    message = f"Rankings updated: {rankings['headline']} ({len(rankings['teams'])} entries)."
+    logger.info(message)
+    return RankingsStatus(
+        fresh=True,
+        team_count=len(rankings["teams"]),
+        as_of=rankings["as_of"],
+        message=message,
+    )
+
+
+def _stale_status(path: Path, reason: str) -> RankingsStatus:
+    """Describe the rankings we're falling back to after a failed update."""
+    if not path.exists():
+        return RankingsStatus(
+            fresh=False,
+            team_count=0,
+            as_of="",
+            message=(
+                f"WARNING: rankings could not be updated ({reason}) and there is no "
+                f"earlier rankings file, so no games will match the ranked-team filter."
+            ),
+        )
+
+    with open(path) as f:
+        existing = json.load(f)
+    as_of = existing.get("as_of", "")
+    return RankingsStatus(
+        fresh=False,
+        team_count=len(existing.get("teams", [])),
+        as_of=as_of,
+        message=(
+            f"WARNING: rankings could not be updated ({reason}). "
+            f"Using the previous rankings from {as_of[:10] or 'an unknown date'}."
+        ),
+    )

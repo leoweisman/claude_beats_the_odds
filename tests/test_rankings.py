@@ -1,0 +1,91 @@
+"""
+Tests for the ESPN rankings updater.
+
+The ESPN feed is mocked — these tests never touch the network.
+"""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import requests
+
+from src.rankings import update_rankings
+
+
+def _espn_response(team_count: int = 25, with_cfp: bool = False) -> MagicMock:
+    """Build a fake ESPN rankings response."""
+    def poll(name, poll_type, count):
+        return {
+            "name": name,
+            "type": poll_type,
+            "headline": "2026 NCAA Football Rankings - AP Poll Week 5",
+            "date": "2026-09-27T07:00Z",
+            "ranks": [
+                {"current": i, "team": {"location": f"School {i}", "name": "Mascots"}}
+                for i in range(1, count + 1)
+            ],
+        }
+
+    polls = [poll("AFCA Coaches Poll", "usa", 25), poll("AP Top 25", "ap", team_count)]
+    if with_cfp:
+        polls.append(poll("Playoff Committee Rankings", "cfp", 25))
+    response = MagicMock()
+    response.json.return_value = {"rankings": polls}
+    return response
+
+
+def test_successful_update_writes_file_and_dated_copy(tmp_path):
+    path, archive = tmp_path / "rankings.json", tmp_path / "archive"
+    with patch("src.rankings.requests.get", return_value=_espn_response()):
+        status = update_rankings(path, archive)
+
+    assert status.fresh is True
+    assert status.team_count == 25
+    saved = json.loads(path.read_text())
+    assert saved["teams"][0] == {
+        "rank": 1, "poll": "AP", "name": "School 1 Mascots",
+        "location": "School 1", "mascot": "Mascots",
+    }
+    assert (archive / "rankings_2026-09-27.json").exists()
+
+
+def test_cfp_rankings_are_added_when_published(tmp_path):
+    with patch("src.rankings.requests.get", return_value=_espn_response(with_cfp=True)):
+        status = update_rankings(tmp_path / "rankings.json", tmp_path / "archive")
+    saved = json.loads((tmp_path / "rankings.json").read_text())
+    assert status.team_count == 50
+    assert {t["poll"] for t in saved["teams"]} == {"AP", "CFP"}
+
+
+def test_network_failure_keeps_last_weeks_file(tmp_path):
+    path = tmp_path / "rankings.json"
+    last_week = {"as_of": "2026-09-20T07:00Z", "teams": ["Georgia Bulldogs"]}
+    path.write_text(json.dumps(last_week))
+
+    with patch("src.rankings.requests.get", side_effect=requests.exceptions.ConnectionError("down")):
+        status = update_rankings(path, tmp_path / "archive")
+
+    assert status.fresh is False
+    assert status.team_count == 1
+    assert "2026-09-20" in status.message
+    assert json.loads(path.read_text()) == last_week  # untouched
+
+
+def test_unexpected_feed_contents_keep_last_weeks_file(tmp_path):
+    path = tmp_path / "rankings.json"
+    path.write_text(json.dumps({"as_of": "2026-09-20T07:00Z", "teams": ["Georgia Bulldogs"]}))
+
+    # Only 12 teams in the AP poll: treat the feed as broken
+    with patch("src.rankings.requests.get", return_value=_espn_response(team_count=12)):
+        status = update_rankings(path, tmp_path / "archive")
+
+    assert status.fresh is False
+    assert json.loads(path.read_text())["teams"] == ["Georgia Bulldogs"]
+
+
+def test_failure_with_no_earlier_file_says_so(tmp_path):
+    with patch("src.rankings.requests.get", side_effect=requests.exceptions.Timeout()):
+        status = update_rankings(tmp_path / "rankings.json", tmp_path / "archive")
+    assert status.fresh is False
+    assert status.team_count == 0
+    assert "no earlier rankings file" in status.message
