@@ -84,6 +84,21 @@ while the other carries the burden of being expected to advance?
 - Does the total feel right given both teams' pace and defensive profiles?
 - Are any books offering a notably better number than the others?
 
+## How To Form Your View
+
+Work in this order:
+
+1. **Evidence first.** Build your assessment from efficiency ratings, the matchup, \
+injuries, and line movement. Decide which side (if any) has value, and roughly \
+how much, from that evidence alone.
+2. **Published picks last.** Only after you have your own view, look at published \
+picks and model projections (CBS/SportsLine, Action Network, and similar) as a \
+final check. If they disagree with you, look for something you missed.
+
+Never choose a side because a published pick or a media model says so, and do not \
+list a published pick as a KEY_FACTOR. If your case for a bet doesn't stand up \
+without one, PASS.
+
 ## Output Format
 
 For EACH bet type you have an opinion on (spread, total, moneyline), provide a \
@@ -231,6 +246,22 @@ temperature for totals.)
 - Where is this line relative to where it opened?
 - Does the line movement suggest sharp or public money?
 - Are any of the sportsbooks in the odds table outliers on the number?
+
+## How To Form Your View
+
+Work in this order:
+
+1. **Evidence first.** Build your assessment from power ratings, the matchup, \
+injuries, and line movement. Decide which side (if any) has value, and roughly \
+how much, from that evidence alone.
+2. **Published picks last.** Only after you have your own view, look at published \
+picks and model projections (CBS/SportsLine, Bleacher Report, Action Network, and \
+similar) as a final check. If they disagree with you, look for something you \
+missed — an injury, a suspension, a weather change.
+
+Never choose a side because a published pick or a media model says so, and do not \
+list a published pick as a KEY_FACTOR. If your case for a bet doesn't stand up \
+without one, PASS.
 
 ## Output Format
 
