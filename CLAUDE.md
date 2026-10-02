@@ -169,7 +169,9 @@ PASS: One sentence explaining why there's no value.
 - Total weekly exposure should generally not exceed 10-12 units across all games.
 - Max 2.0 units per pick. No more than 2 picks at "very_high" confidence per session.
 
-### Step 3: Parse and log all picks
+### Step 3: Parse the picks, get the operator's OK, then log
+
+**Ask before logging.** In any interactive or on-demand run, parse the picks, show the operator a table of them (game, selection, book, odds, units, one-line reason) plus any rejected picks, and wait for their OK before calling `log_picks` or sending the email. Picks are append-only, so a logged pick can't be taken back. If the OK comes much later than the odds pull, pull odds again and re-parse against the new snapshot first. Only the scheduled weekly job logs without confirmation.
 
 After completing all analyses, collect ALL the structured pick/pass blocks from your analysis output and parse them:
 
@@ -193,6 +195,8 @@ result = parse_analysis(
     games=games,                 # ties each pick to the real game and checks its odds
     model_version="<model id>",  # the Claude model actually doing the analysis
 )
+
+# STOP HERE: show result.picks and result.errors to the operator and wait for their OK.
 
 logged = log_picks(result.picks)
 
@@ -220,7 +224,7 @@ The operator can trigger this entire workflow by telling you something like:
 
 > "Analyze tonight's Sweet 16 games — men's and women's. Pull the odds, research each game, make picks, and email me the summary."
 
-You should then execute Steps 1-4 autonomously, checking in with the operator only if you need seeds or if there are ambiguities about which games to analyze.
+You should then execute Steps 1-2 autonomously, checking in with the operator only if you need seeds or if there are ambiguities about which games to analyze. Stop before logging (Step 3) to get the operator's OK on the picks, then log and send the email.
 
 ## Code Style
 
