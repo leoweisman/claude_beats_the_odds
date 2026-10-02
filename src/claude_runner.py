@@ -133,7 +133,11 @@ def parse_stream(lines: Iterable[str]) -> ClaudeRun:
             continue  # not a JSON event (e.g. a stray warning line)
 
         kind = event.get("type")
-        if kind == "assistant":
+        if kind == "system" and event.get("subtype") == "init":
+            # The model the session runs on — this is the one doing the analysis
+            run.model = event.get("model") or run.model
+
+        elif kind == "assistant":
             # Count each tool call Claude made
             for block in (event.get("message") or {}).get("content") or []:
                 if block.get("type") != "tool_use":
@@ -153,7 +157,10 @@ def parse_stream(lines: Iterable[str]) -> ClaudeRun:
             run.duration_seconds = (event.get("duration_ms") or 0) / 1000.0
             run.cost_usd = event.get("total_cost_usd") or 0.0
             run.output_tokens = (event.get("usage") or {}).get("output_tokens") or 0
-            run.model = _main_model(event.get("modelUsage") or {})
+            # Fall back to usage only if the stream had no start-of-session event.
+            # (A small helper model summarizes fetched pages and can write more
+            # output than the main model, so "most output" is not a safe guide.)
+            run.model = run.model or _main_model(event.get("modelUsage") or {})
 
             subtype = event.get("subtype", "")
             if event.get("is_error") or subtype != "success":
@@ -169,10 +176,11 @@ def parse_stream(lines: Iterable[str]) -> ClaudeRun:
 
 
 def _main_model(model_usage: dict) -> str:
-    """Pick the model that did the analysis (the one that wrote the most output)."""
+    """Fallback guess at the analysis model: the non-helper model with the most output."""
     if not model_usage:
         return ""
-    return max(model_usage, key=lambda name: model_usage[name].get("outputTokens", 0))
+    candidates = [name for name in model_usage if "haiku" not in name] or list(model_usage)
+    return max(candidates, key=lambda name: model_usage[name].get("outputTokens", 0))
 
 
 def _describe_failure(subtype: str, text: str) -> str:

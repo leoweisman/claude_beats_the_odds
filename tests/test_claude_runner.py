@@ -53,9 +53,20 @@ def test_counts_searches_and_fetches_from_the_stream():
     assert run.text.startswith("## Analysis")
 
 
-def test_main_model_is_the_one_that_wrote_the_analysis():
-    # The small model only summarizes fetched pages
-    assert parse_stream([result()]).model == "claude-opus-5-5"
+def test_model_comes_from_the_session_not_from_who_wrote_the_most():
+    """
+    Found in the first live run: the helper model that summarizes fetched pages
+    wrote slightly more output than the main model in two deep dives, and those
+    picks were labelled with the helper's name.
+    """
+    init = json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5"})
+    helper_wrote_more = result(modelUsage={
+        "claude-opus-5-5": {"outputTokens": 7361},
+        "claude-haiku-4-5-20251001": {"outputTokens": 7574},
+    })
+    assert parse_stream([init, helper_wrote_more]).model == "claude-opus-5-5"
+    # Even without the start-of-session event, the helper is not chosen
+    assert parse_stream([helper_wrote_more]).model == "claude-opus-5-5"
 
 
 def test_a_run_with_no_tool_calls_reports_zero_research():
