@@ -40,6 +40,10 @@ DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_MAX_TURNS = 60
 DEFAULT_TIMEOUT_MINUTES = 40
 
+# Settings that would make Claude Code bill an API account instead of using
+# the subscription sign-in. They are removed from the headless run's environment.
+API_BILLING_VARIABLES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
 # Where `claude` is usually installed; scheduled jobs don't inherit your shell's PATH
 FALLBACK_CLAUDE_PATHS = [
     Path.home() / ".local" / "bin" / "claude",
@@ -89,6 +93,20 @@ def find_claude(configured: str = "") -> Optional[str]:
         if path.exists():
             return str(path)
     return None
+
+
+def child_environment() -> dict[str, str]:
+    """
+    The environment for the headless run.
+
+    A copy of this process's environment (which includes the subscription
+    token, CLAUDE_CODE_OAUTH_TOKEN, once the job has loaded .env) with any
+    API-key settings removed, so the run can only use the subscription.
+    """
+    env = os.environ.copy()
+    for name in API_BILLING_VARIABLES:
+        env.pop(name, None)
+    return env
 
 
 def parse_stream(lines: Iterable[str]) -> ClaudeRun:
@@ -220,7 +238,7 @@ def run_claude(
                 text=True,
                 cwd=workdir,
                 timeout=timeout_minutes * 60,
-                env=os.environ.copy(),
+                env=child_environment(),
             )
             stdout, stderr = completed.stdout, completed.stderr
             timed_out = False

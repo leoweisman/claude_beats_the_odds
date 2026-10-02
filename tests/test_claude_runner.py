@@ -2,7 +2,9 @@
 
 import json
 
-from src.claude_runner import parse_stream
+from unittest.mock import MagicMock, patch
+
+from src.claude_runner import child_environment, find_claude, parse_stream, run_claude
 
 
 def assistant(*blocks) -> str:
@@ -96,3 +98,50 @@ def test_empty_answer_is_a_failure():
     run = parse_stream([result(result="   ")])
     assert run.ok is False
     assert "no text" in run.error
+
+
+# ─── How the headless run is started ─────────────────────────────────
+
+
+def test_api_keys_are_removed_and_the_subscription_token_is_kept(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-should-not-be-used")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "also-not-used")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-subscription")
+    env = child_environment()
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "ANTHROPIC_AUTH_TOKEN" not in env
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat-subscription"
+
+
+def test_claude_is_called_by_full_path_with_web_only_tools(monkeypatch, tmp_path):
+    fake_claude = tmp_path / "claude"
+    fake_claude.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-should-not-be-used")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-subscription")
+    completed = MagicMock(stdout=result(), stderr="")
+
+    with patch("src.claude_runner.subprocess.run", return_value=completed) as mocked:
+        run = run_claude("prompt", claude_path=str(fake_claude), max_turns=7)
+
+    command = mocked.call_args.args[0]
+    kwargs = mocked.call_args.kwargs
+    assert run.ok is True
+    assert command[0] == str(fake_claude) and command[0].startswith("/")     # absolute path
+    assert command[command.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert command[command.index("--allowedTools") + 1] == "WebSearch,WebFetch"
+    assert command[command.index("--max-turns") + 1] == "7"
+    assert "--strict-mcp-config" in command
+    assert "ANTHROPIC_API_KEY" not in kwargs["env"]
+    assert kwargs["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat-subscription"
+    assert kwargs["input"] == "prompt"
+
+
+def test_claude_is_found_without_it_being_on_the_path(monkeypatch, tmp_path):
+    """launchd jobs don't have ~/.local/bin on PATH; the known install locations are checked."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    installed = tmp_path / "claude"
+    installed.write_text("")
+    with patch("src.claude_runner.FALLBACK_CLAUDE_PATHS", [tmp_path / "missing", installed]):
+        assert find_claude() == str(installed)
+    with patch("src.claude_runner.FALLBACK_CLAUDE_PATHS", [tmp_path / "missing"]):
+        assert find_claude() is None
