@@ -153,6 +153,8 @@ The system supports multiple sports via The-Odds-API sport keys:
 
 All data models, logs, and database tables include a `sport` field. Game filtering logic is sport-aware: CFB uses ranked-team scoping; basketball shows all available games.
 
+**What "in scope" means for college football:** every game with at least one ranked team that hasn't kicked off when the job runs and starts before Monday 6 AM Eastern. Ranked means the AP Top 25 until the CFP rankings are released, then the CFP rankings instead (never both). The optional early-season rule (weeks 0-3: also every Power-4 game) is off; `analysis.early_season_expanded_scope: true` in `config/config.yaml` turns it on.
+
 ## March Madness Analysis Workflow
 
 When the operator asks you to analyze tonight's March Madness games (or similar), follow this end-to-end workflow. You are the analyst — you do the research and make the picks.

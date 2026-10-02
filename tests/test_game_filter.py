@@ -78,11 +78,29 @@ class TestFilterGames:
         )
         assert game("Memphis Tigers", "Tulane Green Wave") in in_scope
 
-    def test_early_season_includes_power_4_games(self):
-        in_scope = filter_games(self.GAMES, sport="ncaaf", week=2, rankings=[])
-        homes = [g["home_team"] for g in in_scope]
-        assert "Houston Cougars" in homes
+    def test_early_season_is_ranked_teams_only_by_default(self):
+        """The Power-4 rule is off unless config turns it on."""
+        for config in (None, {}, {"analysis": {}}, {"analysis": {"early_season_expanded_scope": False}}):
+            in_scope = filter_games(self.GAMES, sport="ncaaf", week=2, rankings=RANKINGS, config=config)
+            assert [g["home_team"] for g in in_scope] == ["Georgia Bulldogs", "Texas Longhorns"]
+
+    def test_power_4_rule_can_be_turned_on_in_config_for_weeks_0_to_3(self):
+        config = {"analysis": {"early_season_expanded_scope": True}}
+        homes = [g["home_team"] for g in filter_games(self.GAMES, sport="ncaaf", week=2, rankings=[], config=config)]
+        assert "Houston Cougars" in homes          # Texas Tech and Houston are Power-4 teams
         assert "Tulane Green Wave" not in homes
+
+        # ...and even when on, it stops after week 3
+        later = filter_games(self.GAMES, sport="ncaaf", week=4, rankings=RANKINGS, config=config)
+        assert [g["home_team"] for g in later] == ["Georgia Bulldogs", "Texas Longhorns"]
+
+    def test_a_game_needs_only_one_ranked_team(self):
+        games = [game("Vanderbilt Commodores", "Georgia Bulldogs"),     # ranked home team
+                 game("Texas Longhorns", "Rice Owls"),                  # ranked away team
+                 game("Georgia Bulldogs", "Texas Longhorns"),           # both ranked
+                 game("Rice Owls", "Tulane Green Wave")]                # neither
+        in_scope = filter_games(games, sport="ncaaf", week=9, rankings=RANKINGS)
+        assert in_scope == games[:3]
 
     def test_basketball_passes_everything_through(self):
         assert filter_games(self.GAMES, sport="ncaab", rankings=[]) == self.GAMES

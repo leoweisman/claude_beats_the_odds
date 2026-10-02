@@ -50,12 +50,38 @@ def test_successful_update_writes_file_and_dated_copy(tmp_path):
     assert (archive / "rankings_2026-09-27.json").exists()
 
 
-def test_cfp_rankings_are_added_when_published(tmp_path):
-    with patch("src.rankings.requests.get", return_value=_espn_response(with_cfp=True)):
+def test_ap_poll_is_used_before_the_cfp_rankings_exist(tmp_path):
+    with patch("src.rankings.requests.get", return_value=_espn_response()):
         status = update_rankings(tmp_path / "rankings.json", tmp_path / "archive")
     saved = json.loads((tmp_path / "rankings.json").read_text())
-    assert status.team_count == 50
-    assert {t["poll"] for t in saved["teams"]} == {"AP", "CFP"}
+    assert status.poll == "AP" and saved["poll"] == "AP"
+    assert "AP Top 25" in status.message
+    assert {t["poll"] for t in saved["teams"]} == {"AP"}
+
+
+def test_cfp_rankings_replace_the_ap_poll_once_released(tmp_path):
+    response = _espn_response(with_cfp=True)
+    # Make the two polls different: the CFP ranks "Playoff 1..25", the AP "School 1..25"
+    for entry in response.json.return_value["rankings"][2]["ranks"]:
+        entry["team"]["location"] = f"Playoff {entry['current']}"
+    with patch("src.rankings.requests.get", return_value=response):
+        status = update_rankings(tmp_path / "rankings.json", tmp_path / "archive")
+
+    saved = json.loads((tmp_path / "rankings.json").read_text())
+    assert status.poll == "CFP" and status.team_count == 25
+    assert "CFP rankings" in status.message
+    assert {t["poll"] for t in saved["teams"]} == {"CFP"}          # the AP poll is not mixed in
+    assert find_rank("Playoff 3 Mascots", saved["teams"]) == "#3 CFP"
+    assert find_rank("School 3 Mascots", saved["teams"]) is None   # AP-only teams are no longer in scope
+
+
+def test_incomplete_cfp_rankings_fall_back_to_the_ap_poll_with_a_warning(tmp_path):
+    response = _espn_response(with_cfp=True)
+    response.json.return_value["rankings"][2]["ranks"] = response.json.return_value["rankings"][2]["ranks"][:12]
+    with patch("src.rankings.requests.get", return_value=response):
+        status = update_rankings(tmp_path / "rankings.json", tmp_path / "archive")
+    assert status.poll == "AP"
+    assert "WARNING" in status.message and "CFP rankings had 12 teams" in status.message
 
 
 def test_network_failure_keeps_last_weeks_file(tmp_path):

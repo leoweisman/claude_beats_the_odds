@@ -3,8 +3,12 @@ Game filter for the CFB Betting Analysis Agent.
 
 Determines which games are in scope for analysis based on:
   1. Manual overrides (always included)
-  2. Ranked teams (AP Top 25 / CFP Rankings)
-  3. Early-season fallback (Power-4 conference games, weeks 0-3)
+  2. Ranked teams: every game with at least one ranked team. The AP Top 25
+     is used until the CFP rankings are released, then the CFP rankings
+     replace it (see src/rankings.py).
+  3. Optional early-season rule, OFF by default: in weeks 0-3, also include
+     every Power-4 game. Turn it on with
+     analysis.early_season_expanded_scope: true in config.yaml.
   4. Basketball: all available games (tournament mode)
 
 Rankings are loaded from data/rankings.json, which src/rankings.py
@@ -97,8 +101,7 @@ def load_rankings(filepath: Path | None = None) -> list[Any]:
     if not path.exists():
         logger.warning(
             "Rankings file not found at %s. Run scripts/update_rankings.py "
-            "to create it, or use --early-pull mode which expands scope to "
-            "all Power-4 games.",
+            "to create it.",
             path,
         )
         return []
@@ -266,8 +269,9 @@ def filter_games(
 
     Priority order:
       1. Manual overrides — games matching any team name in the list
-      2. Ranked teams — games involving a Top 25 team
-      3. Early-season fallback — all Power-4 games (weeks 0-3, CFB only)
+      2. Ranked teams — games involving at least one ranked team
+      3. Early-season rule — all Power-4 games in weeks 0-3 (CFB only), and
+         only if analysis.early_season_expanded_scope is true in config
       4. Basketball — all games pass through (tournament mode)
 
     Args:
@@ -278,7 +282,8 @@ def filter_games(
         manual_overrides: Team names to always include. Short names work
             ("Memphis" matches "Memphis Tigers").
         rankings: Ranked team entries. If None, loads from file.
-        early_pull: If True, treat as early-season expanded scope.
+        early_pull: If True, apply the early-season rule whatever the week
+            (still only if the rule is switched on in config).
 
     Returns:
         Filtered list of games that are in scope.
@@ -296,8 +301,8 @@ def filter_games(
     if rankings is None:
         rankings = load_rankings()
 
-    # Check if we should use early-season expanded scope
-    use_expanded = early_pull or _is_early_season(week, config)
+    # The Power-4 rule applies only if it is switched on in config
+    use_expanded = _expanded_scope_enabled(config) and (early_pull or week <= 3)
 
     in_scope = []
     for game in games:
@@ -338,13 +343,11 @@ def filter_games(
     return in_scope
 
 
-def _is_early_season(week: int, config: dict | None) -> bool:
-    """Check if we're in the early-season expanded scope window (weeks 0-3)."""
-    if config:
-        expanded = config.get("analysis", {}).get("early_season_expanded_scope", True)
-        if not expanded:
-            return False
-    return week <= 3
+def _expanded_scope_enabled(config: dict | None) -> bool:
+    """Is the optional early-season Power-4 rule switched on in config? (Off by default.)"""
+    if not config:
+        return False
+    return bool(config.get("analysis", {}).get("early_season_expanded_scope", False))
 
 
 def _is_power4_game(home: str, away: str) -> bool:

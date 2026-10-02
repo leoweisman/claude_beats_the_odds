@@ -260,8 +260,8 @@ def run_weekly_job(
     rankings = load_rankings()
     if not rankings:
         raise WeeklyJobError(f"No rankings are available, so no games are in scope. {rankings_status.message}")
-    if not rankings_status.fresh:
-        report.notes.append(rankings_status.message)
+    # Always shown: which poll decided what's in scope (or the stale-rankings warning)
+    report.notes.append(rankings_status.message)
 
     ratings = load_ratings()
     report.notes.append(ratings.update_note() if ratings.available else ratings.message)

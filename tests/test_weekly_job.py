@@ -199,7 +199,7 @@ def job(tmp_path):
     def run(scan=None, dives=None, client=None, ratings=RATINGS, rankings_fresh=True, now=THURSDAY_8PM, **kw):
         dives = dives or FakeDives()
         status = RankingsStatus(rankings_fresh, 4, "2026-09-27T07:00Z",
-                                "Rankings updated." if rankings_fresh else
+                                "Ranked teams are from the AP Top 25 (AP Poll Week 5, dated 2026-09-27)." if rankings_fresh else
                                 "WARNING: rankings could not be updated. Using the previous rankings from 2026-09-20.")
         with patch("src.weekly_job.update_rankings", return_value=status), \
              patch("src.weekly_job.load_rankings", return_value=FOUR_RANKINGS), \
@@ -340,6 +340,10 @@ class TestNotesAndFlags:
     def test_stale_rankings_are_noted(self, job):
         report, _, _ = job(rankings_fresh=False)
         assert any("Using the previous rankings" in note for note in report.notes)
+
+    def test_the_email_always_says_which_poll_set_the_scope(self, job):
+        report, _, _ = job()
+        assert report.notes[0] == "Ranked teams are from the AP Top 25 (AP Poll Week 5, dated 2026-09-27)."
 
     def test_deep_dive_with_no_research_is_flagged_in_the_email(self, job):
         report, _, _ = job(dives=FakeDives(lazy=("g1",)))

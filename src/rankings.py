@@ -1,9 +1,12 @@
 """
 College football rankings for the game filter.
 
-The-Odds-API doesn't provide rankings, so the AP Top 25 (and the CFP
-rankings once they start in November) come from ESPN's public rankings
-feed. That feed is unofficial and needs no API key.
+The-Odds-API doesn't provide rankings, so they come from ESPN's public
+rankings feed (unofficial, no API key needed).
+
+Which poll decides what's in scope:
+  - Before the CFP rankings are released (early November): the AP Top 25.
+  - Once the CFP rankings are released: the CFP rankings INSTEAD of the AP.
 
 If the feed can't be reached or returns something unexpected, the
 rankings file from the last successful update is left in place and the
@@ -50,16 +53,21 @@ class RankingsStatus:
     team_count: int  # How many ranked teams are in the current file
     as_of: str  # Poll date of the rankings now in the file ("" if none)
     message: str  # Human-readable summary, suitable for CLI output or an email
+    poll: str = ""  # Which poll decides what's in scope: "AP" or "CFP"
 
 
 def fetch_espn_rankings() -> dict[str, Any]:
     """
-    Download the current AP Top 25 (plus CFP rankings, if published) from ESPN.
+    Download the rankings that decide what's in scope from ESPN.
+
+    The CFP rankings are used if they have been released; otherwise the
+    AP Top 25. Only the poll in use is saved — the two are never mixed.
 
     Returns:
         A rankings dict ready to save:
         {
             "source": "ESPN rankings feed",
+            "poll": "AP",
             "headline": "2026 NCAA Football Rankings - AP Poll Week 5",
             "as_of": "2026-09-27T07:00Z",
             "fetched_at": "...",
@@ -85,20 +93,31 @@ def fetch_espn_rankings() -> dict[str, Any]:
     teams = _teams_from_poll(ap, "AP")
     if len(teams) != 25:
         raise ValueError(f"ESPN's AP poll had {len(teams)} teams, expected 25")
+    poll, label, note = ap, "AP", ""
 
-    # CFP rankings only exist from early November; include them when present
+    # CFP rankings only exist from early November. Once released, they
+    # replace the AP poll for deciding which games are in scope.
     cfp = next(
         (p for p in polls if p.get("type") == "cfp" or "playoff" in p.get("name", "").lower()),
         None,
     )
     if cfp is not None:
-        teams += _teams_from_poll(cfp, "CFP")
+        cfp_teams = _teams_from_poll(cfp, "CFP")
+        if len(cfp_teams) == 25:
+            poll, label, teams = cfp, "CFP", cfp_teams
+        else:
+            note = (
+                f"ESPN's CFP rankings had {len(cfp_teams)} teams instead of 25, "
+                f"so the AP Top 25 was used."
+            )
 
     return {
         "source": "ESPN rankings feed",
-        "headline": ap.get("headline", ""),
-        "as_of": ap.get("date", ""),
+        "poll": label,
+        "headline": poll.get("headline", "") or poll.get("name", ""),
+        "as_of": poll.get("date", ""),
         "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "note": note,
         "teams": teams,
     }
 
@@ -158,13 +177,20 @@ def update_rankings(
     with open(archive / f"rankings_{poll_date}.json", "w") as f:
         json.dump(rankings, f, indent=2)
 
-    message = f"Rankings updated: {rankings['headline']} ({len(rankings['teams'])} entries)."
+    poll_name = "CFP rankings" if rankings["poll"] == "CFP" else "AP Top 25"
+    message = (
+        f"Ranked teams are from the {poll_name} "
+        f"({rankings['headline']}, dated {rankings['as_of'][:10] or 'unknown'})."
+    )
+    if rankings["note"]:
+        message += f" WARNING: {rankings['note']}"
     logger.info(message)
     return RankingsStatus(
         fresh=True,
         team_count=len(rankings["teams"]),
         as_of=rankings["as_of"],
         message=message,
+        poll=rankings["poll"],
     )
 
 
@@ -184,12 +210,14 @@ def _stale_status(path: Path, reason: str) -> RankingsStatus:
     with open(path) as f:
         existing = json.load(f)
     as_of = existing.get("as_of", "")
+    poll = existing.get("poll", "AP")
     return RankingsStatus(
         fresh=False,
         team_count=len(existing.get("teams", [])),
         as_of=as_of,
         message=(
             f"WARNING: rankings could not be updated ({reason}). "
-            f"Using the previous rankings from {as_of[:10] or 'an unknown date'}."
+            f"Using the previous {poll} rankings from {as_of[:10] or 'an unknown date'}."
         ),
+        poll=poll,
     )
