@@ -118,6 +118,24 @@ python scripts/grade_pick.py --team "Iowa" --home-score 20 --away-score 27
 python scripts/post_mortem.py --week 5 --resend
 ```
 
+```bash
+# --- Automation ---
+
+# Unattended weekly run (scheduled Thursday 8 PM): scan + deep dives via headless Claude, logs, emails
+python scripts/weekly_job.py
+
+# Rehearsal on a temporary copy of the database, email printed instead of sent
+python scripts/weekly_job.py --dry-run --max-deep-dives 1
+
+# Scheduled jobs (launchd): show / install / check / remove
+python scripts/install_schedules.py --show
+python scripts/install_schedules.py --install
+python scripts/install_schedules.py --status
+python scripts/install_schedules.py --uninstall
+```
+
+The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
+
 `scripts/season_report.py` from the original spec has not been built; the post-mortem email includes the season-to-date record.
 
 **Never edit the picks database by hand.** Results and closing lines are written only by `post_mortem.py` and `grade_pick.py`.
