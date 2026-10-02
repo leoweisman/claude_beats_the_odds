@@ -423,6 +423,49 @@ def get_picks(
         conn.close()
 
 
+# The only columns that may change after a pick is logged
+POST_MORTEM_COLUMNS = {
+    "result", "pnl_units", "home_score", "away_score", "graded_at",
+    "closing_line", "closing_odds", "clv_same_book",
+    "consensus_closing_line", "consensus_closing_odds", "clv_consensus",
+    "closing_snapshot_time",
+}
+
+
+def update_pick_post_mortem(pick_id: str, db_path: Path | None = None, **fields) -> None:
+    """
+    Fill in a pick's post-mortem fields (result, score, closing lines, CLV).
+
+    Only post-mortem columns can be changed — the pick itself (selection,
+    odds, units, reasoning, timestamp) is never altered.
+
+    Args:
+        pick_id: The pick's UUID.
+        db_path: Optional override for database path.
+        **fields: Column name -> new value, e.g. result="win", pnl_units=0.9091.
+
+    Raises:
+        ValueError: If a field isn't a post-mortem column.
+    """
+    not_allowed = set(fields) - POST_MORTEM_COLUMNS
+    if not_allowed:
+        raise ValueError(f"Not post-mortem fields, so they can't be changed: {sorted(not_allowed)}")
+    if not fields:
+        return
+
+    values = {
+        name: value.isoformat() if isinstance(value, datetime) else value
+        for name, value in fields.items()
+    }
+    assignments = ", ".join(f"{name} = :{name}" for name in values)
+    conn = _get_db_connection(db_path)
+    try:
+        conn.execute(f"UPDATE picks SET {assignments} WHERE pick_id = :pick_id", {**values, "pick_id": pick_id})
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def update_pick_result(
     pick_id: str,
     result: str,

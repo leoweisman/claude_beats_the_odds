@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""
+Post-Mortem (Results Job) — CFB Betting Analysis Agent
+
+Grades finished picks, records closing lines and CLV, and emails the
+post-mortem. Scheduled to run nightly Friday through Monday; safe to run
+by hand at any time.
+
+Each run:
+  - backs up the picks database (keeps the last 8 dated copies)
+  - grades whatever has finished and skips anything already graded
+  - makes no API calls at all if no pick's game has kicked off
+  - sends the post-mortem email once every pick for the week is graded
+    and has its closing lines, or on the --final run regardless
+
+The Monday scheduled run uses --final. Anything still ungraded then is
+listed in the email with the game and the reason; grade it by hand with
+scripts/grade_pick.py.
+
+Usage:
+  # Normal nightly run
+  python scripts/post_mortem.py
+
+  # Last run of the week: send the email even if something is ungraded
+  python scripts/post_mortem.py --final
+
+  # See what would happen without changing the database or sending email
+  python scripts/post_mortem.py --dry-run
+
+  # One week only, re-sending its email (e.g. after grading a game by hand)
+  python scripts/post_mortem.py --week 5 --resend
+"""
+
+import argparse
+import logging
+import shutil
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.config_loader import load_config
+from src.notifier import send_email
+from src.odds_client import OddsClient
+from src.pick_logger import DB_PATH
+from src.results_job import mark_post_mortem_sent, run_results_job, summarize
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Grade finished picks, record closing lines and CLV, and email the post-mortem."
+    )
+    parser.add_argument("--sport", default="ncaaf", choices=["ncaaf", "ncaab", "ncaaw"],
+                        help="Sport (default: ncaaf)")
+    parser.add_argument("--season", type=int, default=None,
+                        help="Season year (default: season.year in config.yaml)")
+    parser.add_argument("--week", type=int, default=None, help="Only process this week")
+    parser.add_argument("--final", action="store_true",
+                        help="Last run for the week: send the post-mortem even if some picks are ungraded")
+    parser.add_argument("--resend", action="store_true",
+                        help="Process weeks whose post-mortem was already sent, and send it again")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Work on a temporary copy of the database and print the email instead of sending")
+    # Kept so the command in older notes still works; closing lines are always fetched
+    parser.add_argument("--with-clv", action="store_true", help=argparse.SUPPRESS)
+    return parser.parse_args()
+
+
+def send_error_email(config: dict, error: str) -> None:
+    """Tell the operator the results job itself failed."""
+    try:
+        send_email(
+            "[CFB] Results job FAILED",
+            "The results job stopped with an error and did not finish:\n\n"
+            f"  {error}\n\n"
+            "Nothing was lost — it will try again on its next scheduled run. "
+            "To run it by hand:\n  python scripts/post_mortem.py\n",
+            None,
+            config,
+        )
+    except Exception as e:  # the log file still has the original error
+        logger.error("Could not send the error email either: %s", e)
+
+
+def main() -> int:
+    args = parse_args()
+
+    try:
+        config = load_config()
+    except FileNotFoundError as e:
+        print(f"\nERROR: {e}")
+        return 1
+
+    season = args.season or config.get("season", {}).get("year") or datetime.now(timezone.utc).year
+    client = OddsClient(config)
+
+    # A dry run works on a throwaway copy, so the real database is never touched
+    temp_dir = None
+    db_path = results_dir = backup_dir = None
+    if args.dry_run:
+        temp_dir = Path(tempfile.mkdtemp(prefix="cfb-agent-dry-run-"))
+        db_path = temp_dir / "cfb_agent.db"
+        if DB_PATH.exists():
+            shutil.copy(DB_PATH, db_path)
+        results_dir, backup_dir = temp_dir / "results", temp_dir / "backups"
+        # Carry over the "already sent" markers so the dry run sees the true state
+        from src.results_job import RESULTS_DIR
+        results_dir.mkdir()
+        for marker in RESULTS_DIR.glob("*_postmortem_sent.json"):
+            shutil.copy(marker, results_dir / marker.name)
+        print("\n  DRY RUN — using a temporary copy of the database; no email will be sent.")
+
+    try:
+        report = run_results_job(
+            sport=args.sport,
+            season=season,
+            client=client,
+            config=config,
+            final=args.final,
+            only_week=args.week,
+            resend=args.resend,
+            db_path=db_path,
+            results_dir=results_dir,
+            backup_dir=backup_dir,
+        )
+    except Exception as e:
+        logger.exception("Results job failed")
+        if not args.dry_run:
+            send_error_email(config, f"{type(e).__name__}: {e}")
+        return 1
+
+    if report.backup_path and not args.dry_run:
+        print(f"\n  Database backed up to {report.backup_path}")
+    if report.message:
+        print(f"\n  {report.message}")
+
+    credits = client.get_remaining_credits()
+    if credits is not None:
+        print(f"  API credits remaining: {credits}")
+
+    for week in report.weeks:
+        summary = summarize(week.picks)
+        print(f"\n  Week {week.week}: {summary['graded']} of {summary['picks']} pick(s) graded, "
+              f"record {summary['record']}, {summary['pnl']:+.2f}u")
+        for flag in week.flags:
+            print(f"    ! {flag}")
+
+        if week.email is None:
+            print("    Post-mortem email not due yet (waiting for the remaining games).")
+            continue
+
+        subject, text_body, html_body = week.email
+        if args.dry_run:
+            print(f"\n{'='*60}\n  DRY RUN — Email Preview\n  Subject: {subject}\n{'='*60}")
+            print(text_body)
+            continue
+
+        try:
+            sent = send_email(subject, text_body, html_body, config)
+        except Exception as e:
+            logger.error("Post-mortem email for week %d was not sent: %s", week.week, e)
+            print(f"    ERROR: the post-mortem email could not be sent ({e}). It will be retried next run.")
+            continue
+        if sent:
+            mark_post_mortem_sent(args.sport, week.week, season, summary)
+            print(f"    Post-mortem email sent: {subject}")
+        else:
+            print("    Email is disabled in config.yaml, so the post-mortem was not sent.")
+
+    if temp_dir is not None:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+    print("\nDone.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

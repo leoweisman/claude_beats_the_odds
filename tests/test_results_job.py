@@ -1,0 +1,309 @@
+"""
+Tests for the results job: grading from the scores feed, closing lines,
+flags, and when the post-mortem email goes out.
+
+The odds API is replaced by a fake — no network, no credits. Every test
+uses a temporary database.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from src.odds_client import OddsAPIError
+from src.pick_logger import get_picks, log_pick, update_pick_post_mortem
+from src.results_job import (
+    apply_grade,
+    build_flags,
+    find_picks_for_team,
+    mark_post_mortem_sent,
+    post_mortem_sent,
+    run_results_job,
+    summarize,
+)
+from tests.test_grading import FIVE_BOOK_SPREADS, closing_game
+from tests.test_pick_logger import make_pick
+
+CONFIG = {"odds_api": {"bookmakers": ["fanduel", "draftkings", "betmgm", "williamhill_us", "fanatics"]}}
+
+KICKOFF = datetime(2026, 10, 3, 19, 30, tzinfo=timezone.utc)        # Saturday 3:30 PM ET
+FRIDAY_NIGHT = datetime(2026, 10, 3, 3, 0, tzinfo=timezone.utc)      # before kickoff
+SATURDAY_NIGHT = datetime(2026, 10, 4, 3, 0, tzinfo=timezone.utc)
+SUNDAY_NIGHT = datetime(2026, 10, 5, 3, 0, tzinfo=timezone.utc)
+
+IOWA = dict(game_id="evt_iowa", home_team="Iowa Hawkeyes", away_team="Ohio State Buckeyes",
+            selection="Iowa Hawkeyes +14.5", selection_side="home", line=14.5,
+            bookmaker="DraftKings", bookmaker_key="draftkings", unit_size=0.5)
+
+
+def final_score(game_id, home, away, home_score, away_score, completed=True):
+    return {"id": game_id, "home_team": home, "away_team": away, "completed": completed,
+            "scores": [{"name": home, "score": str(home_score)}, {"name": away, "score": str(away_score)}]
+            if home_score is not None else None}
+
+
+GEORGIA_FINAL = final_score("evt_georgia_auburn", "Georgia Bulldogs", "Auburn Tigers", 31, 24)
+IOWA_FINAL = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 17, 27)
+
+
+class FakeClient:
+    """Stands in for OddsClient; records the calls made."""
+
+    def __init__(self, scores=None, closing_games=None, scores_error=None, closing_error=None):
+        self.scores = scores or []
+        self.closing_games = closing_games if closing_games is not None else [closing_game(FIVE_BOOK_SPREADS)]
+        self.scores_error, self.closing_error = scores_error, closing_error
+        self.score_calls, self.historical_calls = 0, []
+
+    def fetch_scores(self, sport_alias, days_from=3):
+        self.score_calls += 1
+        if self.scores_error:
+            raise OddsAPIError(self.scores_error)
+        return self.scores
+
+    def fetch_historical_odds(self, sport_alias, when, markets=None, event_ids=None):
+        self.historical_calls.append({"when": when, "markets": markets, "event_ids": event_ids})
+        if self.closing_error:
+            raise OddsAPIError(self.closing_error)
+        return {"timestamp": (when - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "games": [g for g in self.closing_games if g["id"] in (event_ids or [])]}
+
+
+@pytest.fixture
+def env(tmp_path):
+    """Temporary database and folders, plus a helper to run the job."""
+    db = tmp_path / "test.db"
+
+    def log(**overrides):
+        pick = make_pick(**overrides)
+        log_pick(pick, db, tmp_path / "picks")
+        return pick
+
+    def run(client, now, **kw):
+        return run_results_job("ncaaf", 2026, client, CONFIG, now=now, db_path=db,
+                               results_dir=tmp_path / "results", backup_dir=tmp_path / "backups", **kw)
+
+    return type("Env", (), {"db": db, "log": staticmethod(log), "run": staticmethod(run),
+                            "results": tmp_path / "results", "backups": tmp_path / "backups",
+                            "picks": staticmethod(lambda: get_picks(db_path=db))})
+
+
+class TestNoWorkNoCalls:
+    def test_before_any_kickoff_no_api_calls_are_made(self, env):
+        env.log()
+        client = FakeClient()
+        report = env.run(client, FRIDAY_NIGHT)
+
+        assert client.score_calls == 0 and client.historical_calls == []
+        assert report.api_calls_made is False
+        assert "No API calls were made" in report.message
+        assert report.weeks[0].email is None
+
+    def test_database_is_backed_up_every_run(self, env):
+        env.log()
+        report = env.run(FakeClient(), FRIDAY_NIGHT)
+        assert report.backup_path.exists()
+        assert report.backup_path.parent == env.backups
+
+
+class TestGrading:
+    def test_finished_game_is_graded_with_score_and_pnl(self, env):
+        env.log()   # Auburn +10.5 (-110), 1.0u; Georgia wins 31-24, so Auburn covers
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+
+        pick = env.picks()[0]
+        assert pick.result == "win"
+        assert pick.pnl_units == 0.9091
+        assert (pick.home_score, pick.away_score) == (31, 24)
+        assert pick.graded_at is not None
+        assert report.weeks[0].all_graded is True
+
+    def test_already_graded_picks_are_left_alone(self, env):
+        pick = env.log()
+        env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        graded_at = env.picks()[0].graded_at
+
+        # Next night the feed (wrongly) shows a different score; the graded pick must not change
+        changed = final_score("evt_georgia_auburn", "Georgia Bulldogs", "Auburn Tigers", 50, 0)
+        client = FakeClient(scores=[changed])
+        env.run(client, SUNDAY_NIGHT, resend=True)
+
+        after = env.picks()[0]
+        assert after.result == "win" and after.home_score == 31
+        assert after.graded_at == graded_at
+        assert client.score_calls == 0          # nothing left to grade, so no scores pull
+        assert client.historical_calls == []    # closing lines already recorded
+
+    def test_grades_what_finished_and_waits_for_the_rest(self, env):
+        env.log()
+        env.log(**IOWA, commence_time=KICKOFF + timedelta(hours=7))   # late game, not final yet
+        late_not_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 3, 7, completed=False)
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL, late_not_final]), SATURDAY_NIGHT)
+
+        results = {p.game_id: p.result for p in env.picks()}
+        assert results == {"evt_georgia_auburn": "win", "evt_iowa": None}
+        assert report.weeks[0].email is None    # not every pick is graded, and it's not the final run
+        assert any("NOT GRADED" in f and "not final" in f for f in report.weeks[0].flags)
+
+
+class TestClosingLines:
+    def test_one_historical_call_per_kickoff_time_with_only_needed_markets(self, env):
+        env.log()                                                        # spread, 19:30
+        env.log(bet_type="total", selection="Under 47.5", selection_side="under", line=47.5)  # same game
+        env.log(**IOWA)                                                  # spread, same kickoff
+        env.log(game_id="evt_late", home_team="USC Trojans", away_team="Washington Huskies",
+                selection="USC Trojans ML", bet_type="moneyline", selection_side="home", line=None,
+                odds=-380, commence_time=KICKOFF + timedelta(hours=4))   # different kickoff
+        client = FakeClient(scores=[])
+        env.run(client, SUNDAY_NIGHT)
+
+        assert len(client.historical_calls) == 2
+        first, second = client.historical_calls
+        assert first["when"] == KICKOFF
+        assert first["markets"] == ["spreads", "totals"]
+        assert first["event_ids"] == ["evt_georgia_auburn", "evt_iowa"]
+        assert second["markets"] == ["h2h"]
+
+    def test_same_book_and_consensus_clv_are_recorded(self, env):
+        env.log()   # Auburn +10.5 at FanDuel; FanDuel closed +9.5, median +9.5
+        env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        pick = env.picks()[0]
+        assert (pick.closing_line, pick.closing_odds, pick.clv_same_book) == (9.5, -110, 1.0)
+        assert (pick.consensus_closing_line, pick.clv_consensus) == (9.5, 1.0)
+        assert pick.closing_snapshot_time == KICKOFF - timedelta(minutes=3)
+
+    def test_pick_book_without_a_closing_line_is_flagged_and_consensus_kept(self, env):
+        env.log()
+        four_books = {k: v for k, v in FIVE_BOOK_SPREADS.items() if k != "fanduel"}
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL], closing_games=[closing_game(four_books)]),
+                         SATURDAY_NIGHT)
+        pick = env.picks()[0]
+        assert pick.clv_same_book is None
+        assert pick.clv_consensus == 1.0
+        flag = next(f for f in report.weeks[0].flags if "SAME-BOOK CLV BLANK" in f)
+        assert "Auburn Tigers at Georgia Bulldogs" in flag and "FanDuel had no closing line" in flag
+        assert "consensus CLV is +1 pts" in flag
+        # The week is still complete: the email goes out with the flag in it
+        assert "SAME-BOOK CLV BLANK" in report.weeks[0].email[1]
+
+    def test_closing_line_failure_is_flagged_and_retried_next_run(self, env):
+        env.log()
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL], closing_error="HTTP 500"), SATURDAY_NIGHT)
+        assert env.picks()[0].result == "win"                       # grading still happened
+        assert env.picks()[0].closing_snapshot_time is None
+        assert any("NO CLOSING LINES" in f and "HTTP 500" in f for f in report.weeks[0].flags)
+        assert report.weeks[0].email is None                        # wait for the closing lines
+
+        client = FakeClient(scores=[GEORGIA_FINAL])
+        report = env.run(client, SUNDAY_NIGHT)
+        assert client.score_calls == 0 and len(client.historical_calls) == 1
+        assert env.picks()[0].clv_same_book == 1.0
+        assert report.weeks[0].email is not None
+
+
+class TestWhenTheEmailGoesOut:
+    def test_sent_as_soon_as_everything_is_graded(self, env):
+        env.log()
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        subject, text, _ = report.weeks[0].email
+        assert subject == "[CFB] Results — Week 5, 2026: 1-0-0, +0.91u"
+        assert "WIN  +0.91u — Auburn Tigers +10.5 (-110) at FanDuel" in text
+        assert "Final: Auburn Tigers 24, Georgia Bulldogs 31" in text
+        assert "Close at FanDuel: +9.5 (-110)   CLV +1 pts" in text
+        assert "Consensus close (median of books): +9.5 (-110)   CLV +1 pts" in text
+        assert "NEEDS ATTENTION" not in text
+
+    def test_final_run_sends_with_the_ungraded_game_and_reason(self, env):
+        env.log()
+        env.log(**IOWA)
+        # Iowa's game never shows up in the scores feed
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SUNDAY_NIGHT, final=True)
+        subject, text, _ = report.weeks[0].email
+        assert "(1 not graded)" in subject
+        assert "NOT GRADED: Ohio State Buckeyes at Iowa Hawkeyes — Iowa Hawkeyes +14.5 (DraftKings)" in text
+        assert "not in The-Odds-API scores feed" in text
+        assert "scripts/grade_pick.py" in text
+
+    def test_missed_scores_window_is_named_as_the_reason(self, env):
+        env.log()
+        a_week_later = KICKOFF + timedelta(days=7)
+        report = env.run(FakeClient(scores=[]), a_week_later)
+        text = report.weeks[0].email[1]     # past the window, so the email goes out without --final
+        assert "only keeps results for 3 days" in text
+
+    def test_scores_api_failure_is_the_reason_given(self, env):
+        env.log()
+        report = env.run(FakeClient(scores_error="The-Odds-API returned HTTP 500"), SUNDAY_NIGHT, final=True)
+        assert "scores could not be retrieved" in report.weeks[0].email[1]
+        assert env.picks()[0].result is None
+
+    def test_week_already_sent_is_skipped_unless_resend(self, env):
+        env.log()
+        env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.results)
+        assert post_mortem_sent("ncaaf", 5, 2026, env.results)
+
+        report = env.run(FakeClient(), SUNDAY_NIGHT)
+        assert report.weeks == [] and "already been sent" in report.message
+
+        report = env.run(FakeClient(), SUNDAY_NIGHT, resend=True)
+        assert report.weeks[0].email is not None
+
+    def test_season_to_date_includes_earlier_weeks(self, env):
+        earlier = env.log(week=4, game_id="evt_week4", commence_time=KICKOFF - timedelta(days=7))
+        update_pick_post_mortem(earlier.pick_id, db_path=env.db, result="loss", pnl_units=-1.0,
+                                closing_snapshot_time=KICKOFF - timedelta(days=7))
+        mark_post_mortem_sent("ncaaf", 4, 2026, {}, env.results)
+        env.log()
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        text = report.weeks[0].email[1]
+        assert "Record:       1-1-0 from 2 graded pick(s)" in text
+        assert "Profit/loss:  -0.09u on 2u risked" in text
+
+
+class TestManualGrading:
+    def test_manual_grade_matches_the_automatic_result(self, env):
+        auto = env.log()
+        env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        automatic = env.picks()[0]
+
+        manual = make_pick()
+        log_pick(manual, env.db.parent / "manual.db", env.db.parent / "picks2")
+        assert apply_grade(manual, 31, 24, env.db.parent / "manual.db") == automatic.result
+        by_hand = get_picks(db_path=env.db.parent / "manual.db")[0]
+        assert (by_hand.result, by_hand.pnl_units, by_hand.home_score, by_hand.away_score) == \
+               (automatic.result, automatic.pnl_units, automatic.home_score, automatic.away_score)
+
+    def test_find_picks_by_short_team_name(self, env):
+        env.log()
+        env.log(**IOWA)
+        found = find_picks_for_team("Iowa", "ncaaf", 2026, db_path=env.db)
+        assert [p.game_id for p in found] == ["evt_iowa"]
+        assert find_picks_for_team("Ohio State", "ncaaf", 2026, db_path=env.db)[0].game_id == "evt_iowa"
+        assert find_picks_for_team("Alabama", "ncaaf", 2026, db_path=env.db) == []
+
+
+def test_only_post_mortem_fields_can_be_changed(tmp_path):
+    pick = make_pick()
+    log_pick(pick, tmp_path / "t.db", tmp_path / "picks")
+    with pytest.raises(ValueError, match="can't be changed"):
+        update_pick_post_mortem(pick.pick_id, db_path=tmp_path / "t.db", odds=-105)
+    with pytest.raises(ValueError, match="can't be changed"):
+        update_pick_post_mortem(pick.pick_id, db_path=tmp_path / "t.db", selection="Georgia -10.5")
+
+
+def test_summarize_separates_points_and_moneyline_clv():
+    picks = [
+        make_pick(result="win", pnl_units=0.9091, clv_same_book=1.0, clv_consensus=0.5),
+        make_pick(result="loss", pnl_units=-1.0, clv_same_book=-0.5, clv_consensus=-0.5),
+        make_pick(bet_type="moneyline", line=None, result="push", pnl_units=0.0,
+                  clv_same_book=0.02, clv_consensus=0.03),
+        make_pick(),   # ungraded
+    ]
+    summary = summarize(picks)
+    assert summary["record"] == "1-1-1"
+    assert (summary["graded"], summary["ungraded"]) == (3, 1)
+    assert summary["pnl"] == -0.0909 and summary["risked"] == 3.0
+    assert summary["roi_pct"] == -3.0
+    assert summary["clv_same_book_pts"] == 0.25 and summary["clv_consensus_pts"] == 0.0
+    assert summary["clv_same_book_ml"] == 0.02 and summary["clv_consensus_ml"] == 0.03

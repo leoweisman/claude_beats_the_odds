@@ -23,6 +23,64 @@ SPORT_NAMES = {
 }
 
 
+def send_email(subject: str, text_body: str, html_body: str | None, config: dict | None) -> bool:
+    """
+    Send an email through the SMTP account in config.yaml.
+
+    Used for every email the system sends: picks, post-mortems, and
+    error alerts from the scheduled jobs.
+
+    Args:
+        subject: Subject line.
+        text_body: Plain-text body.
+        html_body: HTML body, or None for a plain-text-only email.
+        config: Loaded config dict with email settings.
+
+    Returns:
+        True if the email was sent, False if email is disabled in config.
+
+    Raises:
+        ValueError: If config is missing.
+        smtplib.SMTPException: If sending fails.
+    """
+    if config is None:
+        raise ValueError("Config required to send email. Pass the loaded config dict.")
+
+    email_config = config.get("notifications", {}).get("email", {})
+    if not email_config.get("enabled", False):
+        logger.info("Email notifications disabled in config.")
+        return False
+
+    sender = email_config["sender_email"]
+    recipients = email_config["recipient_emails"]
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = ", ".join(recipients)
+    msg.attach(MIMEText(text_body, "plain"))
+    if html_body:
+        msg.attach(MIMEText(html_body, "html"))
+
+    try:
+        with smtplib.SMTP(email_config["smtp_server"], email_config["smtp_port"]) as server:
+            server.starttls()
+            server.login(sender, email_config["sender_password"])
+            server.sendmail(sender, recipients, msg.as_string())
+        logger.info("Email sent to %s", ", ".join(recipients))
+    except smtplib.SMTPAuthenticationError:
+        logger.error(
+            "Email auth failed. Check your Gmail app password in config.yaml. "
+            "You need a Gmail App Password, not your regular password. "
+            "See: https://support.google.com/accounts/answer/185833"
+        )
+        raise
+    except smtplib.SMTPException as e:
+        logger.error("Failed to send email: %s", e)
+        raise
+    return True
+
+
 def send_picks_email(
     picks: list[Pick],
     passes: list[dict] | None = None,
@@ -75,45 +133,7 @@ def send_picks_email(
         return html_body
 
     # Send for real
-    if config is None:
-        raise ValueError("Config required to send email. Pass the loaded config dict.")
-
-    email_config = config.get("notifications", {}).get("email", {})
-    if not email_config.get("enabled", False):
-        logger.info("Email notifications disabled in config.")
-        return html_body
-
-    smtp_server = email_config["smtp_server"]
-    smtp_port = email_config["smtp_port"]
-    sender = email_config["sender_email"]
-    password = email_config["sender_password"]
-    recipients = email_config["recipient_emails"]
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = sender
-    msg["To"] = ", ".join(recipients)
-
-    msg.attach(MIMEText(text_body, "plain"))
-    msg.attach(MIMEText(html_body, "html"))
-
-    try:
-        with smtplib.SMTP(smtp_server, smtp_port) as server:
-            server.starttls()
-            server.login(sender, password)
-            server.sendmail(sender, recipients, msg.as_string())
-        logger.info("Email sent to %s", ", ".join(recipients))
-    except smtplib.SMTPAuthenticationError:
-        logger.error(
-            "Email auth failed. Check your Gmail app password in config.yaml. "
-            "You need a Gmail App Password, not your regular password. "
-            "See: https://support.google.com/accounts/answer/185833"
-        )
-        raise
-    except smtplib.SMTPException as e:
-        logger.error("Failed to send email: %s", e)
-        raise
-
+    send_email(subject, text_body, html_body, config)
     return html_body
 
 

@@ -53,7 +53,11 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 - Pick logs: `data/picks/`
 - Odds snapshots: `data/odds_snapshots/`
 - Rankings: `data/rankings.json` (current), `data/rankings/` (dated copies)
-- Results: `data/results/`
+- Results: `data/results/` (graded weeks, raw score pulls, post-mortem sent markers)
+- Closing odds snapshots: `data/odds_snapshots/closing/`
+- SP+ ratings: `data/ratings/` (dated copies); name table in `config/sp_plus_team_names.json`
+- Deep-dive transcripts: `data/deep_dives/`
+- Database backups: `data/backups/` (last 8 dated copies, made by the results job)
 - SQLite DB: `data/cfb_agent.db`
 
 ## Commands
@@ -95,12 +99,28 @@ python scripts/run_analysis.py --sports ncaaf --week 5 --season 2026 --include "
 # Older interactive version (type picks in by hand)
 python scripts/weekly_analysis.py --week 5 --season 2026
 
-# --- Post-mortem scoring ---
-python scripts/post_mortem.py --week 5 --season 2026 --with-clv
+# --- Headless deep dives on named games (asks before logging) ---
+python scripts/deep_dive_run.py --week 5 --season 2026 --teams "Colorado" "Houston"
 
-# --- Season report ---
-python scripts/season_report.py --season 2026
+# --- Results job: grade finished picks, closing lines + CLV, post-mortem email ---
+
+# Normal run (scheduled nightly Fri-Mon; makes no API calls if nothing has kicked off)
+python scripts/post_mortem.py
+
+# Preview on a temporary copy of the database, no email
+python scripts/post_mortem.py --dry-run
+
+# Last run of the week: email goes out even if something is ungraded
+python scripts/post_mortem.py --final
+
+# Grade a flagged game by hand (same grading and CLV code as the job), then re-send
+python scripts/grade_pick.py --team "Iowa" --home-score 20 --away-score 27
+python scripts/post_mortem.py --week 5 --resend
 ```
+
+`scripts/season_report.py` from the original spec has not been built; the post-mortem email includes the season-to-date record.
+
+**Never edit the picks database by hand.** Results and closing lines are written only by `post_mortem.py` and `grade_pick.py`.
 
 ## Multi-Sport Support
 

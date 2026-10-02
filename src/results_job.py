@@ -1,0 +1,693 @@
+"""
+Results job: grade picks, fetch closing lines, and build the post-mortem.
+
+The nightly scheduled job (scripts/post_mortem.py) and the manual grading
+command (scripts/grade_pick.py) both run the functions in this file, so a
+pick is graded and its CLV computed the same way however the final score
+was obtained.
+
+What a nightly run does, for each week whose post-mortem hasn't gone out:
+  1. Back up the picks database.
+  2. If no pick's game has kicked off yet, stop — no API calls are made.
+  3. Pull final scores from The-Odds-API (the only results source) and
+     grade every pick whose game is final. Already-graded picks are skipped.
+  4. For each distinct kickoff time, pull the historical odds snapshot at
+     kickoff and record each pick's closing line, same-book CLV, and
+     consensus CLV.
+  5. Send the post-mortem email once every pick for the week is graded,
+     or on the final (Monday) run regardless. Anything that couldn't be
+     graded is listed in the email with the game and the reason.
+"""
+
+import json
+import logging
+import statistics
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from src.backup import backup_database
+from src.config_loader import PROJECT_ROOT, get_bookmakers
+from src.data_models import Pick
+from src.grading import (
+    MARKET_KEYS,
+    GradingError,
+    find_closing_lines,
+    format_clv,
+    grade_pick,
+)
+from src.odds_client import OddsAPIError, OddsClient
+from src.pick_logger import get_picks, update_pick_post_mortem
+from src.results_scorer import calculate_pnl
+from src.team_names import match_strength
+
+logger = logging.getLogger(__name__)
+
+RESULTS_DIR = PROJECT_ROOT / "data" / "results"
+
+# The-Odds-API only returns completed games from the last 3 days
+SCORES_WINDOW = timedelta(days=3)
+
+SPORT_NAMES = {"ncaaf": "CFB", "ncaab": "NCAAM", "ncaaw": "NCAAW"}
+
+
+# ---------------------------------------------------------------------------
+# Grading
+# ---------------------------------------------------------------------------
+
+def apply_grade(pick: Pick, home_score: int, away_score: int, db_path: Path | None = None) -> str:
+    """
+    Grade one pick from a final score and save the result.
+
+    This is the single place a result is written: the nightly job and the
+    manual grading command both come through here.
+
+    Args:
+        pick: The pick to grade.
+        home_score: Final home team score.
+        away_score: Final away team score.
+        db_path: Optional override for database path.
+
+    Returns:
+        'win', 'loss', or 'push'.
+
+    Raises:
+        GradingError: If the pick can't be graded (e.g. no line recorded).
+    """
+    result = grade_pick(pick, home_score, away_score)
+    pnl = round(calculate_pnl(pick.odds, pick.unit_size, result), 4)
+    update_pick_post_mortem(
+        pick.pick_id,
+        db_path=db_path,
+        result=result,
+        pnl_units=pnl,
+        home_score=home_score,
+        away_score=away_score,
+        graded_at=datetime.now(timezone.utc),
+    )
+    logger.info(
+        "Graded %s (%s vs %s, %d-%d): %s, %+.2fu",
+        pick.selection, pick.away_team, pick.home_team, away_score, home_score, result, pnl,
+    )
+    return result
+
+
+def read_scores(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """
+    Index the scores feed by game ID.
+
+    Returns:
+        {game_id: {"completed": bool, "home_score": int|None, "away_score": int|None}}
+    """
+    by_id = {}
+    for event in events:
+        points = {}
+        for entry in event.get("scores") or []:
+            try:
+                points[entry.get("name")] = int(entry.get("score"))
+            except (TypeError, ValueError):
+                continue
+        by_id[event.get("id", "")] = {
+            "completed": bool(event.get("completed")),
+            "home_score": points.get(event.get("home_team")),
+            "away_score": points.get(event.get("away_team")),
+        }
+    return by_id
+
+
+def grade_from_scores(
+    picks: list[Pick],
+    events: list[dict[str, Any]],
+    now: datetime,
+    db_path: Path | None = None,
+) -> dict[str, str]:
+    """
+    Grade every ungraded pick whose game is final in the scores feed.
+
+    Args:
+        picks: Picks to consider (already-graded ones are skipped).
+        events: The scores feed from OddsClient.fetch_scores().
+        now: Current time.
+        db_path: Optional override for database path.
+
+    Returns:
+        {pick_id: reason} for each pick that could NOT be graded this run.
+    """
+    scores = read_scores(events)
+    reasons: dict[str, str] = {}
+
+    for pick in picks:
+        if pick.result is not None:
+            continue
+        if pick.commence_time is None:
+            reasons[pick.pick_id] = "no kickoff time recorded for this pick, so it can't be matched to a result"
+            continue
+        if pick.commence_time > now:
+            reasons[pick.pick_id] = "game has not kicked off yet"
+            continue
+
+        game = scores.get(pick.game_id)
+        if game is None:
+            if now - pick.commence_time > SCORES_WINDOW:
+                reasons[pick.pick_id] = (
+                    "the final score is no longer available from The-Odds-API "
+                    "(it only keeps results for 3 days)"
+                )
+            else:
+                reasons[pick.pick_id] = "game is not in The-Odds-API scores feed"
+            continue
+        if not game["completed"]:
+            reasons[pick.pick_id] = "game was not final when the results job ran"
+            continue
+        if game["home_score"] is None or game["away_score"] is None:
+            reasons[pick.pick_id] = "The-Odds-API marked the game final but gave no score"
+            continue
+
+        try:
+            apply_grade(pick, game["home_score"], game["away_score"], db_path)
+        except GradingError as e:
+            reasons[pick.pick_id] = str(e)
+
+    return reasons
+
+
+# ---------------------------------------------------------------------------
+# Closing lines
+# ---------------------------------------------------------------------------
+
+def fetch_closing_lines(
+    picks: list[Pick],
+    client: OddsClient,
+    bookmaker_keys: list[str],
+    now: datetime,
+    db_path: Path | None = None,
+) -> dict[str, str]:
+    """
+    Record closing lines and both CLV values for picks whose games have kicked off.
+
+    Makes one historical-odds call per distinct kickoff time (10 credits
+    per market), asking for the snapshot at kickoff. Picks that already
+    have a closing snapshot recorded are skipped.
+
+    Args:
+        picks: Picks to consider.
+        client: Odds client.
+        bookmaker_keys: The configured bookmakers (for the consensus).
+        now: Current time.
+        db_path: Optional override for database path.
+
+    Returns:
+        {pick_id: reason} for each pick whose closing lines could NOT be recorded.
+    """
+    problems: dict[str, str] = {}
+    by_kickoff: dict[datetime, list[Pick]] = {}
+    for pick in picks:
+        if pick.closing_snapshot_time is not None:
+            continue
+        if pick.commence_time is None or pick.selection_side is None:
+            problems[pick.pick_id] = "no kickoff time or side recorded, so closing lines can't be looked up"
+            continue
+        if pick.commence_time > now:
+            continue
+        by_kickoff.setdefault(pick.commence_time, []).append(pick)
+
+    for kickoff, group in sorted(by_kickoff.items()):
+        sport = group[0].sport
+        markets = sorted({MARKET_KEYS[p.bet_type] for p in group if p.bet_type in MARKET_KEYS})
+        event_ids = sorted({p.game_id for p in group})
+        try:
+            snapshot = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids)
+        except OddsAPIError as e:
+            for pick in group:
+                problems[pick.pick_id] = f"closing lines could not be retrieved: {e}"
+            continue
+
+        games = {g.get("id"): g for g in snapshot.get("games", [])}
+        snapshot_time = _parse_time(snapshot.get("timestamp"))
+        for pick in group:
+            closing = find_closing_lines(pick, games.get(pick.game_id), bookmaker_keys)
+            if games.get(pick.game_id) is None or snapshot_time is None:
+                problems[pick.pick_id] = "game not found in the closing odds snapshot"
+                continue
+            update_pick_post_mortem(
+                pick.pick_id,
+                db_path=db_path,
+                closing_line=closing.closing_line,
+                closing_odds=closing.closing_odds,
+                clv_same_book=closing.clv_same_book,
+                consensus_closing_line=closing.consensus_closing_line,
+                consensus_closing_odds=closing.consensus_closing_odds,
+                clv_consensus=closing.clv_consensus,
+                closing_snapshot_time=snapshot_time,
+            )
+            logger.info(
+                "Closing lines for %s: same-book CLV %s, consensus CLV %s",
+                pick.selection,
+                format_clv(pick, closing.clv_same_book),
+                format_clv(pick, closing.clv_consensus),
+            )
+
+    return problems
+
+
+def _parse_time(value: Optional[str]) -> Optional[datetime]:
+    """Parse an ISO time string from the API."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Summaries and flags
+# ---------------------------------------------------------------------------
+
+def summarize(picks: list[Pick]) -> dict[str, Any]:
+    """
+    Summarize a set of picks: record, units, P&L, ROI, and average CLV.
+
+    CLV is averaged separately for spreads/totals (points) and moneylines
+    (probability), since the two are in different units.
+    """
+    graded = [p for p in picks if p.result is not None]
+    wins = sum(1 for p in graded if p.result == "win")
+    losses = sum(1 for p in graded if p.result == "loss")
+    pushes = sum(1 for p in graded if p.result == "push")
+    risked = sum(p.unit_size for p in graded)
+    pnl = sum(p.pnl_units or 0.0 for p in graded)
+
+    def average(values: list[float]) -> Optional[float]:
+        return round(statistics.mean(values), 4) if values else None
+
+    line_picks = [p for p in picks if p.bet_type != "moneyline"]
+    ml_picks = [p for p in picks if p.bet_type == "moneyline"]
+    return {
+        "picks": len(picks),
+        "graded": len(graded),
+        "ungraded": len(picks) - len(graded),
+        "record": f"{wins}-{losses}-{pushes}",
+        "risked": round(risked, 4),
+        "pnl": round(pnl, 4),
+        "roi_pct": round(pnl / risked * 100, 1) if risked else None,
+        "clv_same_book_pts": average([p.clv_same_book for p in line_picks if p.clv_same_book is not None]),
+        "clv_consensus_pts": average([p.clv_consensus for p in line_picks if p.clv_consensus is not None]),
+        "clv_same_book_ml": average([p.clv_same_book for p in ml_picks if p.clv_same_book is not None]),
+        "clv_consensus_ml": average([p.clv_consensus for p in ml_picks if p.clv_consensus is not None]),
+    }
+
+
+def build_flags(
+    picks: list[Pick],
+    grade_reasons: dict[str, str],
+    closing_problems: dict[str, str],
+) -> list[str]:
+    """
+    List everything in a week that needs the operator's attention.
+
+    Covers picks that couldn't be graded (with the game and the reason),
+    picks with no closing lines, and picks whose own book had no closing
+    line (same-book CLV blank; consensus CLV still shown).
+    """
+    flags = []
+    for pick in picks:
+        game = f"{pick.away_team} at {pick.home_team}"
+        what = f"{game} — {pick.selection} ({pick.bookmaker or 'no book'})"
+
+        if pick.result is None:
+            reason = grade_reasons.get(pick.pick_id, "not graded yet")
+            flags.append(f"NOT GRADED: {what}. Reason: {reason}.")
+
+        if pick.closing_snapshot_time is None:
+            if pick.pick_id in closing_problems:
+                flags.append(f"NO CLOSING LINES: {what}. Reason: {closing_problems[pick.pick_id]}.")
+        else:
+            if pick.clv_same_book is None:
+                book = pick.bookmaker or "the pick's book"
+                flags.append(
+                    f"SAME-BOOK CLV BLANK: {what}. {book} had no closing line for this bet; "
+                    f"consensus CLV is {format_clv(pick, pick.clv_consensus)}."
+                )
+            if pick.clv_consensus is None:
+                flags.append(f"CONSENSUS CLV BLANK: {what}. No configured book had a closing line.")
+    return flags
+
+
+# ---------------------------------------------------------------------------
+# Post-mortem email
+# ---------------------------------------------------------------------------
+
+def _line_text(pick: Pick, line: Optional[float], odds: Optional[float]) -> str:
+    """Format a closing line and price, e.g. '+9.5 (-110)' or '(+280)'."""
+    if odds is None and line is None:
+        return "n/a"
+    price = f"({odds:+.0f})" if odds is not None else ""
+    if pick.bet_type == "moneyline" or line is None:
+        return price
+    number = f"{line:g}" if pick.bet_type == "total" else f"{line:+g}"
+    return f"{number} {price}".strip()
+
+
+def _clv_summary(summary: dict[str, Any], kind: str) -> str:
+    """Describe average CLV for the email, e.g. '+0.75 pts (spreads/totals)'."""
+    parts = []
+    points = summary[f"clv_{kind}_pts"]
+    moneyline = summary[f"clv_{kind}_ml"]
+    if points is not None:
+        parts.append(f"{points:+.2f} pts (spreads/totals)")
+    if moneyline is not None:
+        parts.append(f"{moneyline * 100:+.1f}% (moneylines)")
+    return ", ".join(parts) or "n/a"
+
+
+def build_post_mortem_email(
+    week_picks: list[Pick],
+    season_picks: list[Pick],
+    flags: list[str],
+    sport: str,
+    week: int,
+    season: int,
+    final: bool,
+) -> tuple[str, str, str]:
+    """
+    Build the post-mortem email.
+
+    Args:
+        week_picks: This week's picks (with results and closing lines filled in).
+        season_picks: Every pick this season for the sport, for the season-to-date line.
+        flags: Attention items from build_flags().
+        sport: Sport alias.
+        week: Week number.
+        season: Season year.
+        final: True if this is the last run for the week (some picks may be ungraded).
+
+    Returns:
+        (subject, plain-text body, HTML body).
+    """
+    label = SPORT_NAMES.get(sport, sport.upper())
+    week_summary = summarize(week_picks)
+    season_summary = summarize(season_picks)
+
+    subject = (
+        f"[{label}] Results — Week {week}, {season}: "
+        f"{week_summary['record']}, {week_summary['pnl']:+.2f}u"
+    )
+    if week_summary["ungraded"]:
+        subject += f" ({week_summary['ungraded']} not graded)"
+
+    lines = [f"{label} Agent Results — Week {week}, {season}", "=" * 50, ""]
+    roi = f"{week_summary['roi_pct']:+.1f}%" if week_summary["roi_pct"] is not None else "n/a"
+    lines += [
+        f"Record:        {week_summary['record']} (W-L-P)",
+        f"Units risked:  {week_summary['risked']:g}u",
+        f"Profit/loss:   {week_summary['pnl']:+.2f}u  (ROI {roi})",
+        f"Avg CLV, same book:  {_clv_summary(week_summary, 'same_book')}",
+        f"Avg CLV, consensus:  {_clv_summary(week_summary, 'consensus')}",
+        "",
+    ]
+
+    if flags:
+        lines += ["-" * 50, "NEEDS ATTENTION", "-" * 50]
+        lines += [f"  - {flag}" for flag in flags]
+        if any(flag.startswith("NOT GRADED") for flag in flags):
+            lines += [
+                "",
+                "  To grade a game by hand (same grading and CLV code as this job):",
+                '    python scripts/grade_pick.py --team "Team Name" --home-score 27 --away-score 24',
+            ]
+        lines.append("")
+
+    lines += ["-" * 50, "PICKS", "-" * 50]
+    for i, pick in enumerate(week_picks, 1):
+        score = (
+            f"{pick.away_team} {pick.away_score}, {pick.home_team} {pick.home_score}"
+            if pick.home_score is not None and pick.away_score is not None
+            else f"{pick.away_team} at {pick.home_team} (no final score)"
+        )
+        outcome = (
+            f"{pick.result.upper()}  {pick.pnl_units:+.2f}u" if pick.result else "NOT GRADED"
+        )
+        lines += [
+            "",
+            f"  {i}. {outcome} — {pick.selection} ({pick.odds:+d}) at {pick.bookmaker or '?'}, "
+            f"{pick.unit_size:g}u [{pick.confidence}]",
+            f"     Final: {score}",
+            f"     Close at {pick.bookmaker or 'same book'}: "
+            f"{_line_text(pick, pick.closing_line, pick.closing_odds)}"
+            f"   CLV {format_clv(pick, pick.clv_same_book)}",
+            f"     Consensus close (median of books): "
+            f"{_line_text(pick, pick.consensus_closing_line, pick.consensus_closing_odds)}"
+            f"   CLV {format_clv(pick, pick.clv_consensus)}",
+        ]
+
+    season_roi = f"{season_summary['roi_pct']:+.1f}%" if season_summary["roi_pct"] is not None else "n/a"
+    lines += [
+        "",
+        "-" * 50,
+        f"SEASON TO DATE ({season})",
+        "-" * 50,
+        f"  Record:       {season_summary['record']} from {season_summary['graded']} graded pick(s)",
+        f"  Profit/loss:  {season_summary['pnl']:+.2f}u on {season_summary['risked']:g}u risked (ROI {season_roi})",
+        f"  Avg CLV, same book:  {_clv_summary(season_summary, 'same_book')}",
+        f"  Avg CLV, consensus:  {_clv_summary(season_summary, 'consensus')}",
+        "",
+        "CLV is the points the line moved in the pick's favour by kickoff",
+        "(for moneylines, the change in implied win probability). Positive is good.",
+        "",
+        "— CFB Betting Analysis Agent",
+        "",
+    ]
+    text_body = "\n".join(lines)
+
+    # A simple HTML version: the same text in a monospace block reads well on mobile
+    html_body = (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+        "<body style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
+        "max-width:680px;margin:0 auto;padding:16px;color:#333;'>"
+        f"<pre style='font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;"
+        f"white-space:pre-wrap;line-height:1.45;'>{_escape(text_body)}</pre>"
+        "</body></html>"
+    )
+    return subject, text_body, html_body
+
+
+def _escape(text: str) -> str:
+    """Basic HTML escaping."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+# ---------------------------------------------------------------------------
+# Tracking which weeks have had their post-mortem sent
+# ---------------------------------------------------------------------------
+
+def _sent_marker(sport: str, week: int, season: int, results_dir: Path | None) -> Path:
+    return (results_dir or RESULTS_DIR) / f"{sport}_week_{week}_{season}_postmortem_sent.json"
+
+
+def post_mortem_sent(sport: str, week: int, season: int, results_dir: Path | None = None) -> bool:
+    """Has this week's post-mortem email already gone out?"""
+    return _sent_marker(sport, week, season, results_dir).exists()
+
+
+def mark_post_mortem_sent(
+    sport: str, week: int, season: int, summary: dict[str, Any], results_dir: Path | None = None
+) -> None:
+    """Record that a week's post-mortem email was sent."""
+    marker = _sent_marker(sport, week, season, results_dir)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with open(marker, "w") as f:
+        json.dump({"sent_at": datetime.now(timezone.utc).isoformat(), "summary": summary}, f, indent=2)
+
+
+def save_week_results(
+    sport: str, week: int, season: int, picks: list[Pick], flags: list[str],
+    results_dir: Path | None = None,
+) -> Path:
+    """Write the week's graded picks and flags to a readable JSON file in data/results/."""
+    directory = results_dir or RESULTS_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{sport}_week_{week}_{season}_results.json"
+    payload = {
+        "sport": sport,
+        "week": week,
+        "season": season,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "summary": summarize(picks),
+        "flags": flags,
+        "picks": [p.model_dump(mode="json", exclude={"reasoning", "key_factors", "data_sources"}) for p in picks],
+    }
+    with open(path, "w") as f:
+        json.dump(payload, f, indent=2, default=str)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# The job
+# ---------------------------------------------------------------------------
+
+@dataclass
+class WeekReport:
+    """What the results job did for one week."""
+
+    week: int
+    picks: list[Pick] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+    all_graded: bool = False
+    email: Optional[tuple[str, str, str]] = None  # (subject, text, html) if one is due
+
+
+@dataclass
+class JobReport:
+    """What a results-job run did overall."""
+
+    weeks: list[WeekReport] = field(default_factory=list)
+    api_calls_made: bool = False
+    message: str = ""
+    backup_path: Optional[Path] = None
+
+
+def run_results_job(
+    sport: str,
+    season: int,
+    client: OddsClient,
+    config: dict,
+    now: datetime | None = None,
+    final: bool = False,
+    only_week: int | None = None,
+    resend: bool = False,
+    db_path: Path | None = None,
+    results_dir: Path | None = None,
+    backup_dir: Path | None = None,
+) -> JobReport:
+    """
+    Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
+
+    This function does NOT send email or mark weeks as sent — it returns
+    the emails that are due so the caller can send them (or just print
+    them in a dry run).
+
+    Args:
+        sport: Sport alias.
+        season: Season year.
+        client: Odds client.
+        config: Loaded config dict.
+        now: Current time (tests pass a fixed value).
+        final: Treat this as the last run for every pending week: the
+            post-mortem goes out even if some picks couldn't be graded.
+        only_week: Only process this week.
+        resend: Process weeks even if their post-mortem was already sent
+            (used after grading a game by hand).
+        db_path: Optional override for database path.
+        results_dir: Optional override for data/results/.
+        backup_dir: Optional override for data/backups/.
+
+    Returns:
+        JobReport.
+    """
+    now = now or datetime.now(timezone.utc)
+    report = JobReport()
+    report.backup_path = backup_database(db_path, backup_dir)
+
+    season_picks = get_picks(sport=sport, season=season, db_path=db_path)
+    weeks = sorted({p.week for p in season_picks})
+    if only_week is not None:
+        weeks = [w for w in weeks if w == only_week]
+    pending = [w for w in weeks if resend or not post_mortem_sent(sport, w, season, results_dir)]
+    if not pending:
+        report.message = "Nothing to do: every week's post-mortem has already been sent."
+        return report
+
+    def week_picks(week: int) -> list[Pick]:
+        return get_picks(sport=sport, season=season, week=week, db_path=db_path)
+
+    # Work is only possible once a game has kicked off
+    started = [
+        p for w in pending for p in week_picks(w)
+        if p.commence_time is not None and p.commence_time <= now
+    ]
+    needs_grading = [p for p in started if p.result is None]
+    needs_closing = [p for p in started if p.closing_snapshot_time is None]
+
+    # One scores pull covers every pending week
+    events: list[dict[str, Any]] = []
+    scores_error = ""
+    if needs_grading:
+        report.api_calls_made = True
+        try:
+            events = client.fetch_scores(sport, days_from=3)
+        except OddsAPIError as e:
+            scores_error = f"scores could not be retrieved from The-Odds-API: {e}"
+            logger.error(scores_error)
+
+    for week in pending:
+        picks = week_picks(week)
+
+        if scores_error:
+            grade_reasons = {p.pick_id: scores_error for p in picks if p.result is None}
+        else:
+            grade_reasons = grade_from_scores(picks, events, now, db_path)
+
+        closing_problems: dict[str, str] = {}
+        if any(p.week == week for p in needs_closing):
+            report.api_calls_made = True
+            closing_problems = fetch_closing_lines(picks, client, get_bookmakers(config), now, db_path)
+
+        picks = week_picks(week)  # reload with results and closing lines filled in
+        flags = build_flags(picks, grade_reasons, closing_problems)
+        week_report = WeekReport(
+            week=week,
+            picks=picks,
+            flags=flags,
+            all_graded=bool(picks) and all(p.result is not None for p in picks),
+        )
+        save_week_results(sport, week, season, picks, flags, results_dir)
+
+        # A week is also treated as final once its last game is past the scores window
+        kickoffs = [p.commence_time for p in picks if p.commence_time is not None]
+        too_late = bool(kickoffs) and now - max(kickoffs) > SCORES_WINDOW
+        # "Complete" means graded AND closing lines recorded; a closing-line
+        # failure waits for a later run rather than going out half-finished
+        complete = week_report.all_graded and all(p.closing_snapshot_time is not None for p in picks)
+        if complete or final or too_late:
+            week_report.email = build_post_mortem_email(
+                picks,
+                get_picks(sport=sport, season=season, db_path=db_path),
+                flags,
+                sport,
+                week,
+                season,
+                final=final or too_late,
+            )
+        report.weeks.append(week_report)
+
+    if not report.api_calls_made:
+        report.message = "Nothing to grade yet: no pick's game has kicked off. No API calls were made."
+    return report
+
+
+def find_picks_for_team(
+    team: str,
+    sport: str,
+    season: int,
+    week: int | None = None,
+    db_path: Path | None = None,
+) -> list[Pick]:
+    """
+    Find the picks on a team's game (for the manual grading command).
+
+    Args:
+        team: Team name or the start of it (e.g. "Iowa" or "Iowa Hawkeyes").
+        sport: Sport alias.
+        season: Season year.
+        week: Optional week number to narrow the search.
+        db_path: Optional override for database path.
+
+    Returns:
+        Picks whose home or away team matches.
+    """
+    picks = get_picks(sport=sport, season=season, week=week, db_path=db_path)
+    return [
+        p for p in picks
+        if max(match_strength(team, p.home_team), match_strength(team, p.away_team)) >= 2
+    ]
