@@ -8,9 +8,13 @@ Runs the whole college football workflow with nobody at the keyboard:
   3. Check every ranked team against ESPN's schedule (game in odds / bye /
      missing from odds).
   4. Scan: one headless Claude run looks across all in-scope games and
-     flags the ones worth a deep dive.
-  5. Deep dives: one headless Claude run per flagged game, one at a time,
-     each checked for web research and against the odds snapshot.
+     flags the ones it thinks are worth a look. The flag is a LABEL, not
+     a gate: it is recorded on every pick and pass so reports can show,
+     over time, whether the scan predicts value.
+  5. Deep dives: one headless Claude run for EVERY in-scope game (up to a
+     safety cap), four at a time. Each is checked for web research and
+     against the odds snapshot. Deep dives are not told what the scan
+     flagged, so the label can't influence them.
   6. Log the picks (no confirmation — this is the unattended job), record
      passes, rejections and run notes, and send the picks email.
 
@@ -20,6 +24,7 @@ error email if anything here fails.
 
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -53,6 +58,11 @@ SPORT = "ncaaf"
 # The scan looks at every in-scope game, so it gets more turns than a deep dive
 SCAN_MAX_TURNS = 80
 
+# Safety limit on deep dives per run, and how many run at the same time.
+# Both can be set in config.yaml under `analysis` (deep_dive_cap, deep_dive_batch_size).
+DEFAULT_DEEP_DIVE_CAP = 25
+DEFAULT_BATCH_SIZE = 4
+
 
 class WeeklyJobError(Exception):
     """The weekly job can't continue. The message is safe to email."""
@@ -65,7 +75,13 @@ class WeeklyReport:
     week: int
     season: int
     games_in_scope: int = 0
-    flagged: list[str] = field(default_factory=list)       # game labels chosen for deep dives
+    deep_dived: list[str] = field(default_factory=list)    # game labels that got a deep dive
+    flagged: list[str] = field(default_factory=list)       # game labels the scan flagged
+    # Scan flags that didn't match exactly one in-scope game (shown in their own email section)
+    unmatched_flags: list[str] = field(default_factory=list)
+    scan_ok: bool = False                                  # False = scan labels are unknown
+    # One dict per deep-dived game: game, game_id, scan_flagged, picks, passes
+    games: list[dict] = field(default_factory=list)
     picks: list[Pick] = field(default_factory=list)        # picks produced this run
     logged: list[Pick] = field(default_factory=list)       # picks actually logged
     passes: list[dict] = field(default_factory=list)
@@ -176,7 +192,7 @@ def parse_flags(text: str, games: list[dict[str, Any]]) -> tuple[list[tuple[dict
         cleaned = re.sub(r"#\d+(\s+CFP)?\s+", "", name)
         game = find_game(cleaned, games)
         if game is None:
-            problems.append(f"The scan flagged '{name}', which doesn't match one in-scope game.")
+            problems.append(f"'{name}' — no single in-scope game matches this name.")
         elif all(game is not existing for existing, _ in flagged):
             flagged.append((game, why))
     return flagged, problems
@@ -191,6 +207,7 @@ def run_weekly_job(
     model: str = DEFAULT_MODEL,
     claude_path: str = "",
     max_deep_dives: int | None = None,
+    batch_size: int | None = None,
     db_path: Path | None = None,
     picks_dir: Path | None = None,
     save_dir: Path | None = None,
@@ -209,7 +226,10 @@ def run_weekly_job(
         now: Current time (tests pass a fixed value).
         model: Claude model ID.
         claude_path: Explicit path to the `claude` program (optional).
-        max_deep_dives: Cap on deep dives. Defaults to analysis.max_deep_dives in config.
+        max_deep_dives: Safety cap on deep dives. Defaults to
+            analysis.deep_dive_cap in config, or 25.
+        batch_size: How many deep dives run at the same time. Defaults to
+            analysis.deep_dive_batch_size in config, or 4.
         db_path: Optional override for the picks database (dry runs).
         picks_dir: Optional override for the pick log folder (dry runs).
         save_dir: Optional override for the deep-dive transcripts folder.
@@ -218,8 +238,7 @@ def run_weekly_job(
         WeeklyReport.
 
     Raises:
-        WeeklyJobError: If the run can't produce picks (odds pull failed,
-            the scan failed or couldn't be read, and so on).
+        WeeklyJobError: If the run can't start (no rankings, or the odds pull failed).
     """
     # A fixed `now` (tests) is used throughout; otherwise the real clock is read
     # each time, since the deep dives take a while and games may kick off meanwhile
@@ -233,6 +252,7 @@ def run_weekly_job(
     week = current_week(config, now) if week is None else week
     report = WeeklyReport(week=week, season=season)
     transcripts = save_dir or (DEEP_DIVES_DIR / f"{SPORT}_week_{week}_{season}")
+    analysis = config.get("analysis", {})
     logger.info("Weekly job: Week %d, %d", week, season)
 
     # 1. Rankings and ratings (both fall back gracefully and say so)
@@ -264,16 +284,17 @@ def run_weekly_job(
 
     # 3. Schedule check for every ranked team
     statuses, schedule_warning = run_schedule_check(rankings, all_games, now)
-    report.sections.append(("Ranked teams this week", schedule_section(statuses, schedule_warning)))
+    schedule = ("Ranked teams this week", schedule_section(statuses, schedule_warning))
 
     if not in_scope:
         report.notes.append(
             "No ranked-team games were in scope (none on the schedule, or all had kicked off), "
             "so no analysis was run."
         )
+        report.sections.append(schedule)
         return report
 
-    # 4. Scan
+    # 4. Scan — a label, not a gate. If it fails, the deep dives still run.
     scan_prompt = build_scan_prompt(
         in_scope, week, season, rankings, ratings, config,
         rankings_note="" if rankings_status.fresh else rankings_status.message,
@@ -288,42 +309,49 @@ def run_weekly_job(
     )
     report.total_turns += scan.num_turns
     report.total_cost_usd += scan.cost_usd
-    if not scan.ok:
-        raise WeeklyJobError(f"The scan failed, so no games were analyzed: {scan.error}")
-    try:
-        (transcripts / f"{stamp}_scan.md").write_text(scan.text)
-    except OSError:
-        pass
 
-    flagged, flag_problems = parse_flags(scan.text, in_scope)
-    report.rejected.extend(flag_problems)
-    if not flagged:
-        raise WeeklyJobError(
-            "The scan finished but its output had no FLAG blocks that matched an in-scope "
-            f"game, so there was nothing to deep dive. The scan's text is saved in {transcripts}."
+    flag_reasons: dict[str, str] = {}   # game id -> why the scan flagged it
+    if scan.ok:
+        try:
+            (transcripts / f"{stamp}_scan.md").write_text(scan.text)
+        except OSError:
+            pass
+        flagged, report.unmatched_flags = parse_flags(scan.text, in_scope)
+        flag_reasons = {game.get("id", ""): why for game, why in flagged}
+        report.flagged = [game_label(game) for game, _ in flagged]
+        # A scan with no readable flags at all is treated as unreadable, not as "nothing flagged"
+        report.scan_ok = bool(flagged)
+        if not flagged:
+            report.notes.append(
+                "WARNING: the scan's output had no readable FLAG blocks, so scan labels are "
+                "blank for this run. Deep dives ran as normal."
+            )
+    else:
+        report.notes.append(
+            f"WARNING: the scan failed ({scan.error}), so scan labels are blank for this run. "
+            f"Deep dives ran as normal."
         )
 
-    flagged_count = len(flagged)
-    limit = max_deep_dives if max_deep_dives is not None else config.get("analysis", {}).get("max_deep_dives", 8)
-    if len(flagged) > limit:
-        dropped = ", ".join(game_label(g) for g, _ in flagged[limit:])
-        report.notes.append(f"The scan flagged {len(flagged)} games; only the first {limit} were deep-dived (skipped: {dropped}).")
-        flagged = flagged[:limit]
-    report.flagged = [game_label(game) for game, _ in flagged]
+    def label_for(game: dict[str, Any]) -> bool | None:
+        """True/False if the scan worked, None if its labels are unknown."""
+        return (game.get("id", "") in flag_reasons) if report.scan_ok else None
 
-    # 5. Deep dives, one at a time so each knows what has already been picked
+    # 5. Deep dive EVERY in-scope game, up to the safety cap, a few at a time
+    cap = max_deep_dives if max_deep_dives is not None else analysis.get("deep_dive_cap", DEFAULT_DEEP_DIVE_CAP)
+    size = max(1, batch_size if batch_size is not None else analysis.get("deep_dive_batch_size", DEFAULT_BATCH_SIZE))
+    to_dive = in_scope[:cap]
+    if len(in_scope) > cap:
+        skipped = ", ".join(game_label(g) for g in in_scope[cap:])
+        report.notes.append(
+            f"{len(in_scope)} games were in scope; the safety cap is {cap} deep dives, "
+            f"so these got none: {skipped}."
+        )
+
     already_logged = get_picks(sport=SPORT, season=season, week=week, db_path=db_path)
     results: list[DeepDiveResult] = []
-    for game, why in flagged:
-        kickoff = kickoff_time(game)
-        if kickoff is not None and kickoff <= clock():
-            report.rejected.append(f"{game_label(game)}: skipped — the game kicked off before its deep dive started.")
-            continue
 
-        note = exposure_note(already_logged + report.picks)
-        if why:
-            note = f"Why the scan flagged this game: {why}\n\n{note}".strip()
-        result = run_deep_dive(
+    def dive(game: dict[str, Any], note: str) -> DeepDiveResult:
+        return run_deep_dive(
             game, week, season,
             sport=SPORT,
             rankings=rankings,
@@ -334,28 +362,83 @@ def run_weekly_job(
             claude_path=claude_path,
             save_dir=transcripts,
             now=fixed_now,
+            scan_flagged=label_for(game),
         )
-        results.append(result)
-        report.picks.extend(result.picks)
-        report.passes.extend(result.passes)
-        report.rejected.extend(result.rejected)
-        report.total_turns += result.run.num_turns
-        report.total_cost_usd += result.run.cost_usd
+
+    for start in range(0, len(to_dive), size):
+        batch = []
+        for game in to_dive[start:start + size]:
+            kickoff = kickoff_time(game)
+            if kickoff is not None and kickoff <= clock():
+                report.rejected.append(f"{game_label(game)}: skipped — the game kicked off before its deep dive started.")
+            else:
+                batch.append(game)
+        if not batch:
+            continue
+
+        # Every deep dive in a batch sees the picks made by earlier batches
+        note = exposure_note(already_logged + report.picks)
+        logger.info("Deep-dive batch %d: %s", start // size + 1, "; ".join(game_label(g) for g in batch))
+        with ThreadPoolExecutor(max_workers=size) as pool:
+            batch_results = list(pool.map(lambda game: dive(game, note), batch))
+
+        for result in batch_results:
+            results.append(result)
+            report.picks.extend(result.picks)
+            report.passes.extend(result.passes)
+            report.rejected.extend(result.rejected)
+            report.total_turns += result.run.num_turns
+            report.total_cost_usd += result.run.cost_usd
+            report.games.append({
+                "game": result.label,
+                "game_id": result.game.get("id", ""),
+                "scan_flagged": result.scan_flagged,
+                "picks": len(result.picks),
+                "passes": len(result.passes),
+            })
+    report.deep_dived = [result.label for result in results]
 
     # 6. Log (unattended: no confirmation) and record the session for the email
     report.logged = log_picks(report.picks, db_path, picks_dir)
-    skipped = len(report.picks) - len(report.logged)
-    if skipped:
-        report.notes.append(f"{skipped} pick(s) were already logged for this week and were not logged again.")
+    skipped_duplicates = len(report.picks) - len(report.logged)
+    if skipped_duplicates:
+        report.notes.append(
+            f"{skipped_duplicates} pick(s) were already logged for this week and were not logged again."
+        )
+
+    report.notes.append(
+        f"{len(in_scope)} games in scope; {len(results)} got a deep dive. "
+        + (f"The scan flagged {len(report.flagged)} of them (a label only — every game is deep-dived)."
+           if report.scan_ok else "Scan labels are blank for this run.")
+    )
+
+    # Email sections, in the order they appear after the picks and passes
+    if report.unmatched_flags:
+        report.sections.append((
+            "Scan flags that matched no in-scope game",
+            ["The scan named these games, but they couldn't be matched to a game in scope:"]
+            + report.unmatched_flags,
+        ))
+    if report.scan_ok:
+        report.sections.append((
+            "Games the scan flagged",
+            [f"{game_label(game)}: {why or 'no reason given'}" for game, why in flagged],
+        ))
+
+    def tag(flag: bool | None) -> str:
+        return {True: "scan-flagged", False: "not flagged", None: "scan label unknown"}[flag]
 
     research_lines = [
         f"Scan: {scan.searches} searches, {scan.fetches} page fetches, {scan.num_turns} turns "
         f"(about ${scan.cost_usd:.2f})"
+        + (" — NO WEB RESEARCH" if scan.ok and scan.research_calls == 0 else "")
+        + ("" if scan.ok else " — FAILED")
     ]
-    if scan.research_calls == 0:
-        research_lines[0] += " — NO WEB RESEARCH"
     for result in results:
-        line = f"{result.label}: {result.research_summary}"
+        line = (
+            f"{result.label} [{tag(result.scan_flagged)}]: {result.research_summary}; "
+            f"{len(result.picks)} pick(s), {len(result.passes)} pass(es)"
+        )
         if result.run.ok and result.run.research_calls == 0:
             line += " — NO WEB RESEARCH, picks discarded"
         elif not result.run.ok:
@@ -365,11 +448,9 @@ def run_weekly_job(
         f"Claude usage this run: {report.total_turns} turns, about ${report.total_cost_usd:.2f} "
         f"at API list prices (not billed on a subscription)."
     )
-    report.sections.insert(0, ("Research done", research_lines))
-    report.notes.append(
-        f"Scan covered {len(in_scope)} games and flagged {flagged_count} for deep dives."
-    )
+    report.sections.append(("Deep dives and research", research_lines))
+    report.sections.append(schedule)
 
     log_session(SPORT, week, season, report.passes, report.rejected, picks_dir,
-                notes=report.notes, sections=report.sections)
+                notes=report.notes, sections=report.sections, games=report.games)
     return report

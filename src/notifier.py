@@ -199,7 +199,7 @@ def _build_text_body(
             lines.append(f"     {pick.bet_type.upper()}: {pick.selection}")
             lines.append(
                 f"     {pick.bookmaker or 'Best available'} ({pick.odds:+d}) — "
-                f"{pick.unit_size}u [{pick.confidence}]"
+                f"{pick.unit_size}u [{pick.confidence}]{_scan_tag(pick.scan_flagged)}"
             )
 
             # Brief reasoning (first 2-3 sentences)
@@ -219,7 +219,10 @@ def _build_text_body(
         lines.append("-" * 50)
 
         for p in passes:
-            lines.append(f"  {p.get('game', '???')}: {p.get('reason', 'No edge found.')}")
+            lines.append(
+                f"  {p.get('game', '???')} ({p.get('bet_type') or 'bet'})"
+                f"{_scan_tag(p.get('scan_flagged'))}: {p.get('reason', 'No edge found.')}"
+            )
 
     for title, section_lines in sections or []:
         lines.append("")
@@ -323,7 +326,7 @@ def _build_html_body(
             </div>
             <div style="margin-top:4px;font-size:14px;color:#555;">
                 {pick.bet_type.upper()} — {_esc(pick.bookmaker) or 'Best available'}
-                ({pick.odds:+d}) — {pick.unit_size}u
+                ({pick.odds:+d}) — {pick.unit_size}u{_esc(_scan_tag(pick.scan_flagged))}
             </div>
             {reasoning_html}
             {factors_html}
@@ -336,7 +339,7 @@ def _build_html_body(
         for p in passes:
             passes_html += f"""
             <div style="padding:8px 0;border-bottom:1px solid #eee;color:#777;font-size:14px;">
-                <strong>{_esc(p.get('game', '???'))}</strong>: {_esc(p.get('reason', 'No edge found.'))}
+                <strong>{_esc(p.get('game', '???'))}</strong> ({_esc(p.get('bet_type') or 'bet')}){_esc(_scan_tag(p.get('scan_flagged')))}: {_esc(p.get('reason', 'No edge found.'))}
             </div>
             """
 
@@ -375,6 +378,13 @@ def _build_html_body(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _scan_tag(scan_flagged: Optional[bool]) -> str:
+    """Label showing whether the weekly scan flagged the game ('' if there was no scan)."""
+    if scan_flagged is None:
+        return ""
+    return " · scan-flagged" if scan_flagged else " · not flagged by scan"
+
 
 def _game_key(pick: Pick) -> str:
     """Unique key for a game from a pick."""

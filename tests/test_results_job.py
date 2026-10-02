@@ -19,6 +19,7 @@ from src.results_job import (
     mark_post_mortem_sent,
     post_mortem_sent,
     run_results_job,
+    scan_split,
     summarize,
 )
 from tests.test_grading import FIVE_BOOK_SPREADS, closing_game
@@ -308,3 +309,45 @@ def test_summarize_separates_points_and_moneyline_clv():
     assert summary["roi_pct"] == -3.0
     assert summary["clv_same_book_pts"] == 0.25 and summary["clv_consensus_pts"] == 0.0
     assert summary["clv_same_book_ml"] == 0.02 and summary["clv_consensus_ml"] == 0.03
+
+
+class TestScanSplit:
+    PICKS = [
+        make_pick(scan_flagged=True, result="win", pnl_units=0.9091, clv_consensus=1.0),
+        make_pick(scan_flagged=True, result="loss", pnl_units=-1.0, clv_consensus=0.5),
+        make_pick(scan_flagged=False, result="win", pnl_units=0.9091, unit_size=1.0, clv_consensus=-0.5),
+        make_pick(scan_flagged=None, result="push", pnl_units=0.0),
+    ]
+    GAMES = [
+        {"game": "A at B", "scan_flagged": True, "picks": 2, "passes": 1},
+        {"game": "C at D", "scan_flagged": True, "picks": 0, "passes": 3},
+        {"game": "E at F", "scan_flagged": False, "picks": 1, "passes": 2},
+        {"game": "G at H", "scan_flagged": False, "picks": 0, "passes": 3},
+        {"game": "I at J", "scan_flagged": False, "picks": 0, "passes": 3},
+    ]
+
+    def test_split_shows_pick_rate_results_and_clv_for_each_group(self):
+        flagged, not_flagged, unlabelled = scan_split(self.PICKS, self.GAMES)
+        assert flagged == ("Scan-flagged games: 2 deep dive(s), 1 produced a pick; 2 pick(s), record 1-1-0, "
+                           "-0.09u on 2u risked, ROI -4.5%; avg consensus CLV +0.75 pts (spreads/totals)")
+        assert not_flagged.startswith("Games the scan did not flag: 3 deep dive(s), 1 produced a pick; "
+                                      "1 pick(s), record 1-0-0, +0.91u on 1u risked")
+        assert unlabelled.startswith("No scan label (interactive runs, or the scan failed): 1 pick(s), record 0-0-1")
+
+    def test_groups_with_nothing_in_them_are_left_out(self):
+        lines = scan_split([p for p in self.PICKS if p.scan_flagged is True])
+        assert len(lines) == 1 and lines[0].startswith("Scan-flagged games: 2 pick(s)")
+
+    def test_post_mortem_email_has_the_split_for_the_week_and_the_season(self, env):
+        from src.pick_logger import log_session
+        env.log(scan_flagged=True)
+        log_session("ncaaf", 5, 2026, [], [], env.db.parent / "picks",
+                    games=[{"game": "Auburn Tigers at Georgia Bulldogs", "game_id": "evt_georgia_auburn",
+                            "scan_flagged": True, "picks": 1, "passes": 2},
+                           {"game": "X at Y", "game_id": "evt_x", "scan_flagged": False, "picks": 0, "passes": 3}])
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT, picks_dir=env.db.parent / "picks")
+        text = report.weeks[0].email[1]
+        assert "DID THE SCAN PREDICT VALUE? — THIS WEEK" in text
+        assert "Scan-flagged games: 1 deep dive(s), 1 produced a pick; 1 pick(s), record 1-0-0, +0.91u" in text
+        assert "Games the scan did not flag: 1 deep dive(s), 0 produced a pick; 0 pick(s)" in text
+        assert "Scan-flagged vs. not flagged, season to date:" in text

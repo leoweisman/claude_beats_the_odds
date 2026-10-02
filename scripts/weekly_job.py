@@ -4,8 +4,10 @@ Weekly Job — CFB Betting Analysis Agent
 
 The unattended weekly run (scheduled for Thursday 8:00 PM Eastern):
 refresh rankings and ratings, pull odds, scan the in-scope games, deep
-dive the flagged ones with headless Claude, log the picks, and email
-the summary. Games that have already kicked off are skipped.
+dive EVERY in-scope game with headless Claude (four at a time, up to a
+safety cap of 25), log the picks, and email the summary. The scan's
+flags are recorded as a label on each pick and pass; they don't decide
+which games get a deep dive. Games that have already kicked off are skipped.
 
 If anything stops the run, an error email says what went wrong.
 
@@ -22,8 +24,8 @@ Usage:
   # instead of sending it. Still uses Claude and 3 odds credits.
   python scripts/weekly_job.py --dry-run
 
-  # Cheaper rehearsal: at most one deep dive
-  python scripts/weekly_job.py --dry-run --max-deep-dives 1
+  # Cheaper rehearsal: at most two deep dives
+  python scripts/weekly_job.py --dry-run --max-deep-dives 2
 """
 
 import argparse
@@ -42,7 +44,7 @@ from src.claude_runner import DEFAULT_MODEL, find_claude
 from src.config_loader import load_config
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
-from src.pick_logger import DB_PATH, get_picks
+from src.pick_logger import DB_PATH, get_latest_session, get_picks
 from src.weekly_job import SPORT, WeeklyJobError, run_weekly_job
 
 logging.basicConfig(
@@ -63,7 +65,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true",
                         help="Use a temporary copy of the database and print the email instead of sending it")
     parser.add_argument("--max-deep-dives", type=int, default=None,
-                        help="Cap on deep dives (default: analysis.max_deep_dives in config.yaml)")
+                        help="Safety cap on deep dives (default: analysis.deep_dive_cap in config.yaml, or 25)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
     return parser.parse_args()
 
@@ -95,12 +97,43 @@ def send_error_email(config: dict, error: str) -> None:
             "No picks were logged by this run. To try again by hand:\n"
             "  python scripts/weekly_job.py\n\n"
             "To rehearse without logging or emailing:\n"
-            "  python scripts/weekly_job.py --dry-run --max-deep-dives 1\n",
+            "  python scripts/weekly_job.py --dry-run --max-deep-dives 2\n",
             None,
             config,
         )
     except Exception as e:  # the log file still has the original error
         logger.error("Could not send the error email either: %s", e)
+
+
+def print_label_check(report, db_path: Path, picks_dir: Path) -> None:
+    """
+    Dry runs only: show exactly what was recorded for the scan-flag label,
+    read back from the (temporary) database and session file.
+    """
+    print("\n  SCAN LABEL CHECK (read back from what the run stored)")
+    print("  Games the scan flagged:")
+    for name in report.flagged or ["(none)"]:
+        print(f"    - {name}")
+    print("  Flags that matched no in-scope game:")
+    for name in report.unmatched_flags or ["(none)"]:
+        print(f"    - {name}")
+
+    session = get_latest_session(SPORT, report.week, report.season, picks_dir)
+    print("  Deep-dived games as stored in the session record:")
+    for game in session["games"]:
+        print(f"    - {game['game']}: scan_flagged={game['scan_flagged']}, "
+              f"{game['picks']} pick(s), {game['passes']} pass(es)")
+    print("  Passes as stored:")
+    for item in session["passes"]:
+        print(f"    - {item.get('game')} ({item.get('bet_type')}): scan_flagged={item.get('scan_flagged')}")
+    new_ids = {p.pick_id for p in report.logged}
+    stored = [p for p in get_picks(sport=SPORT, season=report.season, week=report.week, db_path=db_path)
+              if p.pick_id in new_ids]
+    print("  Picks logged by this run, as stored in the database:")
+    for pick in stored:
+        print(f"    - {pick.away_team} at {pick.home_team}: {pick.selection} — scan_flagged={pick.scan_flagged}")
+    if not stored:
+        print("    (this run logged no picks)")
 
 
 def main() -> int:
@@ -154,8 +187,14 @@ def main() -> int:
         return 1
 
     print(f"\n  Week {report.week}, {report.season}: {report.games_in_scope} games in scope, "
-          f"{len(report.flagged)} deep dives, {len(report.logged)} pick(s) logged, "
+          f"{len(report.deep_dived)} deep dives, {len(report.logged)} pick(s) logged, "
           f"{len(report.passes)} pass(es), {len(report.rejected)} rejected")
+    print(f"  Scan: flagged {len(report.flagged)} game(s), "
+          f"{len(report.unmatched_flags)} flag(s) matched no in-scope game"
+          f"{'' if report.scan_ok else ' — SCAN LABELS UNKNOWN'}")
+
+    if args.dry_run:
+        print_label_check(report, db_path, picks_dir)
     credits = client.get_remaining_credits()
     if credits is not None:
         print(f"  API credits remaining: {credits}")

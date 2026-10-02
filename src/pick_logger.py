@@ -70,6 +70,7 @@ ADDED_COLUMNS = {
     "home_score": "INTEGER",
     "away_score": "INTEGER",
     "graded_at": "TEXT",
+    "scan_flagged": "INTEGER",
 }
 
 # Index for common queries
@@ -230,6 +231,7 @@ def log_session(
     picks_dir: Path | None = None,
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
+    games: list[dict] | None = None,
 ) -> Path:
     """
     Record an analysis session's passes and rejected picks.
@@ -252,6 +254,9 @@ def log_session(
             the ratings are).
         sections: Extra email sections as (title, lines) pairs (e.g. the
             ranked-team schedule check).
+        games: One dict per game that got a deep dive, with 'game',
+            'game_id', 'scan_flagged', 'picks', and 'passes'. Kept so reports
+            can compare scan-flagged games with the rest.
 
     Returns:
         Path of the sessions file.
@@ -272,6 +277,7 @@ def log_session(
             "rejected": rejected,
             "notes": notes or [],
             "sections": [[title, lines] for title, lines in (sections or [])],
+            "games": games or [],
         }
     )
     with open(filepath, "w") as f:
@@ -296,10 +302,10 @@ def get_latest_session(
     Load the most recent session's passes and rejected picks for a week.
 
     Returns:
-        Dict with 'passes', 'rejected', 'notes', and 'sections' lists (all
-        empty if no session has been recorded for that week).
+        Dict with 'passes', 'rejected', 'notes', 'sections', and 'games'
+        lists (all empty if no session has been recorded for that week).
     """
-    empty = {"passes": [], "rejected": [], "notes": [], "sections": []}
+    empty = {"passes": [], "rejected": [], "notes": [], "sections": [], "games": []}
     filepath = _session_file(sport, week, season, picks_dir)
     if not filepath.exists():
         return empty
@@ -314,7 +320,36 @@ def get_latest_session(
         "rejected": latest.get("rejected", []),
         "notes": latest.get("notes", []),
         "sections": [(title, lines) for title, lines in latest.get("sections", [])],
+        "games": latest.get("games", []),
     }
+
+
+def get_deep_dive_games(
+    sport: str,
+    season: int,
+    week: int | None = None,
+    picks_dir: Path | None = None,
+) -> list[dict]:
+    """
+    List every game that got a deep dive in the weekly runs, across a season or one week.
+
+    Uses the most recent session recorded for each week.
+
+    Returns:
+        Game dicts ('game', 'game_id', 'scan_flagged', 'picks', 'passes'),
+        each with its 'week' added.
+    """
+    directory = picks_dir or PICKS_DIR
+    games: list[dict] = []
+    for filepath in sorted(directory.glob(f"{sport}_week_*_{season}_sessions.json")):
+        with open(filepath) as f:
+            data = json.load(f)
+        if week is not None and data.get("week") != week:
+            continue
+        sessions = data.get("sessions", [])
+        if sessions:
+            games += [dict(game, week=data.get("week")) for game in sessions[-1].get("games", [])]
+    return games
 
 
 def _log_pick_json(pick: Pick, picks_dir: Path | None = None) -> None:

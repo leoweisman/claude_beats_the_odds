@@ -308,6 +308,11 @@ at a line or price that book is not offering will be rejected.
 - **Use the full team names** exactly as written in the GAME line.
 - **Do not force picks.** Passing is a valid and valuable outcome. The best bettors \
 pass on far more games than they bet.
+- **This game was not pre-selected.** Every in-scope game gets a deep dive, whether \
+or not it looked interesting beforehand, so most games you see will have no edge. \
+Hold a pick to exactly the standard you would if you were shown only a handful of \
+hand-picked games: a specific, evidence-based edge over the line and price on offer. \
+Looking at more games is not a reason to make more picks.
 - **Confidence should match your edge.** Don't default to "low" on everything — if \
 your research reveals a genuine edge, have conviction. Conversely, don't inflate \
 confidence without supporting data.

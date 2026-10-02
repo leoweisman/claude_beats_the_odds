@@ -38,7 +38,7 @@ from src.grading import (
     grade_pick,
 )
 from src.odds_client import OddsAPIError, OddsClient
-from src.pick_logger import get_picks, update_pick_post_mortem
+from src.pick_logger import get_deep_dive_games, get_picks, update_pick_post_mortem
 from src.results_scorer import calculate_pnl
 from src.team_names import match_strength
 
@@ -300,6 +300,49 @@ def summarize(picks: list[Pick]) -> dict[str, Any]:
     }
 
 
+def scan_split(picks: list[Pick], games: list[dict] | None = None) -> list[str]:
+    """
+    Compare picks on scan-flagged games with picks on games the scan didn't flag.
+
+    The scan is only a label — every in-scope game gets a deep dive — so
+    this shows whether the scan's flags actually point to value: how often
+    a deep dive produced a pick in each group, and how those picks did.
+
+    Args:
+        picks: Picks to split (a week's or a season's).
+        games: Deep-dived games from the weekly runs (dicts with
+            'scan_flagged' and 'picks'), for the "picks on N of M games" part.
+
+    Returns:
+        One line per group that has any games or picks.
+    """
+    groups = [
+        (True, "Scan-flagged games"),
+        (False, "Games the scan did not flag"),
+        (None, "No scan label (interactive runs, or the scan failed)"),
+    ]
+    lines = []
+    for flag, title in groups:
+        group_picks = [p for p in picks if p.scan_flagged is flag]
+        group_games = [g for g in (games or []) if g.get("scan_flagged") is flag]
+        if not group_picks and not group_games:
+            continue
+
+        parts = []
+        if group_games:
+            with_pick = sum(1 for g in group_games if g.get("picks", 0) > 0)
+            parts.append(f"{len(group_games)} deep dive(s), {with_pick} produced a pick")
+        summary = summarize(group_picks)
+        roi = f", ROI {summary['roi_pct']:+.1f}%" if summary["roi_pct"] is not None else ""
+        parts.append(
+            f"{summary['picks']} pick(s), record {summary['record']}, "
+            f"{summary['pnl']:+.2f}u on {summary['risked']:g}u risked{roi}"
+        )
+        parts.append(f"avg consensus CLV {_clv_summary(summary, 'consensus')}")
+        lines.append(f"{title}: " + "; ".join(parts))
+    return lines
+
+
 def build_flags(
     picks: list[Pick],
     grade_reasons: dict[str, str],
@@ -372,6 +415,8 @@ def build_post_mortem_email(
     week: int,
     season: int,
     final: bool,
+    week_games: list[dict] | None = None,
+    season_games: list[dict] | None = None,
 ) -> tuple[str, str, str]:
     """
     Build the post-mortem email.
@@ -384,6 +429,8 @@ def build_post_mortem_email(
         week: Week number.
         season: Season year.
         final: True if this is the last run for the week (some picks may be ungraded).
+        week_games: This week's deep-dived games (for the scan split).
+        season_games: The season's deep-dived games (for the scan split).
 
     Returns:
         (subject, plain-text body, HTML body).
@@ -444,6 +491,9 @@ def build_post_mortem_email(
             f"   CLV {format_clv(pick, pick.clv_consensus)}",
         ]
 
+    lines += ["", "-" * 50, "DID THE SCAN PREDICT VALUE? — THIS WEEK", "-" * 50]
+    lines += [f"  {line}" for line in scan_split(week_picks, week_games)] or ["  No picks this week."]
+
     season_roi = f"{season_summary['roi_pct']:+.1f}%" if season_summary["roi_pct"] is not None else "n/a"
     lines += [
         "",
@@ -455,6 +505,10 @@ def build_post_mortem_email(
         f"  Avg CLV, same book:  {_clv_summary(season_summary, 'same_book')}",
         f"  Avg CLV, consensus:  {_clv_summary(season_summary, 'consensus')}",
         "",
+        "  Scan-flagged vs. not flagged, season to date:",
+        *[f"    {line}" for line in scan_split(season_picks, season_games)],
+        "",
+        "Every in-scope game gets a deep dive; the scan's flag is only a label.",
         "CLV is the points the line moved in the pick's favour by kickoff",
         "(for moneylines, the change in implied win probability). Positive is good.",
         "",
@@ -563,6 +617,7 @@ def run_results_job(
     db_path: Path | None = None,
     results_dir: Path | None = None,
     backup_dir: Path | None = None,
+    picks_dir: Path | None = None,
 ) -> JobReport:
     """
     Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
@@ -585,6 +640,8 @@ def run_results_job(
         db_path: Optional override for database path.
         results_dir: Optional override for data/results/.
         backup_dir: Optional override for data/backups/.
+        picks_dir: Optional override for data/picks/ (where the weekly
+            runs record which games were deep-dived and scan-flagged).
 
     Returns:
         JobReport.
@@ -662,6 +719,8 @@ def run_results_job(
                 week,
                 season,
                 final=final or too_late,
+                week_games=get_deep_dive_games(sport, season, week, picks_dir),
+                season_games=get_deep_dive_games(sport, season, picks_dir=picks_dir),
             )
         report.weeks.append(week_report)
 

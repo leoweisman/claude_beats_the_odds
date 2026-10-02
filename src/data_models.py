@@ -91,6 +91,14 @@ class Pick(BaseModel):
         default_factory=list,
         description="URLs / sources consulted during analysis",
     )
+    scan_flagged: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Did the weekly scan flag this game as worth a look? True/False for the "
+            "automated weekly job; None when there was no scan (e.g. an on-demand run). "
+            "A label only — every in-scope game gets a deep dive either way"
+        ),
+    )
     model_version: str = Field(
         default="unknown",
         description="Claude model version used for analysis (recorded from the actual run)",

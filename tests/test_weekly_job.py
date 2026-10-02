@@ -92,7 +92,7 @@ class TestParseFlags:
     def test_flag_for_a_game_not_in_scope_is_reported(self):
         flagged, problems = parse_flags("FLAG: Alabama at LSU\nWHY: x\n", GAMES)
         assert flagged == []
-        assert "Alabama at LSU" in problems[0]
+        assert problems == ["'Alabama at LSU' — no single in-scope game matches this name."]
 
     def test_no_flags(self):
         assert parse_flags("Nothing stood out this week.", GAMES) == ([], [])
@@ -108,11 +108,45 @@ def test_scan_prompt_has_ratings_and_their_update_note():
 
 # ─── The whole job, with everything external replaced ────────────────
 
+import threading
+import time
+
+
+def _game(game_id, away, home, kickoff):
+    """A game with no odds attached — enough for the filter, scan prompt, and fake deep dives."""
+    return {"id": game_id, "commence_time": kickoff, "home_team": home, "away_team": away, "bookmakers": []}
+
+
+# Four in-scope games (each involves a ranked team), in kickoff order
+FOUR_GAMES = [
+    _game("g1", "Auburn Tigers", "Georgia Bulldogs", "2026-10-03T16:00:00Z"),
+    _game("g2", "Georgia Tech Yellow Jackets", "Clemson Tigers", "2026-10-03T19:30:00Z"),
+    _game("g3", "Vanderbilt Commodores", "Alabama Crimson Tide", "2026-10-03T23:00:00Z"),
+    _game("g4", "Florida Gators", "Texas Longhorns", "2026-10-04T00:00:00Z"),
+]
+FOUR_RANKINGS = RANKINGS + [ranked(7, "Alabama", "Crimson Tide"), ranked(1, "Texas", "Longhorns")]
+
+# The scan flags games 1 and 3 (one written with ranking numbers), plus one that isn't in scope
+SCAN_FOUR = """
+---
+FLAG: Auburn Tigers at #2 Georgia Bulldogs
+WHY: Line looks two points too high.
+---
+---
+FLAG: Vanderbilt Commodores at Alabama Crimson Tide
+WHY: Total looks low.
+---
+---
+FLAG: Oregon Ducks at UCLA Bruins
+WHY: Not actually in scope.
+---
+"""
+
 
 class FakeOddsClient:
     last_snapshot_path = "data/odds_snapshots/fake.json"
 
-    def __init__(self, games=GAMES, error=None):
+    def __init__(self, games=FOUR_GAMES, error=None):
         self.games, self.error = games, error
 
     def fetch_odds(self, sport):
@@ -121,122 +155,211 @@ class FakeOddsClient:
         return self.games
 
 
-def scan_run(text=SCAN_TEXT, ok=True, error=""):
+def scan_run(text=SCAN_FOUR, ok=True, error=""):
     return ClaudeRun(ok=ok, text=text, error=error, searches=12, fetches=20, num_turns=40, cost_usd=1.5)
 
 
-def dive_result(game, picks=(), passes=(), rejected=(), searches=9):
-    run = ClaudeRun(ok=True, text="x", searches=searches, fetches=12, num_turns=22, cost_usd=0.8)
-    return DeepDiveResult(game=game, run=run, picks=list(picks), passes=list(passes), rejected=list(rejected))
+class FakeDives:
+    """Stands in for run_deep_dive: records each call and how many ran at once."""
+
+    def __init__(self, picks_for=("g1", "g4"), lazy=(), delay=0.05):
+        self.picks_for, self.lazy, self.delay = set(picks_for), set(lazy), delay
+        self.calls, self.running, self.max_running = [], 0, 0
+        self.lock = threading.Lock()
+
+    def __call__(self, game, week, season, **kw):
+        with self.lock:
+            self.calls.append({"id": game["id"], **kw})
+            self.running += 1
+            self.max_running = max(self.max_running, self.running)
+        time.sleep(self.delay)
+        with self.lock:
+            self.running -= 1
+
+        flag = kw.get("scan_flagged")
+        label = f"{game['away_team']} at {game['home_team']}"
+        if game["id"] in self.lazy:
+            run = ClaudeRun(ok=True, text="x", searches=0, fetches=0, num_turns=3, cost_usd=0.1)
+            return DeepDiveResult(game=game, run=run, scan_flagged=flag, attempts=2, rejected=[
+                f"{label}: deep dive did NO web research (0 searches, 0 page fetches) in 2 attempts, "
+                f"so its picks were discarded."])
+        run = ClaudeRun(ok=True, text="x", searches=9, fetches=12, num_turns=22, cost_usd=0.8)
+        picks = [make_pick(game_id=game["id"], home_team=game["home_team"], away_team=game["away_team"],
+                           scan_flagged=flag)] if game["id"] in self.picks_for else []
+        passes = [{"game": label, "bet_type": "total", "reason": "Fair.", "scan_flagged": flag}]
+        return DeepDiveResult(game=game, run=run, picks=picks, passes=passes, scan_flagged=flag)
+
+    def ids(self):
+        return [call["id"] for call in self.calls]
 
 
 @pytest.fixture
 def job(tmp_path):
     """Run the weekly job with rankings, ratings, ESPN, and Claude replaced."""
-    def run(scan=None, dives=None, client=None, ratings=RATINGS, rankings_fresh=True, **kw):
-        dives = dives if dives is not None else [
-            dive_result(GAMES[0], picks=[make_pick(game_id="evt_auburn_georgia")],
-                        passes=[{"game": "Auburn Tigers at Georgia Bulldogs", "bet_type": "total", "reason": "Fair."}]),
-            dive_result(GAMES[1], rejected=["Georgia Tech at Clemson (spread): FanDuel is offering X, not Y"]),
-        ]
-        status = RankingsStatus(rankings_fresh, 2, "2026-09-27T07:00Z",
-                                "Rankings updated." if rankings_fresh else "WARNING: rankings could not be updated. Using the previous rankings from 2026-09-20.")
+    def run(scan=None, dives=None, client=None, ratings=RATINGS, rankings_fresh=True, now=THURSDAY_8PM, **kw):
+        dives = dives or FakeDives()
+        status = RankingsStatus(rankings_fresh, 4, "2026-09-27T07:00Z",
+                                "Rankings updated." if rankings_fresh else
+                                "WARNING: rankings could not be updated. Using the previous rankings from 2026-09-20.")
         with patch("src.weekly_job.update_rankings", return_value=status), \
-             patch("src.weekly_job.load_rankings", return_value=RANKINGS), \
+             patch("src.weekly_job.load_rankings", return_value=FOUR_RANKINGS), \
              patch("src.weekly_job.load_ratings", return_value=ratings), \
              patch("src.weekly_job.run_schedule_check", return_value=([], "")), \
              patch("src.weekly_job.run_claude", return_value=scan or scan_run()) as scan_mock, \
-             patch("src.weekly_job.run_deep_dive", side_effect=list(dives)) as dive_mock:
-            report = run_weekly_job(CONFIG, client or FakeOddsClient(), now=THURSDAY_8PM,
+             patch("src.weekly_job.run_deep_dive", side_effect=dives):
+            report = run_weekly_job(CONFIG, client or FakeOddsClient(), now=now,
                                     db_path=tmp_path / "t.db", picks_dir=tmp_path / "picks",
                                     save_dir=tmp_path / "dd", **kw)
-        return report, scan_mock, dive_mock
+        return report, scan_mock, dives
 
     run.tmp = tmp_path
     return run
 
 
-def test_full_run_logs_picks_and_records_the_session(job):
-    report, _, dive_mock = job()
+class TestEveryGameGetsADeepDive:
+    def test_all_in_scope_games_are_deep_dived_not_just_flagged_ones(self, job):
+        report, _, dives = job()
+        assert report.games_in_scope == 4
+        assert sorted(dives.ids()) == ["g1", "g2", "g3", "g4"]
+        assert len(report.deep_dived) == 4
+        assert report.flagged == ["Auburn Tigers at Georgia Bulldogs", "Vanderbilt Commodores at Alabama Crimson Tide"]
 
-    assert (report.week, report.season) == (5, 2026)
-    assert report.games_in_scope == 2
-    assert report.flagged == ["Auburn Tigers at Georgia Bulldogs", "Georgia Tech Yellow Jackets at Clemson Tigers"]
-    assert len(report.logged) == 1
-    assert len(get_picks(db_path=job.tmp / "t.db")) == 1          # logged without confirmation
-    assert dive_mock.call_count == 2
-    assert dive_mock.call_args_list[0].kwargs["pull_timing"] == "standard"
+    def test_picks_are_logged_without_confirmation(self, job):
+        report, _, _ = job()
+        assert len(report.logged) == 2
+        assert len(get_picks(db_path=job.tmp / "t.db")) == 2
 
-    session = get_latest_session("ncaaf", 5, 2026, picks_dir=job.tmp / "picks")
-    assert len(session["passes"]) == 1
-    assert "FanDuel is offering X, not Y" in session["rejected"][0]       # rejections reach the email
-    titles = [title for title, _ in session["sections"]]
-    assert titles == ["Research done", "Ranked teams this week"]
+    def test_scan_failure_does_not_stop_the_deep_dives(self, job):
+        report, _, dives = job(scan=scan_run(ok=False, error="Claude hit the turn limit before finishing its analysis"))
+        assert len(dives.calls) == 4
+        assert report.scan_ok is False
+        assert {call["scan_flagged"] for call in dives.calls} == {None}
+        assert any("the scan failed" in note and "turn limit" in note for note in report.notes)
+        assert len(report.logged) == 2
 
-
-def test_ratings_update_date_is_in_the_email_notes(job):
-    ratings = Ratings(available=True, teams=RATINGS.teams,
-                      page_updated=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
-    report, _, _ = job(ratings=ratings)
-    assert any("page last updated Wed Sep 30, 2026" in note for note in report.notes)
-
-
-def test_run_without_ratings_says_so_and_carries_on(job):
-    no_ratings = Ratings(available=False, message="WARNING: SP+ ratings could not be read (ValueError: layout). This run used no power ratings.")
-    report, scan_mock, dive_mock = job(ratings=no_ratings)
-    assert any("used no power ratings" in note for note in report.notes)
-    assert "Ratings-implied spread" not in scan_mock.call_args.args[0]
-    assert dive_mock.call_args_list[0].kwargs["ratings"] is None
-    assert len(report.logged) == 1
+    def test_unreadable_scan_output_leaves_labels_blank(self, job):
+        report, _, dives = job(scan=scan_run(text="I liked a few games but forgot the format."))
+        assert {call["scan_flagged"] for call in dives.calls} == {None}
+        assert any("no readable FLAG blocks" in note for note in report.notes)
 
 
-def test_stale_rankings_are_noted(job):
-    report, _, _ = job(rankings_fresh=False)
-    assert any("Using the previous rankings" in note for note in report.notes)
+class TestScanLabel:
+    def test_each_deep_dive_gets_the_right_label(self, job):
+        _, _, dives = job()
+        assert {call["id"]: call["scan_flagged"] for call in dives.calls} == {
+            "g1": True, "g2": False, "g3": True, "g4": False}
+
+    def test_label_is_stored_on_picks_passes_and_the_game_list(self, job):
+        report, _, _ = job()
+        stored = {p.game_id: p.scan_flagged for p in get_picks(db_path=job.tmp / "t.db")}
+        assert stored == {"g1": True, "g4": False}
+
+        session = get_latest_session("ncaaf", 5, 2026, picks_dir=job.tmp / "picks")
+        assert {g["game_id"]: (g["scan_flagged"], g["picks"]) for g in session["games"]} == {
+            "g1": (True, 1), "g2": (False, 0), "g3": (True, 0), "g4": (False, 1)}
+        assert sorted(p["scan_flagged"] for p in session["passes"]) == [False, False, True, True]
+
+    def test_deep_dives_are_not_told_why_the_scan_flagged_a_game(self, job):
+        _, _, dives = job()
+        assert all("flagged" not in call["extra_note"].lower() for call in dives.calls)
 
 
-def test_deep_dive_with_no_research_is_flagged_in_the_email(job):
-    lazy = dive_result(GAMES[0], searches=0,
-                       rejected=["Auburn Tigers at Georgia Bulldogs: deep dive did NO web research (0 searches, 0 page fetches) in 2 attempts, so its picks were discarded."])
-    lazy.run.fetches = 0
-    report, _, _ = job(dives=[lazy, dive_result(GAMES[1])])
-    research = dict(report.sections)["Research done"]
-    assert any("Auburn Tigers at Georgia Bulldogs" in line and "NO WEB RESEARCH, picks discarded" in line
-               for line in research)
-    assert any("did NO web research" in message for message in report.rejected)
-    assert report.logged == []
+class TestUnmatchedFlags:
+    def test_unmatched_flags_get_their_own_section_and_are_not_rejections(self, job):
+        report, _, _ = job()
+        assert report.unmatched_flags == ["'Oregon Ducks at UCLA Bruins' — no single in-scope game matches this name."]
+        assert report.rejected == []                       # so the subject line has no "(N rejected)"
+        sections = dict(report.sections)
+        assert sections["Scan flags that matched no in-scope game"][1].startswith("'Oregon Ducks at UCLA Bruins'")
+
+        session = get_latest_session("ncaaf", 5, 2026, picks_dir=job.tmp / "picks")
+        assert session["rejected"] == []
+
+    def test_no_unmatched_section_when_every_flag_matched(self, job):
+        clean = SCAN_FOUR.replace("FLAG: Oregon Ducks at UCLA Bruins", "NOTE: nothing")
+        report, _, _ = job(scan=scan_run(text=clean))
+        assert report.unmatched_flags == []
+        assert "Scan flags that matched no in-scope game" not in dict(report.sections)
+
+    def test_sections_are_in_reading_order(self, job):
+        report, _, _ = job()
+        assert [title for title, _ in report.sections] == [
+            "Scan flags that matched no in-scope game", "Games the scan flagged",
+            "Deep dives and research", "Ranked teams this week"]
 
 
-def test_later_deep_dives_are_told_about_earlier_picks(job):
-    _, _, dive_mock = job()
-    first, second = dive_mock.call_args_list
-    assert "Picks already made this week" not in first.kwargs["extra_note"]
-    assert "1 pick(s) totalling 1 units" in second.kwargs["extra_note"]
-    assert "Why the scan flagged this game: Total looks low." in second.kwargs["extra_note"]
+class TestBatchesAndCap:
+    def test_deep_dives_run_in_batches_of_four_by_default(self, job):
+        six = FOUR_GAMES + [
+            _game("g5", "UCF Knights", "Georgia Bulldogs", "2026-10-04T01:00:00Z"),
+            _game("g6", "Rice Owls", "Texas Longhorns", "2026-10-04T02:00:00Z"),
+        ]
+        _, _, dives = job(client=FakeOddsClient(games=six))
+        assert len(dives.calls) == 6
+        assert dives.max_running == 4          # never more than four at once
+
+    def test_batch_size_can_be_changed(self, job):
+        _, _, dives = job(batch_size=2)
+        assert dives.max_running == 2
+
+    def test_later_batches_are_told_about_earlier_picks(self, job):
+        _, _, dives = job(batch_size=2)     # batch 1: g1, g2 (one pick); batch 2: g3, g4
+        notes = {call["id"]: call["extra_note"] for call in dives.calls}
+        assert notes["g1"] == "" and notes["g2"] == ""
+        assert "1 pick(s) totalling 1 units" in notes["g3"]
+        assert notes["g3"] == notes["g4"]
+
+    def test_default_cap_is_25(self, job):
+        thirty = [_game(f"g{i}", f"Team {i}", "Georgia Bulldogs", f"2026-10-03T{10 + i // 3:02d}:{i % 3 * 20:02d}:00Z")
+                  for i in range(30)]
+        report, _, dives = job(client=FakeOddsClient(games=thirty), dives=FakeDives(picks_for=(), delay=0))
+        assert len(dives.calls) == 25
+        assert any("safety cap is 25" in note and "Team 29 at Georgia Bulldogs" in note for note in report.notes)
+
+    def test_cap_takes_the_earliest_kickoffs(self, job):
+        report, _, dives = job(max_deep_dives=2)
+        assert sorted(dives.ids()) == ["g1", "g2"]
+        assert any("safety cap is 2" in note for note in report.notes)
 
 
-def test_games_already_kicked_off_are_not_scanned(job):
-    after_first_kickoff = datetime(2026, 10, 3, 20, 0, tzinfo=timezone.utc)   # Auburn-Georgia started 19:30
-    with patch("src.weekly_job.update_rankings", return_value=RankingsStatus(True, 2, "", "ok")), \
-         patch("src.weekly_job.load_rankings", return_value=RANKINGS), \
-         patch("src.weekly_job.load_ratings", return_value=RATINGS), \
-         patch("src.weekly_job.run_schedule_check", return_value=([], "")), \
-         patch("src.weekly_job.run_claude", return_value=scan_run()) as scan_mock, \
-         patch("src.weekly_job.run_deep_dive", side_effect=[dive_result(GAMES[1])]) as dive_mock:
-        report = run_weekly_job(CONFIG, FakeOddsClient(), now=after_first_kickoff,
-                                db_path=job.tmp / "t.db", picks_dir=job.tmp / "picks", save_dir=job.tmp / "dd")
-    assert report.games_in_scope == 1
-    assert "Auburn Tigers at" not in scan_mock.call_args.args[0]
-    # The scan text still flags the started game, but it isn't in scope so it's reported, not analyzed
-    assert dive_mock.call_count == 1
-    assert any("doesn't match one in-scope game" in message for message in report.rejected)
+class TestNotesAndFlags:
+    def test_ratings_update_date_is_in_the_email_notes(self, job):
+        ratings = Ratings(available=True, teams=RATINGS.teams,
+                          page_updated=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
+        report, _, _ = job(ratings=ratings)
+        assert any("page last updated Wed Sep 30, 2026" in note for note in report.notes)
 
+    def test_run_without_ratings_says_so_and_carries_on(self, job):
+        no_ratings = Ratings(available=False, message="WARNING: SP+ ratings could not be read (ValueError: layout). This run used no power ratings.")
+        report, scan_mock, dives = job(ratings=no_ratings)
+        assert any("used no power ratings" in note for note in report.notes)
+        assert "Ratings-implied spread" not in scan_mock.call_args.args[0]
+        assert all(call["ratings"] is None for call in dives.calls)
+        assert len(report.logged) == 2
 
-def test_deep_dive_cap_is_respected_and_noted(job):
-    report, _, dive_mock = job(dives=[dive_result(GAMES[0])], max_deep_dives=1)
-    assert dive_mock.call_count == 1
-    assert any("only the first 1 were deep-dived" in note for note in report.notes)
-    assert any("flagged 2 for deep dives" in note for note in report.notes)
+    def test_stale_rankings_are_noted(self, job):
+        report, _, _ = job(rankings_fresh=False)
+        assert any("Using the previous rankings" in note for note in report.notes)
+
+    def test_deep_dive_with_no_research_is_flagged_in_the_email(self, job):
+        report, _, _ = job(dives=FakeDives(lazy=("g1",)))
+        research = dict(report.sections)["Deep dives and research"]
+        line = next(l for l in research if l.startswith("Auburn Tigers at Georgia Bulldogs"))
+        assert "[scan-flagged]" in line and "NO WEB RESEARCH, picks discarded" in line
+        assert any("did NO web research" in message for message in report.rejected)
+
+    def test_research_section_shows_each_games_label(self, job):
+        report, _, _ = job()
+        research = dict(report.sections)["Deep dives and research"]
+        assert any(l.startswith("Georgia Tech Yellow Jackets at Clemson Tigers [not flagged]") for l in research)
+        assert any(l.startswith("Vanderbilt Commodores at Alabama Crimson Tide [scan-flagged]") for l in research)
+
+    def test_games_already_kicked_off_get_no_deep_dive(self, job):
+        after_first_kickoff = datetime(2026, 10, 3, 17, 0, tzinfo=timezone.utc)   # g1 started 16:00
+        report, scan_mock, dives = job(now=after_first_kickoff)
+        assert report.games_in_scope == 3
+        assert "g1" not in dives.ids()
+        assert "Auburn Tigers at" not in scan_mock.call_args.args[0]
 
 
 class TestFailures:
@@ -244,16 +367,8 @@ class TestFailures:
         with pytest.raises(WeeklyJobError, match="odds pull failed"):
             job(client=FakeOddsClient(error="The-Odds-API returned HTTP 401"))
 
-    def test_scan_failure_stops_the_job(self, job):
-        with pytest.raises(WeeklyJobError, match="scan failed.*turn limit"):
-            job(scan=scan_run(ok=False, error="Claude hit the turn limit before finishing its analysis"))
-
-    def test_scan_output_that_cannot_be_parsed_stops_the_job(self, job):
-        with pytest.raises(WeeklyJobError, match="no FLAG blocks"):
-            job(scan=scan_run(text="I liked a few games but forgot the format."))
-
     def test_no_games_in_scope_is_not_an_error(self, job):
-        report, scan_mock, _ = job(client=FakeOddsClient(games=[]))
+        report, scan_mock, dives = job(client=FakeOddsClient(games=[]))
         assert report.games_in_scope == 0
-        assert scan_mock.call_count == 0
+        assert scan_mock.call_count == 0 and dives.calls == []
         assert any("no analysis was run" in note for note in report.notes)

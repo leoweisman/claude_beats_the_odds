@@ -31,7 +31,7 @@ Usage:
   # Run the results job right now THROUGH the scheduler (to test it)
   python scripts/install_schedules.py --run-results-now
 
-  # Rehearse the weekly job through the scheduler: dry run, one deep dive,
+  # Rehearse the weekly job through the scheduler: dry run, two deep dives,
   # nothing logged or emailed. Output goes to logs/weekly_rehearsal.log
   python scripts/install_schedules.py --rehearse-weekly
 """
@@ -120,9 +120,9 @@ def is_loaded(job: dict) -> bool:
 # A temporary job used only by --rehearse-weekly; it is removed when the rehearsal ends
 REHEARSAL_JOB = {
     "label": "com.cfbagent.weekly-rehearsal",
-    "description": "Weekly analysis rehearsal (dry run, one deep dive)",
+    "description": "Weekly analysis rehearsal (dry run, two deep dives)",
     "script": "weekly_job.py",
-    "args": ["--dry-run", "--max-deep-dives", "1"],
+    "args": ["--dry-run", "--max-deep-dives", "2"],
     "when": [],
     "log": "weekly_rehearsal.log",
 }
@@ -264,7 +264,7 @@ def main() -> int:
     group.add_argument("--run-results-now", action="store_true",
                        help="Run the installed results job now, through the scheduler")
     group.add_argument("--rehearse-weekly", action="store_true",
-                       help="Dry-run the weekly job through the scheduler (one deep dive, nothing logged)")
+                       help="Dry-run the weekly job through the scheduler (two deep dives, nothing logged)")
     args = parser.parse_args()
 
     if sys.platform != "darwin":

@@ -22,11 +22,32 @@ def claude(text: str = "", searches: int = 9, fetches: int = 12, ok: bool = True
                      num_turns=22, model="claude-opus-5-5")
 
 
-def dive(*runs: ClaudeRun, now=BEFORE_KICKOFF, tmp_path=None):
+def dive(*runs: ClaudeRun, now=BEFORE_KICKOFF, tmp_path=None, **kw):
     """Run a deep dive where each headless attempt returns the next ClaudeRun given."""
     with patch("src.deep_dive.run_claude", side_effect=list(runs)) as mocked:
-        result = run_deep_dive(GAME, week=5, season=2026, save_dir=tmp_path, now=now)
+        result = run_deep_dive(GAME, week=5, season=2026, save_dir=tmp_path, now=now, **kw)
     return result, mocked
+
+
+class TestScanLabel:
+    def test_label_is_recorded_on_every_pick_and_pass(self, tmp_path):
+        for flag in (True, False):
+            result, _ = dive(claude(_block() + PASS_BLOCK), tmp_path=tmp_path, scan_flagged=flag)
+            assert result.scan_flagged is flag
+            assert [p.scan_flagged for p in result.picks] == [flag]
+            assert [p["scan_flagged"] for p in result.passes] == [flag]
+
+    def test_label_is_blank_when_there_was_no_scan(self, tmp_path):
+        result, _ = dive(claude(_block() + PASS_BLOCK), tmp_path=tmp_path)
+        assert result.picks[0].scan_flagged is None
+        assert result.passes[0]["scan_flagged"] is None
+
+    def test_the_deep_dive_is_not_told_what_the_scan_flagged(self, tmp_path):
+        """So the label can't influence the analysis it is meant to be compared with."""
+        _, mocked = dive(claude(PASS_BLOCK), tmp_path=tmp_path, scan_flagged=True)
+        prompt = mocked.call_args.args[0].lower()
+        assert "flagged" not in prompt
+        assert "this game was not pre-selected" in prompt
 
 
 def test_good_deep_dive_returns_checked_picks_and_passes(tmp_path):

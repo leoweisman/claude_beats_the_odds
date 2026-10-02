@@ -27,8 +27,10 @@ odds_api:
 analysis:
   default_scan_scope: "ranked"  # "ranked", "power4", "all"
   early_season_expanded_scope: true  # Use power4 scope for weeks 0-3
-  max_deep_dives: 8
+  max_deep_dives: 8   # the scan is asked to flag between min and max games (a label only)
   min_deep_dives: 3
+  deep_dive_cap: 25          # safety limit: every in-scope game gets a deep dive, up to this many
+  deep_dive_batch_size: 4    # how many deep dives run at the same time
 
 betting:
   unit_sizes:

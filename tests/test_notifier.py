@@ -53,9 +53,13 @@ class TestSessionLog:
     def test_latest_session_round_trips(self, tmp_path):
         notes = ["SP+ ratings: page last updated Wed Sep 30, 2026 (1 day(s) ago)."]
         sections = [("Ranked teams this week", ["#1 Texas Longhorns: bye week"])]
-        log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path, notes=notes, sections=sections)
+        games = [{"game": "Auburn Tigers at Georgia Bulldogs", "game_id": "evt_georgia_auburn",
+                  "scan_flagged": True, "picks": 1, "passes": 2}]
+        log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path, notes=notes,
+                    sections=sections, games=games)
         session = get_latest_session("ncaaf", 5, 2026, picks_dir=tmp_path)
-        assert session == {"passes": PASSES, "rejected": REJECTED, "notes": notes, "sections": sections}
+        assert session == {"passes": PASSES, "rejected": REJECTED, "notes": notes,
+                           "sections": sections, "games": games}
 
     def test_sessions_are_appended_and_the_latest_wins(self, tmp_path):
         log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path)
@@ -65,7 +69,7 @@ class TestSessionLog:
 
     def test_no_session_recorded_gives_empty_lists(self, tmp_path):
         assert get_latest_session("ncaaf", 9, 2026, picks_dir=tmp_path) == {
-            "passes": [], "rejected": [], "notes": [], "sections": []
+            "passes": [], "rejected": [], "notes": [], "sections": [], "games": []
         }
 
 
@@ -88,3 +92,26 @@ class TestNotesAndSections:
     def test_html_email_has_both(self):
         html = _build_html_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
         assert "page last updated" in html and "Ranked teams this week" in html
+
+
+class TestScanLabelInEmail:
+    def test_picks_and_passes_show_whether_the_scan_flagged_the_game(self):
+        passes = [dict(PASSES[0], scan_flagged=True), dict(PASSES[1], scan_flagged=False)]
+        body = _build_text_body([make_pick(scan_flagged=False)], passes, "CFB", "Week 5", 2026)
+        assert "1.0u [high] · not flagged by scan" in body
+        assert "Auburn Tigers at Georgia Bulldogs (total) · scan-flagged: Fair number." in body
+        assert "UCF Knights at Houston Cougars (spread) · not flagged by scan: No edge." in body
+
+    def test_no_tag_when_there_was_no_scan(self):
+        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026)
+        assert "scan" not in body.lower()
+
+    def test_unmatched_scan_flags_are_their_own_section_and_not_counted_as_rejected(self, capsys):
+        sections = [("Scan flags that matched no in-scope game", ["'Alabama at LSU' — no single in-scope game matches this name."])]
+        send_picks_email([make_pick()], PASSES, sport="ncaaf", week=5, season=2026,
+                         dry_run=True, rejected=[], sections=sections)
+        out = capsys.readouterr().out
+        assert "Subject: [CFB] Agent Picks — Week 5, 2026\n" in out     # no "(N rejected)"
+        assert "REJECTED PICKS" not in out
+        assert "SCAN FLAGS THAT MATCHED NO IN-SCOPE GAME" in out
+        assert "Alabama at LSU" in out

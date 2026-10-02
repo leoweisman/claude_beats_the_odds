@@ -159,3 +159,11 @@ class TestUpdateResult:
         loaded = get_picks(db_path=db)[0]
         assert loaded.closing_odds == -120
         assert loaded.result == "win"
+
+
+def test_scan_flag_label_round_trips_as_true_false_or_blank(tmp_path):
+    db, picks_dir = tmp_path / "test.db", tmp_path / "picks"
+    for i, flag in enumerate((True, False, None)):
+        log_pick(make_pick(game_id=f"evt_{i}", scan_flagged=flag), db, picks_dir)
+    stored = {p.game_id: p.scan_flagged for p in get_picks(db_path=db)}
+    assert stored == {"evt_0": True, "evt_1": False, "evt_2": None}

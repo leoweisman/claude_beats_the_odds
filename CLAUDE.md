@@ -121,11 +121,15 @@ python scripts/post_mortem.py --week 5 --resend
 ```bash
 # --- Automation ---
 
-# Unattended weekly run (scheduled Thursday 8 PM): scan + deep dives via headless Claude, logs, emails
+# Unattended weekly run (scheduled Thursday 8 PM): scan, then a deep dive on EVERY
+# in-scope game via headless Claude (4 at a time, safety cap 25), logs, emails
 python scripts/weekly_job.py
 
 # Rehearsal on a temporary copy of the database, email printed instead of sent
-python scripts/weekly_job.py --dry-run --max-deep-dives 1
+python scripts/weekly_job.py --dry-run --max-deep-dives 2
+
+# Season report: record, P/L, CLV, week by week, scan-flagged vs. not flagged (no API calls)
+python scripts/season_report.py --season 2026
 
 # Scheduled jobs (launchd): show / install / check / remove
 python scripts/install_schedules.py --show
@@ -136,7 +140,7 @@ python scripts/install_schedules.py --uninstall
 
 The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
 
-`scripts/season_report.py` from the original spec has not been built; the post-mortem email includes the season-to-date record.
+**The scan is a label, not a gate.** The weekly job deep-dives every in-scope game. Whether the scan flagged a game is recorded on each pick (`scan_flagged`) and pass, and the post-mortem and season reports compare flagged with not-flagged games. Deep dives are not told what the scan flagged, and the pick standard is the same however many games are analyzed — more games must not mean more picks.
 
 **Never edit the picks database by hand.** Results and closing lines are written only by `post_mortem.py` and `grade_pick.py`.
 

@@ -66,6 +66,8 @@ class DeepDiveResult:
     # One message per problem: a failed run, no research, or a rejected pick
     rejected: list[str] = field(default_factory=list)
     attempts: int = 1
+    # Whether the weekly scan flagged this game (None if there was no scan)
+    scan_flagged: Optional[bool] = None
 
     @property
     def label(self) -> str:
@@ -166,6 +168,7 @@ def run_deep_dive(
     claude_path: str = "",
     save_dir: Path | None = None,
     now: datetime | None = None,
+    scan_flagged: Optional[bool] = None,
 ) -> DeepDiveResult:
     """
     Run a deep dive on one game and return its checked picks and passes.
@@ -188,6 +191,9 @@ def run_deep_dive(
         claude_path: Explicit path to the `claude` program (optional).
         save_dir: Folder for the raw output. Defaults to data/deep_dives/.
         now: Current time (tests pass a fixed value).
+        scan_flagged: Whether the weekly scan flagged this game (None if
+            there was no scan). Recorded on every pick and pass as a label.
+            It is NOT shown to Claude, so the deep dive is not influenced by it.
 
     Returns:
         DeepDiveResult.
@@ -210,7 +216,7 @@ def run_deep_dive(
 
     logger.info("Deep dive: %s", label)
     run = attempt(1, prompt)
-    result = DeepDiveResult(game=game, run=run)
+    result = DeepDiveResult(game=game, run=run, scan_flagged=scan_flagged)
 
     # A deep dive with no web research gets one more try with a firm reminder
     if run.ok and run.research_calls == 0:
@@ -245,6 +251,10 @@ def run_deep_dive(
         pull_timing=pull_timing,
         model_version=run.model or model,
     )
+    for pick in parsed.picks:
+        pick.scan_flagged = scan_flagged
+    for item in parsed.passes:
+        item["scan_flagged"] = scan_flagged
     result.passes = parsed.passes
     result.rejected.extend(parsed.errors)
 
