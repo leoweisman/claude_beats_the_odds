@@ -98,6 +98,7 @@ class TestNoWorkNoCalls:
         assert report.api_calls_made is False
         assert "No API calls were made" in report.message
         assert report.weeks[0].email is None
+        assert report.weeks[0].flags == []      # a game that hasn't been played is not a problem
 
     def test_database_is_backed_up_every_run(self, env):
         env.log()

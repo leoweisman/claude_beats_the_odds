@@ -51,6 +51,9 @@ SCORES_WINDOW = timedelta(days=3)
 
 SPORT_NAMES = {"ncaaf": "CFB", "ncaab": "NCAAM", "ncaaw": "NCAAW"}
 
+# Not a problem, so it isn't flagged: the game simply hasn't been played yet
+NOT_STARTED = "game has not kicked off yet"
+
 
 # ---------------------------------------------------------------------------
 # Grading
@@ -144,7 +147,7 @@ def grade_from_scores(
             reasons[pick.pick_id] = "no kickoff time recorded for this pick, so it can't be matched to a result"
             continue
         if pick.commence_time > now:
-            reasons[pick.pick_id] = "game has not kicked off yet"
+            reasons[pick.pick_id] = NOT_STARTED
             continue
 
         game = scores.get(pick.game_id)
@@ -316,7 +319,8 @@ def build_flags(
 
         if pick.result is None:
             reason = grade_reasons.get(pick.pick_id, "not graded yet")
-            flags.append(f"NOT GRADED: {what}. Reason: {reason}.")
+            if reason != NOT_STARTED:
+                flags.append(f"NOT GRADED: {what}. Reason: {reason}.")
 
         if pick.closing_snapshot_time is None:
             if pick.pick_id in closing_problems:

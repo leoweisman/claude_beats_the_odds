@@ -27,13 +27,22 @@ Usage:
 
   # Remove them
   python scripts/install_schedules.py --uninstall
+
+  # Run the results job right now THROUGH the scheduler (to test it)
+  python scripts/install_schedules.py --run-results-now
+
+  # Rehearse the weekly job through the scheduler: dry run, one deep dive,
+  # nothing logged or emailed. Output goes to logs/weekly_rehearsal.log
+  python scripts/install_schedules.py --rehearse-weekly
 """
 
 import argparse
 import os
 import plistlib
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -81,7 +90,7 @@ def build_plist(job: dict) -> dict:
             str(PYTHON), str(PROJECT_ROOT / "scripts" / job["script"]), *job["args"],
         ],
         "WorkingDirectory": str(PROJECT_ROOT),
-        "StartCalendarInterval": job["when"],
+        "StartCalendarInterval": job["when"],   # removed for run-once jobs
         "StandardOutPath": log_path,
         "StandardErrorPath": log_path,
         # Scheduled jobs don't get your shell's PATH; this covers where `claude` is installed
@@ -106,6 +115,88 @@ def is_loaded(job: dict) -> bool:
         ["launchctl", "print", f"{domain()}/{job['label']}"], capture_output=True, text=True
     )
     return result.returncode == 0
+
+
+# A temporary job used only by --rehearse-weekly; it is removed when the rehearsal ends
+REHEARSAL_JOB = {
+    "label": "com.cfbagent.weekly-rehearsal",
+    "description": "Weekly analysis rehearsal (dry run, one deep dive)",
+    "script": "weekly_job.py",
+    "args": ["--dry-run", "--max-deep-dives", "1"],
+    "when": [],
+    "log": "weekly_rehearsal.log",
+}
+
+
+def job_state(job: dict) -> tuple[bool, str]:
+    """
+    Ask launchd about a job.
+
+    Returns:
+        (running, last exit code as text — "0" means success, "" if unknown).
+    """
+    result = subprocess.run(
+        ["launchctl", "print", f"{domain()}/{job['label']}"], capture_output=True, text=True
+    )
+    running = bool(re.search(r"^\s*state = running", result.stdout, re.MULTILINE))
+    code = re.search(r"last exit code = (\S+)", result.stdout)
+    return running, code.group(1) if code else ""
+
+
+def wait_for(job: dict, minutes: int) -> str:
+    """Wait for a job to finish and return its exit code text."""
+    deadline = time.time() + minutes * 60
+    time.sleep(3)   # give launchd a moment to start it
+    while time.time() < deadline:
+        running, code = job_state(job)
+        if not running:
+            return code
+        time.sleep(10)
+    return "still running"
+
+
+def run_results_now() -> int:
+    """Start the installed results job through launchd and wait for it."""
+    job = JOBS[1]
+    if not is_loaded(job):
+        print("\nERROR: The schedules aren't installed. Run with --install first.")
+        return 1
+    print(f"  Starting '{job['label']}' through launchd...")
+    subprocess.run(["launchctl", "kickstart", f"{domain()}/{job['label']}"], capture_output=True)
+    code = wait_for(job, minutes=10)
+    print(f"  Finished. Exit code: {code or 'unknown'} (0 means success)")
+    print(f"  Log: {LOGS_DIR / job['log']}")
+    return 0 if code == "0" else 1
+
+
+def rehearse_weekly() -> int:
+    """Run the weekly job as a dry run through launchd, using a temporary job."""
+    job = REHEARSAL_JOB
+    LOGS_DIR.mkdir(exist_ok=True)
+    AGENTS_DIR.mkdir(parents=True, exist_ok=True)
+    unload(job)
+    definition = build_plist(job)
+    del definition["StartCalendarInterval"]   # no schedule: it runs once, now
+    definition["RunAtLoad"] = True
+    with open(plist_path(job), "wb") as f:
+        plistlib.dump(definition, f)
+
+    print(f"  Starting the rehearsal through launchd (this takes several minutes)...")
+    result = subprocess.run(
+        ["launchctl", "bootstrap", domain(), str(plist_path(job))], capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        print(f"  FAILED to start: {result.stderr.strip() or result.stdout.strip()}")
+        plist_path(job).unlink(missing_ok=True)
+        return 1
+    try:
+        code = wait_for(job, minutes=40)
+    finally:
+        unload(job)
+        plist_path(job).unlink(missing_ok=True)
+    print(f"  Finished. Exit code: {code or 'unknown'} (0 means success)")
+    print(f"  Log: {LOGS_DIR / job['log']}")
+    return 0 if code == "0" else 1
 
 
 def show() -> None:
@@ -170,6 +261,10 @@ def main() -> int:
     group.add_argument("--install", action="store_true", help="Install or re-install the schedules")
     group.add_argument("--uninstall", action="store_true", help="Remove the schedules")
     group.add_argument("--status", action="store_true", help="Check whether the schedules are loaded")
+    group.add_argument("--run-results-now", action="store_true",
+                       help="Run the installed results job now, through the scheduler")
+    group.add_argument("--rehearse-weekly", action="store_true",
+                       help="Dry-run the weekly job through the scheduler (one deep dive, nothing logged)")
     args = parser.parse_args()
 
     if sys.platform != "darwin":
@@ -182,6 +277,10 @@ def main() -> int:
         return install()
     if args.uninstall:
         return uninstall()
+    if args.run_results_now:
+        return run_results_now()
+    if args.rehearse_weekly:
+        return rehearse_weekly()
     return status()
 
 
