@@ -1,0 +1,120 @@
+"""
+Tests for the deep-dive checks. Claude itself is mocked — no sessions are started.
+"""
+
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from src.claude_runner import ClaudeRun
+from src.deep_dive import exposure_note, run_deep_dive
+from tests.test_pick_logger import make_pick
+from tests.test_pick_parser import GAMES, _block
+
+GAME = GAMES[0]            # Auburn Tigers at Georgia Bulldogs, kickoff 2026-10-03 19:30 UTC
+BEFORE_KICKOFF = datetime(2026, 10, 2, 0, 0, tzinfo=timezone.utc)
+AFTER_KICKOFF = datetime(2026, 10, 3, 20, 0, tzinfo=timezone.utc)
+
+PASS_BLOCK = "\n---\nGAME: Auburn Tigers at Georgia Bulldogs\nBET_TYPE: total\nPASS: Fair number.\n---\n"
+
+
+def claude(text: str = "", searches: int = 9, fetches: int = 12, ok: bool = True, error: str = "") -> ClaudeRun:
+    return ClaudeRun(ok=ok, text=text, error=error, searches=searches, fetches=fetches,
+                     num_turns=22, model="claude-opus-5-5")
+
+
+def dive(*runs: ClaudeRun, now=BEFORE_KICKOFF, tmp_path=None):
+    """Run a deep dive where each headless attempt returns the next ClaudeRun given."""
+    with patch("src.deep_dive.run_claude", side_effect=list(runs)) as mocked:
+        result = run_deep_dive(GAME, week=5, season=2026, save_dir=tmp_path, now=now)
+    return result, mocked
+
+
+def test_good_deep_dive_returns_checked_picks_and_passes(tmp_path):
+    result, _ = dive(claude(_block() + PASS_BLOCK), tmp_path=tmp_path)
+    assert result.rejected == []
+    assert len(result.picks) == 1 and len(result.passes) == 1
+    pick = result.picks[0]
+    assert pick.game_id == "evt_auburn_georgia"
+    assert pick.model_version == "claude-opus-5-5"
+    assert pick.pull_timing == "standard"
+    assert result.research_summary == "9 searches, 12 page fetches, 22 turns"
+
+
+def test_no_research_is_retried_once_with_a_reminder(tmp_path):
+    lazy = claude(_block(), searches=0, fetches=0)
+    result, mocked = dive(lazy, claude(_block()), tmp_path=tmp_path)
+
+    assert mocked.call_count == 2
+    assert "MUST search the web" in mocked.call_args_list[1].args[0]
+    assert "MUST search the web" not in mocked.call_args_list[0].args[0]
+    assert result.attempts == 2
+    assert len(result.picks) == 1 and result.rejected == []
+
+
+def test_no_research_twice_discards_the_picks_and_flags_it(tmp_path):
+    lazy = claude(_block(), searches=0, fetches=0)
+    result, mocked = dive(lazy, lazy, tmp_path=tmp_path)
+
+    assert mocked.call_count == 2
+    assert result.picks == []
+    assert len(result.rejected) == 1
+    assert "did NO web research" in result.rejected[0]
+    assert "Auburn Tigers at Georgia Bulldogs" in result.rejected[0]
+
+
+def test_one_search_counts_as_research(tmp_path):
+    result, mocked = dive(claude(_block(), searches=1, fetches=0), tmp_path=tmp_path)
+    assert mocked.call_count == 1
+    assert len(result.picks) == 1
+
+
+def test_failed_run_is_reported_with_the_reason(tmp_path):
+    failed = claude(ok=False, error="Claude hit the turn limit before finishing its analysis")
+    result, _ = dive(failed, tmp_path=tmp_path)
+    assert result.picks == []
+    assert "deep dive failed — Claude hit the turn limit" in result.rejected[0]
+
+
+def test_pick_on_a_different_game_is_rejected(tmp_path):
+    other = _block(game="Georgia Tech at Clemson", selection="Clemson -3.5")
+    result, _ = dive(claude(other), tmp_path=tmp_path)
+    assert result.picks == []
+    assert "does not match" in result.rejected[0]
+
+
+def test_pick_at_odds_the_book_is_not_offering_is_rejected(tmp_path):
+    result, _ = dive(claude(_block(odds="-105")), tmp_path=tmp_path)
+    assert result.picks == []
+    assert "FanDuel is offering" in result.rejected[0]
+
+
+def test_game_that_kicked_off_during_the_analysis_gets_no_picks(tmp_path):
+    result, _ = dive(claude(_block()), now=AFTER_KICKOFF, tmp_path=tmp_path)
+    assert result.picks == []
+    assert "kicked off before the analysis finished" in result.rejected[0]
+
+
+def test_output_with_no_blocks_is_flagged(tmp_path):
+    result, _ = dive(claude("I think Georgia wins comfortably."), tmp_path=tmp_path)
+    assert result.picks == []
+    assert "no pick or pass blocks" in result.rejected[0]
+
+
+def test_ratings_and_exposure_go_into_the_prompt(tmp_path):
+    from src.ratings import Ratings, TeamRating
+    ratings = Ratings(available=True, teams={
+        "Georgia Bulldogs": TeamRating("Georgia", 1, 30.2, 41.6, 1, 11.8, 1),
+        "Auburn Tigers": TeamRating("Auburn", 31, 11.4, 28.7, 53, 17.5, 16),
+    })
+    with patch("src.deep_dive.run_claude", return_value=claude(PASS_BLOCK)) as mocked:
+        run_deep_dive(GAME, 5, 2026, ratings=ratings, save_dir=tmp_path, now=BEFORE_KICKOFF,
+                      extra_note=exposure_note([make_pick(unit_size=1.5, confidence="very_high")]))
+    prompt = mocked.call_args.args[0]
+    assert "Georgia Bulldogs: SP+ #1, rating +30.2" in prompt
+    assert "Ratings-implied spread: Georgia Bulldogs -21.3" in prompt
+    assert "1 pick(s) totalling 1.5 units, 1 of them at very_high or max" in prompt
+    assert "Web research is required" in prompt
+
+
+def test_exposure_note_is_empty_with_no_picks():
+    assert exposure_note([]) == ""

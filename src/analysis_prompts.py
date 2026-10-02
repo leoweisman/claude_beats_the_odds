@@ -297,6 +297,9 @@ PASS: [one sentence explaining why there's no value]
 
 ## Important Reminders
 
+- **Web research is required.** Look up current injuries and availability, the \
+weather forecast, and line movement on the web before forming a view. Do not answer \
+from memory — an analysis with no web research is discarded.
 - **The line and price must come straight from the odds table.** The SELECTION \
 number and the ODDS must be exactly what the BOOK you name is showing above. A pick \
 at a line or price that book is not offering will be rejected.
