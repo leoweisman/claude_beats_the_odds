@@ -226,6 +226,7 @@ def test_deep_dive_cap_is_respected_and_noted(job):
     report, _, dive_mock = job(dives=[dive_result(GAMES[0])], max_deep_dives=1)
     assert dive_mock.call_count == 1
     assert any("only the first 1 were deep-dived" in note for note in report.notes)
+    assert any("flagged 2 for deep dives" in note for note in report.notes)
 
 
 class TestFailures:

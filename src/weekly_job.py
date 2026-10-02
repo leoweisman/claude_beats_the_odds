@@ -300,6 +300,7 @@ def run_weekly_job(
             f"game, so there was nothing to deep dive. The scan's text is saved in {transcripts}."
         )
 
+    flagged_count = len(flagged)
     limit = max_deep_dives if max_deep_dives is not None else config.get("analysis", {}).get("max_deep_dives", 8)
     if len(flagged) > limit:
         dropped = ", ".join(game_label(g) for g, _ in flagged[limit:])
@@ -344,7 +345,10 @@ def run_weekly_job(
     if skipped:
         report.notes.append(f"{skipped} pick(s) were already logged for this week and were not logged again.")
 
-    research_lines = [f"Scan: {scan.searches} searches, {scan.fetches} page fetches, {scan.num_turns} turns"]
+    research_lines = [
+        f"Scan: {scan.searches} searches, {scan.fetches} page fetches, {scan.num_turns} turns "
+        f"(about ${scan.cost_usd:.2f})"
+    ]
     if scan.research_calls == 0:
         research_lines[0] += " — NO WEB RESEARCH"
     for result in results:
@@ -360,7 +364,7 @@ def run_weekly_job(
     )
     report.sections.insert(0, ("Research done", research_lines))
     report.notes.append(
-        f"Scan covered {len(in_scope)} games and flagged {len(report.flagged)} for deep dives."
+        f"Scan covered {len(in_scope)} games and flagged {flagged_count} for deep dives."
     )
 
     log_session(SPORT, week, season, report.passes, report.rejected, picks_dir,
