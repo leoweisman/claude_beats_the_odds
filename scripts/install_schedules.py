@@ -31,6 +31,9 @@ Usage:
   # Run the results job right now THROUGH the scheduler (to test it)
   python scripts/install_schedules.py --run-results-now
 
+  # Run the REAL weekly job right now through the scheduler (logs picks, sends the email)
+  python scripts/install_schedules.py --run-weekly-now
+
   # Rehearse the weekly job through the scheduler: dry run, two deep dives,
   # nothing logged or emailed. Output goes to logs/weekly_rehearsal.log
   python scripts/install_schedules.py --rehearse-weekly
@@ -169,6 +172,20 @@ def run_results_now() -> int:
     return 0 if code == "0" else 1
 
 
+def run_weekly_now() -> int:
+    """Start the installed weekly job through launchd and wait for it. This is a REAL run."""
+    job = JOBS[0]
+    if not is_loaded(job):
+        print("\nERROR: The schedules aren't installed. Run with --install first.")
+        return 1
+    print(f"  Starting '{job['label']}' through launchd — a real run: it logs picks and sends the email.")
+    subprocess.run(["launchctl", "kickstart", f"{domain()}/{job['label']}"], capture_output=True)
+    code = wait_for(job, minutes=120)
+    print(f"  Finished. Exit code: {code or 'unknown'} (0 means success)")
+    print(f"  Log: {LOGS_DIR / job['log']}")
+    return 0 if code == "0" else 1
+
+
 def rehearse_weekly() -> int:
     """Run the weekly job as a dry run through launchd, using a temporary job."""
     job = REHEARSAL_JOB
@@ -263,6 +280,8 @@ def main() -> int:
     group.add_argument("--status", action="store_true", help="Check whether the schedules are loaded")
     group.add_argument("--run-results-now", action="store_true",
                        help="Run the installed results job now, through the scheduler")
+    group.add_argument("--run-weekly-now", action="store_true",
+                       help="Run the installed weekly job now, through the scheduler (REAL: logs picks, sends email)")
     group.add_argument("--rehearse-weekly", action="store_true",
                        help="Dry-run the weekly job through the scheduler (two deep dives, nothing logged)")
     args = parser.parse_args()
@@ -279,6 +298,8 @@ def main() -> int:
         return uninstall()
     if args.run_results_now:
         return run_results_now()
+    if args.run_weekly_now:
+        return run_weekly_now()
     if args.rehearse_weekly:
         return rehearse_weekly()
     return status()

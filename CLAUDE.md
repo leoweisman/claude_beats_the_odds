@@ -58,6 +58,7 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 - SP+ ratings: `data/ratings/` (dated copies); name table in `config/sp_plus_team_names.json`
 - Deep-dive transcripts: `data/deep_dives/`
 - Database backups: `data/backups/` (last 8 dated copies, made by the results job)
+- Archive: `data/archive/` (picks and files moved out of the live log, plus a database copy from before each archive)
 - SQLite DB: `data/cfb_agent.db`
 
 ## Commands
@@ -141,6 +142,13 @@ python scripts/install_schedules.py --uninstall
 The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
 
 **The scan is a label, not a gate.** The weekly job deep-dives every in-scope game. Whether the scan flagged a game is recorded on each pick (`scan_flagged`) and pass, and the post-mortem and season reports compare flagged with not-flagged games. Deep dives are not told what the scan flagged or what was picked in other games, and the pick standard is the same however many games are analyzed — more games must not mean more picks.
+
+```bash
+# Move a week's picks and files to the archive so it can be run fresh (nothing is deleted)
+python scripts/archive_picks.py --target ncaaf:2026:5 --label some-label --reason "why"
+```
+
+Archived picks live in the `picks_archive` table and under `data/archive/`; they no longer appear in reports or the results job.
 
 **Never edit the picks database by hand.** Results and closing lines are written only by `post_mortem.py` and `grade_pick.py`.
 
