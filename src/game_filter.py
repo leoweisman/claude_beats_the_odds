@@ -236,8 +236,8 @@ def filter_by_window(
         sport,
         len(in_window),
         len(games),
-        window_start.strftime("%a %b %d %H:%M UTC"),
-        window_end.strftime("%a %b %d %H:%M UTC"),
+        window_start.astimezone(EASTERN).strftime("%a %b %d %I:%M %p ET"),
+        window_end.astimezone(EASTERN).strftime("%a %b %d %I:%M %p ET"),
     )
     return in_window
 
