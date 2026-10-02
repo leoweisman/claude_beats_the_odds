@@ -40,11 +40,24 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 
 ## Key Design Principles
 
-1. **Append-only logging** — never overwrite or delete pick data
+1. **Append-only logging** — a logged pick's decision is never changed or deleted (see "What append-only covers" below)
 2. **Fail gracefully** — if the API is down or a parse fails, log the error and continue with available data
 3. **Credit-conscious** — The-Odds-API has limited monthly credits; minimize redundant calls
 4. **Human-readable output** — CLI output, JSON logs, and email notifications should all be easy to read
 5. **Extensible** — this will eventually support multiple seasons and potentially other sports
+
+### What append-only covers
+
+- **The pick decision is append-only, with no exceptions:** the game, the side, the line, the price and book, the units and confidence, and when the pick was made. Never change these on a logged pick, by any means.
+- **Post-mortem fields** (result, score, closing lines, CLV) are filled in afterwards, only by `post_mortem.py` and `grade_pick.py`.
+- **Metadata corrections are allowed only for a known bug, and only through the audited command.** Metadata means fields that describe how a pick was produced, not what was picked — currently `model_version` and `scan_flagged`. Use `scripts/correct_pick_metadata.py`, which refuses every other field, requires a reason, and records the old value, new value, reason and time in the `pick_corrections` table, in `data/archive/corrections_log.md`, and in the JSON pick log. Get the operator's OK first, and never edit the database directly.
+- **Archiving** (`scripts/archive_picks.py`) moves picks out of the live log without deleting them; do it only when the operator asks.
+
+```bash
+# Correct a metadata field a known bug recorded wrongly (audited; decision fields are refused)
+python scripts/correct_pick_metadata.py --field model_version --value claude-opus-5-5 \
+    --pick-id <full pick id> --reason "What was wrong and why"
+```
 
 ## File Locations
 
@@ -58,7 +71,7 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 - SP+ ratings: `data/ratings/` (dated copies); name table in `config/sp_plus_team_names.json`
 - Deep-dive transcripts: `data/deep_dives/`
 - Database backups: `data/backups/` (last 8 dated copies, made by the results job)
-- Archive: `data/archive/` (picks and files moved out of the live log, plus a database copy from before each archive)
+- Archive: `data/archive/` (picks and files moved out of the live log, plus a database copy from before each archive; `corrections_log.md` lists every metadata correction)
 - SQLite DB: `data/cfb_agent.db`
 
 ## Commands
