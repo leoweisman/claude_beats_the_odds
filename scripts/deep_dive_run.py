@@ -35,7 +35,6 @@ from src.claude_runner import DEFAULT_MAX_TURNS, DEFAULT_MODEL
 from src.config_loader import load_config
 from src.deep_dive import (
     DeepDiveResult,
-    exposure_note,
     format_kickoff,
     game_label,
     kickoff_time,
@@ -43,7 +42,7 @@ from src.deep_dive import (
 )
 from src.game_filter import load_rankings
 from src.odds_client import SNAPSHOTS_DIR, OddsClient
-from src.pick_logger import get_picks, log_picks, log_session
+from src.pick_logger import log_picks, log_session
 from src.ratings import load_ratings
 from src.team_names import match_strength
 
@@ -162,8 +161,7 @@ def main():
         ratings = load_ratings()
         print(f"\n  {ratings.message}")
 
-    # One at a time, so each deep dive knows what has already been picked this week
-    week_picks = get_picks(sport=args.sport, season=args.season, week=args.week)
+    # Each deep dive judges its own game; it is told nothing about other picks
     results: list[DeepDiveResult] = []
     for game in chosen:
         print(f"\n  Running deep dive: {game_label(game)} (about 2 minutes)...")
@@ -174,7 +172,6 @@ def main():
             sport=args.sport,
             rankings=rankings,
             ratings=ratings,
-            extra_note=exposure_note(week_picks + [p for r in results for p in r.picks]),
             pull_timing="on_demand",
             model=args.model,
             max_turns=args.max_turns,

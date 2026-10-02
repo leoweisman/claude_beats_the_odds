@@ -8,6 +8,9 @@ you name on the command line. Nothing here writes to the picks log —
 the caller decides whether to log (the weekly job logs automatically;
 interactive runs ask first).
 
+Every deep dive judges its game on its own: it is not told about other
+games, other picks, or what the scan flagged.
+
 Checks applied to every deep dive:
   - Claude must finish normally (no timeout, turn limit, or sign-in failure).
   - It must have done web research. A deep dive with zero searches and
@@ -104,24 +107,6 @@ def format_kickoff(game: dict[str, Any]) -> str:
     return f"{local.strftime('%a %b %d')}, {local.strftime('%I:%M %p').lstrip('0')} ET"
 
 
-def exposure_note(picks: list[Pick]) -> str:
-    """
-    Describe the picks already made this week, for the next deep dive's prompt.
-
-    The weekly guidelines (10-12 units total, at most 2 picks at very_high
-    or max) can only be respected if each deep dive knows what came before.
-    """
-    if not picks:
-        return ""
-    total_units = sum(p.unit_size for p in picks)
-    big = sum(1 for p in picks if p.confidence in ("very_high", "max"))
-    return (
-        f"Picks already made this week: {len(picks)} pick(s) totalling {total_units:g} units, "
-        f"{big} of them at very_high or max confidence. Weekly guidelines: total exposure "
-        f"of about 10-12 units, and no more than 2 picks at very_high or max."
-    )
-
-
 def build_prompt(
     game: dict[str, Any],
     week: int,
@@ -149,7 +134,7 @@ def build_prompt(
         odds_table=format_odds_table(game),
         away_rank=find_rank(away, rankings or []) or "",
         home_rank=find_rank(home, rankings or []) or "",
-        exposure_note="\n\n".join(notes),
+        extra_note="\n\n".join(notes),
     )
 
 
@@ -183,7 +168,9 @@ def run_deep_dive(
         sport: Sport alias.
         rankings: Ranked team entries (for the ranking labels in the prompt).
         ratings: SP+ ratings, or None to run without them.
-        extra_note: Extra text for the end of the prompt (e.g. exposure_note()).
+        extra_note: Extra text for the end of the prompt (optional). Nothing
+            about other games or other picks belongs here: each deep dive
+            judges its own game independently.
         pull_timing: 'standard' for the weekly run, 'on_demand' for one-off runs.
         model: Claude model ID.
         max_turns: Turn cap for the headless run.

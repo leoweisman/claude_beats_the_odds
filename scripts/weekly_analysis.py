@@ -290,7 +290,7 @@ def main():
 
         # Summary
         total_units = sum(p.unit_size for p in picks)
-        print(f"  Total exposure: {total_units:.2f} units")
+        print(f"  Total units: {total_units:.2f}")
 
         for p in picks:
             print(f"    - {p.selection} ({p.odds:+d}) {p.unit_size}u [{p.confidence}]")

@@ -412,8 +412,9 @@ The agent assigns unit sizes based on confidence:
 
 **Rules:**
 - Max 2.0 units per pick (hard cap)
-- No more than 2 picks at "Very High" or "Max" confidence per week
-- Total weekly exposure should generally not exceed 10-12 units
+- There is no weekly limit on total units or on the number of high-confidence picks.
+  Each game is judged on its own. Total units and the count of Very High / Max picks
+  are reported in the picks email and the season report for information only.
 
 ---
 

@@ -140,7 +140,7 @@ python scripts/install_schedules.py --uninstall
 
 The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
 
-**The scan is a label, not a gate.** The weekly job deep-dives every in-scope game. Whether the scan flagged a game is recorded on each pick (`scan_flagged`) and pass, and the post-mortem and season reports compare flagged with not-flagged games. Deep dives are not told what the scan flagged, and the pick standard is the same however many games are analyzed — more games must not mean more picks.
+**The scan is a label, not a gate.** The weekly job deep-dives every in-scope game. Whether the scan flagged a game is recorded on each pick (`scan_flagged`) and pass, and the post-mortem and season reports compare flagged with not-flagged games. Deep dives are not told what the scan flagged or what was picked in other games, and the pick standard is the same however many games are analyzed — more games must not mean more picks.
 
 **Never edit the picks database by hand.** Results and closing lines are written only by `post_mortem.py` and `grade_pick.py`.
 
@@ -210,8 +210,8 @@ PASS: One sentence explaining why there's no value.
 - Do NOT force picks. Passing is valid and valuable.
 - Be specific about which sportsbook has the best line.
 - Reference the actual odds from the odds table — don't guess.
-- Total weekly exposure should generally not exceed 10-12 units across all games.
-- Max 2.0 units per pick. No more than 2 picks at "very_high" confidence per session.
+- Max 2.0 units per pick. Unit sizing: low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u, max = 2.0u.
+- Judge each game on its own. There is no weekly limit on total units or on the number of high-confidence picks, and a pick is never sized or skipped because of picks on other games.
 
 ### Step 3: Parse the picks, get the operator's OK, then log
 

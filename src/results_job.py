@@ -287,6 +287,9 @@ def summarize(picks: list[Pick]) -> dict[str, Any]:
     ml_picks = [p for p in picks if p.bet_type == "moneyline"]
     return {
         "picks": len(picks),
+        # Information only — there is no limit on either of these
+        "units": round(sum(p.unit_size for p in picks), 4),
+        "big_picks": sum(1 for p in picks if p.confidence in ("very_high", "max")),
         "graded": len(graded),
         "ungraded": len(picks) - len(graded),
         "record": f"{wins}-{losses}-{pushes}",

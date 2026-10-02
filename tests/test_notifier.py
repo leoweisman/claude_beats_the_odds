@@ -115,3 +115,14 @@ class TestScanLabelInEmail:
         assert "REJECTED PICKS" not in out
         assert "SCAN FLAGS THAT MATCHED NO IN-SCOPE GAME" in out
         assert "Alabama at LSU" in out
+
+
+def test_units_and_high_confidence_count_are_shown_without_any_warning():
+    picks = [make_pick(unit_size=2.0, confidence="max"), make_pick(unit_size=1.5, confidence="very_high"),
+             make_pick(unit_size=1.5, confidence="very_high"), make_pick(unit_size=2.0, confidence="max")] + \
+            [make_pick(unit_size=1.0, confidence="high") for _ in range(8)]
+    body = _build_text_body(picks, [], "CFB", "Week 5", 2026)
+    assert "Total units wagered: 15.00u" in body          # above the old 10-12 guideline
+    assert "Very-high/max confidence picks: 4" in body    # above the old cap of 2
+    assert "warning" not in body.lower() and "exceed" not in body.lower() and "limit" not in body.lower()
+    assert "Very-high/max picks:</strong> 4" in _build_html_body(picks, [], "CFB", "Week 5", 2026)

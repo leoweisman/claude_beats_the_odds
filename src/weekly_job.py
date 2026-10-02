@@ -13,8 +13,9 @@ Runs the whole college football workflow with nobody at the keyboard:
      over time, whether the scan predicts value.
   5. Deep dives: one headless Claude run for EVERY in-scope game (up to a
      safety cap), four at a time. Each is checked for web research and
-     against the odds snapshot. Deep dives are not told what the scan
-     flagged, so the label can't influence them.
+     against the odds snapshot. Each deep dive judges its own game
+     independently: it is not told what the scan flagged or what was
+     picked in other games. Batches only limit how many run at once.
   6. Log the picks (no confirmation — this is the unattended job), record
      passes, rejections and run notes, and send the picks email.
 
@@ -36,7 +37,6 @@ from src.data_models import Pick
 from src.deep_dive import (
     DEEP_DIVES_DIR,
     DeepDiveResult,
-    exposure_note,
     format_kickoff,
     game_label,
     kickoff_time,
@@ -45,7 +45,7 @@ from src.deep_dive import (
 from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings
 from src.odds_client import OddsClient
 from src.odds_formatter import format_odds_table
-from src.pick_logger import get_picks, log_picks, log_session
+from src.pick_logger import log_picks, log_session
 from src.pick_parser import find_game
 from src.rankings import update_rankings
 from src.ratings import Ratings, load_ratings
@@ -347,16 +347,16 @@ def run_weekly_job(
             f"so these got none: {skipped}."
         )
 
-    already_logged = get_picks(sport=SPORT, season=season, week=week, db_path=db_path)
     results: list[DeepDiveResult] = []
 
-    def dive(game: dict[str, Any], note: str) -> DeepDiveResult:
+    def dive(game: dict[str, Any]) -> DeepDiveResult:
+        # Each deep dive sees only its own game: nothing about other games,
+        # other picks, or the scan's flags
         return run_deep_dive(
             game, week, season,
             sport=SPORT,
             rankings=rankings,
             ratings=ratings if ratings.available else None,
-            extra_note=note,
             pull_timing="standard",
             model=model,
             claude_path=claude_path,
@@ -376,11 +376,10 @@ def run_weekly_job(
         if not batch:
             continue
 
-        # Every deep dive in a batch sees the picks made by earlier batches
-        note = exposure_note(already_logged + report.picks)
+        # Batches only limit how many Claude sessions run at once
         logger.info("Deep-dive batch %d: %s", start // size + 1, "; ".join(game_label(g) for g in batch))
         with ThreadPoolExecutor(max_workers=size) as pool:
-            batch_results = list(pool.map(lambda game: dive(game, note), batch))
+            batch_results = list(pool.map(dive, batch))
 
         for result in batch_results:
             results.append(result)

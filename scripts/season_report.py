@@ -50,6 +50,7 @@ def build_report(sport: str, season: int) -> str:
         "## Season to date",
         "",
         f"- Picks: {summary['picks']} ({summary['graded']} graded, {summary['ungraded']} not graded yet)",
+        f"- Total units: {summary['units']:g}u; very-high/max confidence picks: {summary['big_picks']}",
         f"- Record: {summary['record']} (W-L-P)",
         f"- Profit/loss: {summary['pnl']:+.2f}u on {summary['risked']:g}u risked (ROI {roi})",
         f"- Avg CLV, same book: {_clv_summary(summary, 'same_book')}",
@@ -62,13 +63,19 @@ def build_report(sport: str, season: int) -> str:
     ]
     lines += [f"- {line}" for line in scan_split(picks, games)] or ["- No picks yet."]
 
-    lines += ["", "## Week by week", "", "| Week | Picks | Record | Risked | P/L | Consensus CLV |", "|---|---|---|---|---|---|"]
+    lines += [
+        "", "## Week by week", "",
+        "Total units and very-high/max picks are shown for information; there is no limit on either.",
+        "",
+        "| Week | Picks | Total units | Very-high/max picks | Record | P/L | Consensus CLV |",
+        "|---|---|---|---|---|---|---|",
+    ]
     for week in sorted({p.week for p in picks}):
         week_summary = summarize([p for p in picks if p.week == week])
         lines.append(
-            f"| {week} | {week_summary['picks']} | {week_summary['record']} | "
-            f"{week_summary['risked']:g}u | {week_summary['pnl']:+.2f}u | "
-            f"{_clv_summary(week_summary, 'consensus')} |"
+            f"| {week} | {week_summary['picks']} | {week_summary['units']:g}u | "
+            f"{week_summary['big_picks']} | {week_summary['record']} | "
+            f"{week_summary['pnl']:+.2f}u | {_clv_summary(week_summary, 'consensus')} |"
         )
 
     lines += [

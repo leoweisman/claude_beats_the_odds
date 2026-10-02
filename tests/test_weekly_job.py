@@ -261,7 +261,7 @@ class TestScanLabel:
 
     def test_deep_dives_are_not_told_why_the_scan_flagged_a_game(self, job):
         _, _, dives = job()
-        assert all("flagged" not in call["extra_note"].lower() for call in dives.calls)
+        assert all("extra_note" not in call for call in dives.calls)
 
 
 class TestUnmatchedFlags:
@@ -302,12 +302,10 @@ class TestBatchesAndCap:
         _, _, dives = job(batch_size=2)
         assert dives.max_running == 2
 
-    def test_later_batches_are_told_about_earlier_picks(self, job):
-        _, _, dives = job(batch_size=2)     # batch 1: g1, g2 (one pick); batch 2: g3, g4
-        notes = {call["id"]: call["extra_note"] for call in dives.calls}
-        assert notes["g1"] == "" and notes["g2"] == ""
-        assert "1 pick(s) totalling 1 units" in notes["g3"]
-        assert notes["g3"] == notes["g4"]
+    def test_no_deep_dive_is_told_about_other_picks(self, job):
+        """Every game is judged independently, whichever batch it lands in."""
+        _, _, dives = job(batch_size=2)     # batch 1 produces a pick before batch 2 starts
+        assert all("extra_note" not in call for call in dives.calls)
 
     def test_default_cap_is_25(self, job):
         thirty = [_game(f"g{i}", f"Team {i}", "Georgia Bulldogs", f"2026-10-03T{10 + i // 3:02d}:{i % 3 * 20:02d}:00Z")

@@ -173,6 +173,7 @@ def _build_text_body(
     if rejected:
         lines.append(f"Rejected picks (NOT logged): {len(rejected)}")
     lines.append(f"Total units wagered: {total_units:.2f}u")
+    lines.append(f"Very-high/max confidence picks: {_count_big_picks(picks)}")
     for note in notes or []:
         lines.append(note)
     lines.append("")
@@ -357,7 +358,8 @@ def _build_html_body(
         <strong>Games analyzed:</strong> {total_games} &nbsp;|&nbsp;
         <strong>Picks:</strong> {len(picks)} &nbsp;|&nbsp;
         <strong>Passes:</strong> {len(passes)} &nbsp;|&nbsp;
-        <strong>Total units:</strong> {total_units:.2f}u{rejected_count_html}
+        <strong>Total units:</strong> {total_units:.2f}u &nbsp;|&nbsp;
+        <strong>Very-high/max picks:</strong> {_count_big_picks(picks)}{rejected_count_html}
         {notes_html}
     </div>
 
@@ -378,6 +380,11 @@ def _build_html_body(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _count_big_picks(picks: list[Pick]) -> int:
+    """How many picks are at very_high or max confidence (shown for information only)."""
+    return sum(1 for p in picks if p.confidence in ("very_high", "max"))
+
 
 def _scan_tag(scan_flagged: Optional[bool]) -> str:
     """Label showing whether the weekly scan flagged the game ('' if there was no scan)."""

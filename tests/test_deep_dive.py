@@ -6,8 +6,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from src.claude_runner import ClaudeRun
-from src.deep_dive import exposure_note, run_deep_dive
-from tests.test_pick_logger import make_pick
+from src.deep_dive import run_deep_dive
 from tests.test_pick_parser import GAMES, _block
 
 GAME = GAMES[0]            # Auburn Tigers at Georgia Bulldogs, kickoff 2026-10-03 19:30 UTC
@@ -121,21 +120,27 @@ def test_output_with_no_blocks_is_flagged(tmp_path):
     assert "no pick or pass blocks" in result.rejected[0]
 
 
-def test_ratings_and_exposure_go_into_the_prompt(tmp_path):
+def test_ratings_go_into_the_prompt(tmp_path):
     from src.ratings import Ratings, TeamRating
     ratings = Ratings(available=True, teams={
         "Georgia Bulldogs": TeamRating("Georgia", 1, 30.2, 41.6, 1, 11.8, 1),
         "Auburn Tigers": TeamRating("Auburn", 31, 11.4, 28.7, 53, 17.5, 16),
     })
     with patch("src.deep_dive.run_claude", return_value=claude(PASS_BLOCK)) as mocked:
-        run_deep_dive(GAME, 5, 2026, ratings=ratings, save_dir=tmp_path, now=BEFORE_KICKOFF,
-                      extra_note=exposure_note([make_pick(unit_size=1.5, confidence="very_high")]))
+        run_deep_dive(GAME, 5, 2026, ratings=ratings, save_dir=tmp_path, now=BEFORE_KICKOFF)
     prompt = mocked.call_args.args[0]
     assert "Georgia Bulldogs: SP+ #1, rating +30.2" in prompt
     assert "Ratings-implied spread: Georgia Bulldogs -21.3" in prompt
-    assert "1 pick(s) totalling 1.5 units, 1 of them at very_high or max" in prompt
     assert "Web research is required" in prompt
 
 
-def test_exposure_note_is_empty_with_no_picks():
-    assert exposure_note([]) == ""
+def test_prompt_says_nothing_about_other_picks_or_weekly_limits(tmp_path):
+    """Each deep dive judges its own game; there is no weekly exposure or confidence cap."""
+    with patch("src.deep_dive.run_claude", return_value=claude(PASS_BLOCK)) as mocked:
+        run_deep_dive(GAME, 5, 2026, save_dir=tmp_path, now=BEFORE_KICKOFF)
+    prompt = mocked.call_args.args[0].lower()
+    for phrase in ("already made", "exposure", "10-12", "no more than 2", "this week's picks"):
+        assert phrase not in prompt
+    # The per-pick sizing scale and the 2.0-unit cap are still there
+    assert "low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u" in prompt
+    assert "max = 2.0u" in prompt

@@ -304,6 +304,7 @@ def test_summarize_separates_points_and_moneyline_clv():
     ]
     summary = summarize(picks)
     assert summary["record"] == "1-1-1"
+    assert summary["units"] == 4.0 and summary["big_picks"] == 0
     assert (summary["graded"], summary["ungraded"]) == (3, 1)
     assert summary["pnl"] == -0.0909 and summary["risked"] == 3.0
     assert summary["roi_pct"] == -3.0

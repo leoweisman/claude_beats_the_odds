@@ -318,7 +318,7 @@ your research reveals a genuine edge, have conviction. Conversely, don't inflate
 confidence without supporting data.
 - **Unit sizing guide:** low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u, \
 max = 2.0u (rare — exceptional edge only)
-{exposure_note}"""
+{extra_note}"""
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +403,7 @@ def build_cfb_deep_dive_prompt(
     odds_table: str,
     away_rank: str = "",
     home_rank: str = "",
-    exposure_note: str = "",
+    extra_note: str = "",
 ) -> str:
     """
     Build the Phase 2 college football deep-dive prompt for one game.
@@ -417,8 +417,8 @@ def build_cfb_deep_dive_prompt(
         odds_table: Pre-formatted odds table (from format_odds_table).
         away_rank: Ranking label for the away team (e.g. "#17"), or "" if unranked.
         home_rank: Ranking label for the home team, or "" if unranked.
-        exposure_note: Optional note about picks already made this week, so
-            total exposure and very-high-confidence limits can be respected.
+        extra_note: Optional text for the end of the prompt (e.g. the
+            reference power ratings for the two teams).
 
     Returns:
         Fully formatted prompt string.
@@ -432,5 +432,5 @@ def build_cfb_deep_dive_prompt(
         season=season,
         kickoff=kickoff,
         odds_table=odds_table,
-        exposure_note=f"\n{exposure_note}\n" if exposure_note else "",
+        extra_note=f"\n{extra_note}\n" if extra_note else "",
     )
