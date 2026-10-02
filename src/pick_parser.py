@@ -338,6 +338,11 @@ def _find_game(game_str: str, games: list[dict[str, Any]]) -> Optional[dict[str,
     return best_games[0] if len(best_games) == 1 else None
 
 
+def find_game(game_str: str, games: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Find the one game a 'Away at Home' string refers to. (Public wrapper.)"""
+    return _find_game(game_str, games)
+
+
 def _parse_selection(
     selection: str, bet_type: str, home_team: str, away_team: str
 ) -> tuple[Optional[str], Optional[float]]:

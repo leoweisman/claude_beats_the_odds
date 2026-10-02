@@ -1,0 +1,246 @@
+"""
+Schedule check for ranked teams.
+
+The weekly job only analyzes games that appear in the odds pull. This
+check makes sure a ranked team's game hasn't silently gone missing: it
+reads the week's schedule from ESPN (the same free source as the
+rankings), finds every ranked team's game, and compares it with the
+odds data. Each ranked team ends up as one of:
+
+  - game found in odds
+  - bye week
+  - on the schedule but MISSING from odds (with opponent and kickoff)
+
+It also notes when ESPN and the odds data disagree about the kickoff
+time, since the closing line is taken at the odds data's kickoff time.
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+import requests
+
+from src.game_filter import _next_monday_morning, team_matches
+from src.rankings import ESPN_LOCATION_ALIASES
+
+logger = logging.getLogger(__name__)
+
+ESPN_SCOREBOARD_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
+)
+EASTERN = ZoneInfo("America/New_York")
+
+# Kickoff times further apart than this between ESPN and the odds data get a note
+KICKOFF_TOLERANCE = timedelta(minutes=15)
+
+IN_ODDS = "game found in odds"
+BYE = "bye week"
+MISSING = "on the schedule but MISSING from odds"
+UNKNOWN = "schedule could not be checked"
+
+
+@dataclass
+class TeamStatus:
+    """One ranked team's status for the week."""
+
+    team: str                 # Full name, e.g. "Georgia Bulldogs"
+    rank: str                 # e.g. "#2"
+    status: str               # One of IN_ODDS, BYE, MISSING, UNKNOWN
+    opponent: str = ""
+    kickoff: Optional[datetime] = None
+    note: str = ""            # e.g. kickoff mismatch, already kicked off
+
+    def describe(self) -> str:
+        """One line for the email, e.g. '#2 Georgia Bulldogs: game found in odds (vs Vanderbilt...)'."""
+        text = f"{self.rank} {self.team}: {self.status}".strip()
+        if self.opponent:
+            when = f", {_format_time(self.kickoff)}" if self.kickoff else ""
+            text += f" (vs {self.opponent}{when})"
+        if self.note:
+            text += f" — {self.note}"
+        return text
+
+
+def _format_time(when: datetime) -> str:
+    local = when.astimezone(EASTERN)
+    return f"{local.strftime('%a %b %d')}, {local.strftime('%I:%M %p').lstrip('0')} ET"
+
+
+def _parse_time(value: str) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+
+
+def fetch_espn_games(now: datetime | None = None) -> list[dict[str, Any]]:
+    """
+    Read this week's FBS schedule from ESPN (today through Sunday night).
+
+    Args:
+        now: Current time (tests pass a fixed value).
+
+    Returns:
+        List of {"home": {...}, "away": {...}, "kickoff": datetime}, where
+        each team is a dict with 'name', 'location', and 'mascot' in the
+        same form as the rankings entries.
+
+    Raises:
+        requests.exceptions.RequestException or ValueError if ESPN can't be read.
+    """
+    now = now or datetime.now(timezone.utc)
+    first_day = now.astimezone(EASTERN).date()
+    last_day = _next_monday_morning(now).astimezone(EASTERN).date()
+
+    games = []
+    day = first_day
+    while day < last_day:
+        response = requests.get(
+            ESPN_SCOREBOARD_URL,
+            params={"dates": day.strftime("%Y%m%d"), "groups": "80", "limit": 300},
+            timeout=30,
+        )
+        response.raise_for_status()
+        for event in response.json().get("events", []):
+            teams = {}
+            for competitor in (event.get("competitions") or [{}])[0].get("competitors", []):
+                team = competitor.get("team", {})
+                location = team.get("location", "")
+                location = ESPN_LOCATION_ALIASES.get(location, location)
+                teams[competitor.get("homeAway")] = {
+                    "name": f"{location} {team.get('name', '')}".strip(),
+                    "location": location,
+                    "mascot": team.get("name", ""),
+                }
+            kickoff = _parse_time(event.get("date", ""))
+            if "home" in teams and "away" in teams and kickoff is not None:
+                games.append({"home": teams["home"], "away": teams["away"], "kickoff": kickoff})
+        day += timedelta(days=1)
+    return games
+
+
+def check_ranked_schedule(
+    rankings: list[Any],
+    espn_games: list[dict[str, Any]],
+    odds_games: list[dict[str, Any]],
+    now: datetime | None = None,
+) -> list[TeamStatus]:
+    """
+    Work out each ranked team's status for the week.
+
+    Args:
+        rankings: Ranked team entries (dicts from src/rankings.py).
+        espn_games: This week's schedule from fetch_espn_games().
+        odds_games: EVERY game in the odds pull (before any filtering).
+        now: Current time.
+
+    Returns:
+        One TeamStatus per ranked team, in ranking order.
+    """
+    now = now or datetime.now(timezone.utc)
+    week_end = _next_monday_morning(now)
+    statuses: list[TeamStatus] = []
+    seen: set[str] = set()
+
+    for entry in rankings:
+        if isinstance(entry, str):
+            entry = {"name": entry, "location": "", "mascot": ""}
+        name = entry.get("name", "?")
+        if name in seen:   # a team can be in both the AP and CFP polls
+            continue
+        seen.add(name)
+        rank = f"#{entry['rank']}" if "rank" in entry else ""
+
+        # The team's game in the odds data this week, if any
+        odds_game = next(
+            (
+                g for g in odds_games
+                if (team_matches(entry, g.get("home_team", "")) or team_matches(entry, g.get("away_team", "")))
+                and (_parse_time(g.get("commence_time", "")) or week_end) <= week_end
+            ),
+            None,
+        )
+        # The team's game on ESPN's schedule this week, if any
+        espn_game = next(
+            (g for g in espn_games if name in (g["home"]["name"], g["away"]["name"])),
+            None,
+        )
+
+        if espn_game is None and odds_game is None:
+            statuses.append(TeamStatus(name, rank, BYE))
+            continue
+
+        if espn_game is not None:
+            opponent = espn_game["away"]["name"] if espn_game["home"]["name"] == name else espn_game["home"]["name"]
+            kickoff = espn_game["kickoff"]
+        else:
+            is_home = team_matches(entry, odds_game.get("home_team", ""))
+            opponent = odds_game.get("away_team" if is_home else "home_team", "")
+            kickoff = _parse_time(odds_game.get("commence_time", ""))
+
+        notes = []
+        if kickoff is not None and kickoff <= now:
+            notes.append("already kicked off, so it was skipped")
+
+        if odds_game is None:
+            # A game that started before the run legitimately drops out of the odds
+            status = IN_ODDS if kickoff is not None and kickoff <= now else MISSING
+            if status == IN_ODDS:
+                notes = ["kicked off before the run, so it was skipped (no longer in the odds data)"]
+            statuses.append(TeamStatus(name, rank, status, opponent, kickoff, "; ".join(notes)))
+            continue
+
+        odds_kickoff = _parse_time(odds_game.get("commence_time", ""))
+        if (
+            espn_game is not None and odds_kickoff is not None
+            and abs(odds_kickoff - espn_game["kickoff"]) > KICKOFF_TOLERANCE
+        ):
+            notes.append(
+                f"kickoff differs: ESPN says {_format_time(espn_game['kickoff'])}, "
+                f"odds data says {_format_time(odds_kickoff)}"
+            )
+        statuses.append(TeamStatus(name, rank, IN_ODDS, opponent, kickoff, "; ".join(notes)))
+
+    return statuses
+
+
+def run_schedule_check(
+    rankings: list[Any],
+    odds_games: list[dict[str, Any]],
+    now: datetime | None = None,
+) -> tuple[list[TeamStatus], str]:
+    """
+    Fetch ESPN's schedule and check every ranked team. Never raises.
+
+    Returns:
+        (statuses, warning). If ESPN can't be read, every team's status is
+        UNKNOWN and `warning` explains why; otherwise `warning` is "".
+    """
+    try:
+        espn_games = fetch_espn_games(now)
+    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+        warning = f"WARNING: the schedule check could not read ESPN ({type(e).__name__}: {e})."
+        logger.warning(warning)
+        statuses = [
+            TeamStatus(
+                entry if isinstance(entry, str) else entry.get("name", "?"),
+                "" if isinstance(entry, str) else f"#{entry.get('rank', '')}",
+                UNKNOWN,
+            )
+            for entry in rankings
+        ]
+        return statuses, warning
+    return check_ranked_schedule(rankings, espn_games, odds_games, now), ""
+
+
+def schedule_section(statuses: list[TeamStatus], warning: str = "") -> list[str]:
+    """Build the lines of the picks email's 'Ranked teams this week' section."""
+    lines = [warning] if warning else []
+    problems = [s for s in statuses if s.status == MISSING]
+    if problems:
+        lines.append(f"{len(problems)} ranked team(s) have a game that is MISSING from the odds data:")
+    lines += [s.describe() for s in statuses]
+    return lines

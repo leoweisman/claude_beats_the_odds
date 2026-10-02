@@ -158,6 +158,11 @@ def _entry_matches(entry: Any, team_name: str) -> bool:
     return bool(location and mascot) and full.startswith(location + " ") and full.endswith(" " + mascot)
 
 
+def team_matches(entry: Any, team_name: str) -> bool:
+    """Does a rankings entry refer to this The-Odds-API team name? (Public wrapper.)"""
+    return _entry_matches(entry, team_name)
+
+
 def unmatched_ranked_teams(rankings: list[Any], games: list[dict[str, Any]]) -> list[str]:
     """
     List ranked teams that don't appear in any game in the odds data.

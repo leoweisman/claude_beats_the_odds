@@ -146,6 +146,8 @@ def main():
     args = parse_args()
 
     rejected: list[str] = []
+    notes: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
 
     if args.sample:
         picks, passes = _build_sample_picks()
@@ -165,6 +167,8 @@ def main():
         session = get_latest_session(sport, week, season)
         passes = session["passes"]
         rejected = session["rejected"]
+        notes = session["notes"]
+        sections = session["sections"]
 
         if not picks and not passes and not rejected:
             print(f"\nNothing found for {sport}, week {week}, season {season}.")
@@ -191,6 +195,8 @@ def main():
         config=config,
         dry_run=args.dry_run,
         rejected=rejected,
+        notes=notes,
+        sections=sections,
     )
 
 

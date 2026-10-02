@@ -228,6 +228,8 @@ def log_session(
     passes: list[dict],
     rejected: list[str],
     picks_dir: Path | None = None,
+    notes: list[str] | None = None,
+    sections: list[tuple[str, list[str]]] | None = None,
 ) -> Path:
     """
     Record an analysis session's passes and rejected picks.
@@ -246,6 +248,10 @@ def log_session(
         passes: Pass dicts from the parser ('game', 'bet_type', 'reason').
         rejected: Error messages from the parser, one per rejected pick.
         picks_dir: Optional override for the pick log directory.
+        notes: Short run notes for the top of the email (e.g. how fresh
+            the ratings are).
+        sections: Extra email sections as (title, lines) pairs (e.g. the
+            ranked-team schedule check).
 
     Returns:
         Path of the sessions file.
@@ -264,6 +270,8 @@ def log_session(
             "logged_at": datetime.now(timezone.utc).isoformat(),
             "passes": passes,
             "rejected": rejected,
+            "notes": notes or [],
+            "sections": [[title, lines] for title, lines in (sections or [])],
         }
     )
     with open(filepath, "w") as f:
@@ -288,19 +296,25 @@ def get_latest_session(
     Load the most recent session's passes and rejected picks for a week.
 
     Returns:
-        Dict with 'passes' and 'rejected' lists (both empty if no session
-        has been recorded for that week).
+        Dict with 'passes', 'rejected', 'notes', and 'sections' lists (all
+        empty if no session has been recorded for that week).
     """
+    empty = {"passes": [], "rejected": [], "notes": [], "sections": []}
     filepath = _session_file(sport, week, season, picks_dir)
     if not filepath.exists():
-        return {"passes": [], "rejected": []}
+        return empty
 
     with open(filepath) as f:
         sessions = json.load(f).get("sessions", [])
     if not sessions:
-        return {"passes": [], "rejected": []}
+        return empty
     latest = sessions[-1]
-    return {"passes": latest.get("passes", []), "rejected": latest.get("rejected", [])}
+    return {
+        "passes": latest.get("passes", []),
+        "rejected": latest.get("rejected", []),
+        "notes": latest.get("notes", []),
+        "sections": [(title, lines) for title, lines in latest.get("sections", [])],
+    }
 
 
 def _log_pick_json(pick: Pick, picks_dir: Path | None = None) -> None:

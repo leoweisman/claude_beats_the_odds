@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+Weekly Job — CFB Betting Analysis Agent
+
+The unattended weekly run (scheduled for Thursday 8:00 PM Eastern):
+refresh rankings and ratings, pull odds, scan the in-scope games, deep
+dive the flagged ones with headless Claude, log the picks, and email
+the summary. Games that have already kicked off are skipped.
+
+If anything stops the run, an error email says what went wrong.
+
+Sign-in for Claude: put the token from `claude setup-token` in a file
+named .env in the project folder, on one line:
+
+    CLAUDE_CODE_OAUTH_TOKEN=paste-the-token-here
+
+Usage:
+  # The real run (logs picks and sends the email)
+  python scripts/weekly_job.py
+
+  # Full rehearsal on a temporary copy of the database; prints the email
+  # instead of sending it. Still uses Claude and 3 odds credits.
+  python scripts/weekly_job.py --dry-run
+
+  # Cheaper rehearsal: at most one deep dive
+  python scripts/weekly_job.py --dry-run --max-deep-dives 1
+"""
+
+import argparse
+import logging
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+# Add project root to path
+PROJECT_ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.claude_runner import DEFAULT_MODEL, find_claude
+from src.config_loader import load_config
+from src.notifier import send_email, send_picks_email
+from src.odds_client import OddsClient
+from src.pick_logger import DB_PATH, get_picks
+from src.weekly_job import SPORT, WeeklyJobError, run_weekly_job
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
+
+ENV_FILE = PROJECT_ROOT / ".env"
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the unattended weekly analysis.")
+    parser.add_argument("--week", type=int, default=None,
+                        help="Week number (default: worked out from season.week_0_start in config.yaml)")
+    parser.add_argument("--season", type=int, default=None, help="Season year (default: from config.yaml)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Use a temporary copy of the database and print the email instead of sending it")
+    parser.add_argument("--max-deep-dives", type=int, default=None,
+                        help="Cap on deep dives (default: analysis.max_deep_dives in config.yaml)")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
+    return parser.parse_args()
+
+
+def load_env_file(path: Path = ENV_FILE) -> None:
+    """
+    Read KEY=VALUE lines from .env into the environment.
+
+    Scheduled jobs don't see your shell's settings, so the Claude sign-in
+    token lives in this file. Values already set in the environment win.
+    """
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def send_error_email(config: dict, error: str) -> None:
+    """Tell the operator the weekly job failed."""
+    try:
+        send_email(
+            "[CFB] Weekly job FAILED — no picks were made",
+            "The weekly analysis stopped and did not finish:\n\n"
+            f"  {error}\n\n"
+            "No picks were logged by this run. To try again by hand:\n"
+            "  python scripts/weekly_job.py\n\n"
+            "To rehearse without logging or emailing:\n"
+            "  python scripts/weekly_job.py --dry-run --max-deep-dives 1\n",
+            None,
+            config,
+        )
+    except Exception as e:  # the log file still has the original error
+        logger.error("Could not send the error email either: %s", e)
+
+
+def main() -> int:
+    args = parse_args()
+    load_env_file()
+
+    try:
+        config = load_config()
+    except FileNotFoundError as e:
+        print(f"\nERROR: {e}")
+        return 1
+
+    claude_path = find_claude(config.get("claude", {}).get("path", "")) or ""
+    client = OddsClient(config)
+
+    # A dry run works on throwaway copies, so nothing real is logged
+    temp_dir = db_path = picks_dir = save_dir = None
+    if args.dry_run:
+        temp_dir = Path(tempfile.mkdtemp(prefix="cfb-agent-dry-run-"))
+        db_path = temp_dir / "cfb_agent.db"
+        if DB_PATH.exists():
+            shutil.copy(DB_PATH, db_path)
+        picks_dir, save_dir = temp_dir / "picks", temp_dir / "deep_dives"
+        print("\n  DRY RUN — picks go to a temporary copy of the database; no email will be sent.")
+
+    try:
+        if not claude_path:
+            raise WeeklyJobError("Could not find the `claude` program. Is Claude Code installed?")
+        report = run_weekly_job(
+            config,
+            client,
+            week=args.week,
+            season=args.season,
+            model=args.model,
+            claude_path=claude_path,
+            max_deep_dives=args.max_deep_dives,
+            db_path=db_path,
+            picks_dir=picks_dir,
+            save_dir=save_dir,
+        )
+    except WeeklyJobError as e:
+        logger.error("Weekly job stopped: %s", e)
+        print(f"\nERROR: {e}")
+        if not args.dry_run:
+            send_error_email(config, str(e))
+        return 1
+    except Exception as e:
+        logger.exception("Weekly job crashed")
+        if not args.dry_run:
+            send_error_email(config, f"Unexpected error — {type(e).__name__}: {e}")
+        return 1
+
+    print(f"\n  Week {report.week}, {report.season}: {report.games_in_scope} games in scope, "
+          f"{len(report.flagged)} deep dives, {len(report.logged)} pick(s) logged, "
+          f"{len(report.passes)} pass(es), {len(report.rejected)} rejected")
+    credits = client.get_remaining_credits()
+    if credits is not None:
+        print(f"  API credits remaining: {credits}")
+
+    try:
+        send_picks_email(
+            picks=get_picks(sport=SPORT, season=report.season, week=report.week, db_path=db_path),
+            passes=report.passes,
+            sport=SPORT,
+            week=report.week,
+            season=report.season,
+            config=config,
+            dry_run=args.dry_run,
+            rejected=report.rejected,
+            notes=report.notes,
+            sections=report.sections,
+        )
+    except Exception as e:
+        # The picks are already logged; only the email failed
+        logger.error("Picks were logged but the email could not be sent: %s", e)
+        print(f"\nERROR: picks were logged, but the email could not be sent ({e}).")
+        print(f"  Send it by hand: python scripts/send_picks_email.py --week {report.week} "
+              f"--season {report.season} --sport {SPORT}")
+        return 1
+    finally:
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    print("\nDone.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

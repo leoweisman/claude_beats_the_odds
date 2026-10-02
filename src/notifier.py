@@ -91,6 +91,8 @@ def send_picks_email(
     config: dict | None = None,
     dry_run: bool = False,
     rejected: list[str] | None = None,
+    notes: list[str] | None = None,
+    sections: list[tuple[str, list[str]]] | None = None,
 ) -> str:
     """
     Send an email summarizing this session's picks.
@@ -100,6 +102,10 @@ def send_picks_email(
         passes: List of pass dicts with 'game' and 'reason' keys.
         rejected: Messages for picks that were rejected and NOT logged
             (e.g. the line didn't match the book's odds), each with its reason.
+        notes: Short run notes shown near the top (e.g. the ratings page's
+            update date, so stale data is easy to spot).
+        sections: Extra sections shown after the picks, as (title, lines)
+            pairs (e.g. the ranked-team schedule check).
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number.
         season: Season year.
@@ -118,8 +124,8 @@ def send_picks_email(
     if rejected:
         subject += f" ({len(rejected)} rejected)"
 
-    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected)
-    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected)
+    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections)
+    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections)
 
     if dry_run:
         print(f"\n{'='*60}")
@@ -148,6 +154,8 @@ def _build_text_body(
     week_label: str,
     season: int,
     rejected: list[str] | None = None,
+    notes: list[str] | None = None,
+    sections: list[tuple[str, list[str]]] | None = None,
 ) -> str:
     """Build a clean plain-text email body."""
     rejected = rejected or []
@@ -165,6 +173,8 @@ def _build_text_body(
     if rejected:
         lines.append(f"Rejected picks (NOT logged): {len(rejected)}")
     lines.append(f"Total units wagered: {total_units:.2f}u")
+    for note in notes or []:
+        lines.append(note)
     lines.append("")
 
     # Rejected picks go first so they can't be missed
@@ -211,6 +221,14 @@ def _build_text_body(
         for p in passes:
             lines.append(f"  {p.get('game', '???')}: {p.get('reason', 'No edge found.')}")
 
+    for title, section_lines in sections or []:
+        lines.append("")
+        lines.append("-" * 50)
+        lines.append(title.upper())
+        lines.append("-" * 50)
+        for line in section_lines:
+            lines.append(f"  {line}")
+
     lines.append("")
     lines.append("— CFB Betting Analysis Agent")
     lines.append("")
@@ -229,9 +247,23 @@ def _build_html_body(
     week_label: str,
     season: int,
     rejected: list[str] | None = None,
+    notes: list[str] | None = None,
+    sections: list[tuple[str, list[str]]] | None = None,
 ) -> str:
     """Build an HTML email body that reads well on mobile."""
     rejected = rejected or []
+
+    notes_html = "".join(
+        f"<div style='margin-top:6px;font-size:13px;color:#555;'>{_esc(note)}</div>"
+        for note in notes or []
+    )
+    sections_html = ""
+    for title, section_lines in sections or []:
+        items = "".join(
+            f"<div style='padding:3px 0;font-size:13px;color:#555;'>{_esc(line)}</div>"
+            for line in section_lines
+        )
+        sections_html += f"<h3 style='color:#888;margin-top:20px;'>{_esc(title)}</h3>{items}"
     total_games = _count_games(picks, passes)
     total_units = sum(p.unit_size for p in picks)
 
@@ -323,11 +355,13 @@ def _build_html_body(
         <strong>Picks:</strong> {len(picks)} &nbsp;|&nbsp;
         <strong>Passes:</strong> {len(passes)} &nbsp;|&nbsp;
         <strong>Total units:</strong> {total_units:.2f}u{rejected_count_html}
+        {notes_html}
     </div>
 
     {rejected_html}
     {picks_html}
     {passes_html}
+    {sections_html}
 
     <p style="margin-top:24px;color:#aaa;font-size:12px;">
         — CFB Betting Analysis Agent

@@ -51,15 +51,40 @@ def test_a_game_with_a_pick_and_a_pass_is_counted_once():
 
 class TestSessionLog:
     def test_latest_session_round_trips(self, tmp_path):
-        log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path)
+        notes = ["SP+ ratings: page last updated Wed Sep 30, 2026 (1 day(s) ago)."]
+        sections = [("Ranked teams this week", ["#1 Texas Longhorns: bye week"])]
+        log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path, notes=notes, sections=sections)
         session = get_latest_session("ncaaf", 5, 2026, picks_dir=tmp_path)
-        assert session == {"passes": PASSES, "rejected": REJECTED}
+        assert session == {"passes": PASSES, "rejected": REJECTED, "notes": notes, "sections": sections}
 
     def test_sessions_are_appended_and_the_latest_wins(self, tmp_path):
         log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path)
         log_session("ncaaf", 5, 2026, PASSES[:1], [], picks_dir=tmp_path)
         session = get_latest_session("ncaaf", 5, 2026, picks_dir=tmp_path)
-        assert session == {"passes": PASSES[:1], "rejected": []}
+        assert session["passes"] == PASSES[:1] and session["rejected"] == []
 
     def test_no_session_recorded_gives_empty_lists(self, tmp_path):
-        assert get_latest_session("ncaaf", 9, 2026, picks_dir=tmp_path) == {"passes": [], "rejected": []}
+        assert get_latest_session("ncaaf", 9, 2026, picks_dir=tmp_path) == {
+            "passes": [], "rejected": [], "notes": [], "sections": []
+        }
+
+
+class TestNotesAndSections:
+    NOTES = ["SP+ ratings: page last updated Wed Sep 30, 2026 (1 day(s) ago)."]
+    SECTIONS = [("Ranked teams this week", ["#1 Texas Longhorns: bye week",
+                                           "#2 Georgia Bulldogs: game found in odds"])]
+
+    def test_ratings_date_is_near_the_top_of_the_text_email(self):
+        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
+        assert self.NOTES[0] in body
+        assert body.index("page last updated") < body.index("PICKS\n")
+
+    def test_sections_come_after_the_picks(self):
+        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
+        assert "RANKED TEAMS THIS WEEK" in body
+        assert "#1 Texas Longhorns: bye week" in body
+        assert body.index("PICKS\n") < body.index("RANKED TEAMS THIS WEEK")
+
+    def test_html_email_has_both(self):
+        html = _build_html_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
+        assert "page last updated" in html and "Ranked teams this week" in html
