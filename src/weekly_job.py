@@ -171,7 +171,10 @@ def parse_flags(text: str, games: list[dict[str, Any]]) -> tuple[list[tuple[dict
     problems: list[str] = []
     for match in re.finditer(r"^FLAG:\s*(.+?)\s*$(?:\n^WHY:\s*(.+?)\s*$)?", text, flags=re.MULTILINE):
         name, why = match.group(1), match.group(2) or ""
-        game = find_game(name, games)
+        # The scan often copies the ranking from the game heading
+        # ("#5 Ohio State Buckeyes at #14 Iowa Hawkeyes"); drop it before matching
+        cleaned = re.sub(r"#\d+(\s+CFP)?\s+", "", name)
+        game = find_game(cleaned, games)
         if game is None:
             problems.append(f"The scan flagged '{name}', which doesn't match one in-scope game.")
         elif all(game is not existing for existing, _ in flagged):

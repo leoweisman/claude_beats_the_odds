@@ -79,6 +79,16 @@ class TestParseFlags:
         flagged, _ = parse_flags(text, GAMES)
         assert len(flagged) == 1
 
+    def test_ranking_numbers_copied_from_the_headings_are_ignored(self):
+        """Found in the launchd rehearsal: the scan wrote '#5 Ohio State Buckeyes at #14 Iowa Hawkeyes'."""
+        text = (
+            "FLAG: Auburn Tigers at #2 Georgia Bulldogs\nWHY: a\n\n"
+            "FLAG: #12 Georgia Tech Yellow Jackets at #9 CFP Clemson Tigers\nWHY: b\n"
+        )
+        flagged, problems = parse_flags(text, GAMES)
+        assert [g["id"] for g, _ in flagged] == ["evt_auburn_georgia", "evt_gt_clemson"]
+        assert problems == []
+
     def test_flag_for_a_game_not_in_scope_is_reported(self):
         flagged, problems = parse_flags("FLAG: Alabama at LSU\nWHY: x\n", GAMES)
         assert flagged == []

@@ -184,7 +184,9 @@ it's fine to flag only {min_deep_dives} games. Quality over quantity.
 ## Output Format
 
 After your assessment, list each flagged game in this exact structure, using the \
-team names exactly as written in the game headings above:
+team names exactly as written in the game headings above but WITHOUT the ranking \
+numbers (write "Ohio State Buckeyes at Iowa Hawkeyes", not "#5 Ohio State Buckeyes \
+at #14 Iowa Hawkeyes"):
 
 ---
 FLAG: [Away Team] at [Home Team]
