@@ -349,6 +349,15 @@ def get_latest_session(
     }
 
 
+def has_session(sport: str, week: int, season: int, stage: str, picks_dir: Path | None = None) -> bool:
+    """Has a session of this stage ('main' or 'followup') been recorded for the week?"""
+    filepath = _session_file(sport, week, season, picks_dir)
+    if not filepath.exists():
+        return False
+    with open(filepath) as f:
+        return any(s.get("stage", "main") == stage for s in json.load(f).get("sessions", []))
+
+
 def get_deep_dive_games(
     sport: str,
     season: int,

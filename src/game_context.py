@@ -333,6 +333,22 @@ def _spread_text(game: AnalyzedGame, home_spread: Optional[float]) -> str:
     return f"{game.away_team} {-home_spread:+g}"
 
 
+def fair_line_text(game: AnalyzedGame) -> str:
+    """'Georgia Bulldogs -8.5, total 46.5, Georgia Bulldogs 74% to win', or 'none recorded'."""
+    if game.fair_home_spread is None and game.fair_total is None and game.fair_home_win_pct is None:
+        return "none recorded"
+    fair = [_spread_text(game, game.fair_home_spread)]
+    if game.fair_total is not None:
+        fair.append(f"total {game.fair_total:g}")
+    if game.fair_home_win_pct is not None:
+        favourite, pct = (
+            (game.home_team, game.fair_home_win_pct) if game.fair_home_win_pct >= 50
+            else (game.away_team, 100 - game.fair_home_win_pct)
+        )
+        fair.append(f"{favourite} {pct:g}% to win")
+    return ", ".join(fair)
+
+
 def game_numbers(game: AnalyzedGame) -> str:
     """
     One line comparing the market, the deep dive's fair line, and SP+, e.g.
@@ -344,19 +360,7 @@ def game_numbers(game: AnalyzedGame) -> str:
         f"{game.market_total:g}" if game.market_total is not None else
         f"Market: {_spread_text(game, game.market_home_spread)}"
     ]
-    if game.fair_home_spread is not None or game.fair_total is not None or game.fair_home_win_pct is not None:
-        fair = [_spread_text(game, game.fair_home_spread)]
-        if game.fair_total is not None:
-            fair.append(f"total {game.fair_total:g}")
-        if game.fair_home_win_pct is not None:
-            favourite, pct = (
-                (game.home_team, game.fair_home_win_pct) if game.fair_home_win_pct >= 50
-                else (game.away_team, 100 - game.fair_home_win_pct)
-            )
-            fair.append(f"{favourite} {pct:g}% to win")
-        parts.append("Fair line: " + ", ".join(fair))
-    else:
-        parts.append("Fair line: none recorded")
+    parts.append(f"Fair line: {fair_line_text(game)}")
     if game.sp_implied_home_spread is not None:
         parts.append(f"SP+: {_spread_text(game, game.sp_implied_home_spread)}")
     return " | ".join(parts)
