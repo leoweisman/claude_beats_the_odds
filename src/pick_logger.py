@@ -239,6 +239,8 @@ def log_session(
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
     games: list[dict] | None = None,
+    deferrals: list[dict] | None = None,
+    stage: str = "main",
 ) -> Path:
     """
     Record an analysis session's passes and rejected picks.
@@ -264,6 +266,9 @@ def log_session(
         games: One dict per game that got a deep dive, with 'game',
             'game_id', 'scan_flagged', 'picks', and 'passes'. Kept so reports
             can compare scan-flagged games with the rest.
+        deferrals: Decisions the Tuesday run put off to Thursday.
+        stage: 'main' (the weekly/Tuesday run or an interactive session) or
+            'followup' (the Thursday look at deferred decisions).
 
     Returns:
         Path of the sessions file.
@@ -285,6 +290,8 @@ def log_session(
             "notes": notes or [],
             "sections": [[title, lines] for title, lines in (sections or [])],
             "games": games or [],
+            "deferrals": deferrals or [],
+            "stage": stage,
         }
     )
     with open(filepath, "w") as f:
@@ -304,21 +311,30 @@ def get_latest_session(
     week: int,
     season: int,
     picks_dir: Path | None = None,
+    stage: Optional[str] = None,
 ) -> dict:
     """
     Load the most recent session's passes and rejected picks for a week.
 
+    Args:
+        stage: Only consider sessions of this stage ('main' or 'followup');
+            None means the most recent of any kind. Sessions recorded before
+            stages existed count as 'main'.
+
     Returns:
-        Dict with 'passes', 'rejected', 'notes', 'sections', and 'games'
-        lists (all empty if no session has been recorded for that week).
+        Dict with 'passes', 'rejected', 'notes', 'sections', 'games' and
+        'deferrals' lists and the 'stage' (lists empty if no session matches).
     """
-    empty = {"passes": [], "rejected": [], "notes": [], "sections": [], "games": []}
+    empty = {"passes": [], "rejected": [], "notes": [], "sections": [], "games": [],
+             "deferrals": [], "stage": stage or "main"}
     filepath = _session_file(sport, week, season, picks_dir)
     if not filepath.exists():
         return empty
 
     with open(filepath) as f:
         sessions = json.load(f).get("sessions", [])
+    if stage is not None:
+        sessions = [s for s in sessions if s.get("stage", "main") == stage]
     if not sessions:
         return empty
     latest = sessions[-1]
@@ -328,6 +344,8 @@ def get_latest_session(
         "notes": latest.get("notes", []),
         "sections": [(title, lines) for title, lines in latest.get("sections", [])],
         "games": latest.get("games", []),
+        "deferrals": latest.get("deferrals", []),
+        "stage": latest.get("stage", "main"),
     }
 
 
@@ -340,7 +358,8 @@ def get_deep_dive_games(
     """
     List every game that got a deep dive in the weekly runs, across a season or one week.
 
-    Uses the most recent session recorded for each week.
+    Uses the most recent main (weekly) session recorded for each week; the
+    Thursday follow-up only re-looks at a few of those games, so it is skipped.
 
     Returns:
         Game dicts ('game', 'game_id', 'scan_flagged', 'picks', 'passes'),
@@ -353,7 +372,7 @@ def get_deep_dive_games(
             data = json.load(f)
         if week is not None and data.get("week") != week:
             continue
-        sessions = data.get("sessions", [])
+        sessions = [s for s in data.get("sessions", []) if s.get("stage", "main") == "main"]
         if sessions:
             games += [dict(game, week=data.get("week")) for game in sessions[-1].get("games", [])]
     return games

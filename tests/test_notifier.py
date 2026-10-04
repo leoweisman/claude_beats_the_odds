@@ -61,7 +61,7 @@ class TestSessionLog:
                     sections=sections, games=games)
         session = get_latest_session("ncaaf", 5, 2026, picks_dir=tmp_path)
         assert session == {"passes": PASSES, "rejected": REJECTED, "notes": notes,
-                           "sections": sections, "games": games}
+                           "sections": sections, "games": games, "deferrals": [], "stage": "main"}
 
     def test_sessions_are_appended_and_the_latest_wins(self, tmp_path):
         log_session("ncaaf", 5, 2026, PASSES, REJECTED, picks_dir=tmp_path)
@@ -71,8 +71,22 @@ class TestSessionLog:
 
     def test_no_session_recorded_gives_empty_lists(self, tmp_path):
         assert get_latest_session("ncaaf", 9, 2026, picks_dir=tmp_path) == {
-            "passes": [], "rejected": [], "notes": [], "sections": [], "games": []
+            "passes": [], "rejected": [], "notes": [], "sections": [], "games": [],
+            "deferrals": [], "stage": "main",
         }
+
+    def test_stage_filter_finds_the_tuesday_session_after_thursday_ran(self, tmp_path):
+        from src.pick_logger import get_deep_dive_games
+        deferral = {"game": "A at B", "bet_type": "total", "reason": "QB?", "pick_if": "If out: Under 47.5"}
+        log_session("ncaaf", 6, 2026, PASSES, [], picks_dir=tmp_path, deferrals=[deferral],
+                    games=[{"game": "A at B", "game_id": "g1", "scan_flagged": True, "picks": 0, "passes": 2}])
+        log_session("ncaaf", 6, 2026, [], [], picks_dir=tmp_path, stage="followup",
+                    games=[{"game": "A at B", "game_id": "g1", "scan_flagged": True, "picks": 1, "passes": 0}])
+        assert get_latest_session("ncaaf", 6, 2026, picks_dir=tmp_path)["stage"] == "followup"
+        tuesday = get_latest_session("ncaaf", 6, 2026, picks_dir=tmp_path, stage="main")
+        assert tuesday["deferrals"] == [deferral]
+        # The scan comparison counts the Tuesday deep dives, not Thursday's re-looks
+        assert [g["passes"] for g in get_deep_dive_games("ncaaf", 2026, 6, tmp_path)] == [2]
 
 
 class TestNotesAndSections:
