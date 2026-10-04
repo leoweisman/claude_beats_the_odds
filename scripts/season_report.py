@@ -25,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.config_loader import load_config
 from src.pick_logger import get_deep_dive_games, get_picks
-from src.breakdown import breakdown_lines, fair_line_lines, outlier_lines
+from src.breakdown import breakdown_lines, fair_line_lines, outlier_lines, review_lines
+from src.review_log import get_reviews
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, scan_split, summarize
@@ -90,6 +91,7 @@ def build_report(sport: str, season: int) -> str:
     lines += ["", "## CLV by category", ""] + breakdown_lines(picks, analyzed)
     lines += ["## Fair lines vs. the market", ""] + fair_line_lines(picks, analyzed)
     lines += ["", "## Outliers", ""] + outlier_lines(picks)
+    lines += ["", "## After-action reviews", ""] + review_lines(picks, get_reviews(sport, season))
     lines += [
         "",
         " ".join(CLV_EXPLANATION),

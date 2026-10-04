@@ -217,3 +217,40 @@ def outlier_lines(picks: list[Pick], count: int = 3) -> list[str]:
     lines = ["Best against the close:"] + [describe(p) for p in reversed(scored[-count:])]
     lines += ["", "Worst against the close:"] + [describe(p) for p in scored[:count]]
     return lines
+
+
+def review_lines(picks: list[Pick], reviews: dict) -> list[str]:
+    """After-action review verdicts: overall, by result, by bet type, and by CLV."""
+    from src.review_log import VERDICTS
+    reviewed = [(p, reviews[p.pick_id]) for p in picks if p.pick_id in reviews]
+    if not reviewed:
+        return ["No picks reviewed yet."]
+    verdicts = [v for v in VERDICTS if any(r.verdict == v for _, r in reviewed)]
+
+    def row(label: str, items: list) -> str:
+        return f"| {label} | {len(items)} | " + " | ".join(
+            str(sum(1 for _, r in items if r.verdict == v)) for v in verdicts) + " |"
+
+    lines = [f"{len(reviewed)} of {len(picks)} pick(s) reviewed. Verdicts judge the decision, not the outcome.", "",
+             "| Group | Reviewed | " + " | ".join(verdicts) + " |",
+             "|---|---|" + "---|" * len(verdicts),
+             row("All", reviewed)]
+    for result in ("win", "loss", "push"):
+        items = [(p, r) for p, r in reviewed if p.result == result]
+        if items:
+            lines.append(row(f"Result: {result}", items))
+    for bet in ("spread", "total", "moneyline"):
+        items = [(p, r) for p, r in reviewed if p.bet_type == bet]
+        if items:
+            lines.append(row(f"Bet type: {bet}", items))
+    for label, test in (("CLV % positive", lambda p: (p.clv_pct_consensus or 0) > 0),
+                        ("CLV % zero or negative", lambda p: p.clv_pct_consensus is not None and p.clv_pct_consensus <= 0)):
+        items = [(p, r) for p, r in reviewed if test(p)]
+        if items:
+            lines.append(row(label, items))
+    sds = [r.surprise_sd for _, r in reviewed if r.surprise_sd is not None]
+    if sds:
+        within = sum(1 for x in sds if abs(x) <= 1)
+        lines += ["", f"Results within 1 SD of the expected number: {within} of {len(sds)} "
+                      f"(about two-thirds is what ordinary noise looks like)."]
+    return lines

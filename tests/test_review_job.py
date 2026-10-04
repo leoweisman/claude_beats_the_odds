@@ -174,3 +174,18 @@ def test_week_file_is_readable(env):
     assert path.name == "ncaaf_week_5_2026.md"
     assert "**Verdict:** **variance**" in text and "A sound bet that lost by an ordinary margin." in text
     assert "1 pick(s) reviewed." in text
+
+
+def test_season_report_section_and_csv_columns(env):
+    import csv
+    from src.breakdown import review_lines
+    from src.exports import write_exports
+    env.graded(result="loss")
+    env.graded(game_id="g2", result="win")
+    env.run()
+    picks = get_picks(db_path=env.db)
+    text = "\n".join(review_lines(picks, get_reviews(db_path=env.db)))
+    assert "2 of 2 pick(s) reviewed" in text and "| All | 2 | 2 |" in text and "| Result: win | 1 | 1 |" in text
+    picks_csv, _ = write_exports("ncaaf", 2026, db_path=env.db, out_dir=env.tmp / "exports")
+    rows = list(csv.DictReader(open(picks_csv)))
+    assert {r["review_verdict"] for r in rows} == {"variance"}

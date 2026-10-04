@@ -27,6 +27,7 @@ from src.config_loader import PROJECT_ROOT
 from src.data_models import AnalyzedGame, Pick
 from src.game_log import get_analyzed_games
 from src.pick_logger import get_picks
+from src.review_log import get_reviews
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,7 @@ PICK_COLUMNS = [
     "closing_line", "closing_odds", "clv_same_book", "consensus_closing_line", "clv_consensus", "line_move",
     "closing_price_at_line", "clv_pct_same_book", "consensus_price_at_line", "clv_pct_consensus", "clv_pct_books",
     "away_score", "home_score", "result", "pnl_units",
+    "review_verdict", "review_confidence", "review_surprise_sd", "review_summary",
 ]
 
 GAME_COLUMNS = list(AnalyzedGame.model_fields) + [
@@ -270,7 +272,16 @@ def write_exports(
     picks_path = directory / f"{sport}_{season}_picks.csv"
     games_path = directory / f"{sport}_{season}_games.csv"
     picks = sorted(picks, key=lambda p: (p.week, p.commence_time.isoformat() if p.commence_time else "", p.home_team, p.bet_type))
-    _write(picks_path, PICK_COLUMNS, [pick_row(p, find_game(p, games)) for p in picks])
+    reviews = get_reviews(sport, season, db_path=db_path)
+    rows = []
+    for p in picks:
+        row = pick_row(p, find_game(p, games))
+        review = reviews.get(p.pick_id)
+        if review:
+            row.update(review_verdict=review.verdict, review_confidence=review.confidence,
+                       review_surprise_sd=review.surprise_sd, review_summary=review.summary)
+        rows.append(row)
+    _write(picks_path, PICK_COLUMNS, rows)
     _write(games_path, GAME_COLUMNS, [game_row(g, picks) for g in games])
     logger.info("Exports updated: %s (%d picks), %s (%d games)", picks_path, len(picks), games_path, len(games))
     return picks_path, games_path

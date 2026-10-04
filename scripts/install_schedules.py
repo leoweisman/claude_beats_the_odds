@@ -2,13 +2,14 @@
 """
 Install Schedules — CFB Betting Analysis Agent
 
-Sets up the four scheduled jobs on this Mac using launchd (macOS's
+Sets up the five scheduled jobs on this Mac using launchd (macOS's
 built-in scheduler):
 
   Weekly analysis   Tuesday 11:00 PM      scripts/weekly_job.py
   Follow-up         Thursday 8:00 PM      scripts/followup_job.py
   Results           Sunday 2:00 AM        scripts/post_mortem.py
   Results (final)   Monday 2:00 AM        scripts/post_mortem.py --final
+  Reviews           Sun & Mon 10:00 AM    scripts/review_job.py
 
 The Tuesday run comes after both the AP poll (Sunday) and the CFP rankings
 (Tuesday evening). Its deep dives may defer a decision that depends on
@@ -97,6 +98,14 @@ JOBS = [
         "args": [],
         "when": [{"Weekday": 4, "Hour": 20, "Minute": 0}],
         "log": "followup_job.log",
+    },
+    {
+        "label": "com.cfbagent.reviews",
+        "description": "After-action reviews (only if any picks are waiting) — Sunday and Monday 10:00 AM",
+        "script": "review_job.py",
+        "args": [],
+        "when": [{"Weekday": 0, "Hour": 10, "Minute": 0}, {"Weekday": 1, "Hour": 10, "Minute": 0}],
+        "log": "review_job.log",
     },
 ]
 
@@ -268,7 +277,7 @@ def install() -> int:
             return 1
         print(f"  Installed: {job['description']}")
 
-    print("\n  All four schedules are installed. Check them any time with:")
+    print("\n  All five schedules are installed. Check them any time with:")
     print("    python scripts/install_schedules.py --status")
     return 0
 

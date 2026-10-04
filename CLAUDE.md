@@ -73,6 +73,7 @@ python scripts/correct_pick_metadata.py --field model_version --value claude-opu
 - Deep-dive transcripts: `data/deep_dives/`
 - Database backups: `data/backups/` (last 8 dated copies, made by the results job)
 - Archive: `data/archive/` (picks and files moved out of the live log, plus a database copy from before each archive; `corrections_log.md` lists every metadata correction; `backfill_log.md` lists rows added after the fact to tables that didn't exist when a week ran)
+- After-action reviews: `data/reviews/{sport}_week_{week}_{season}.md` (session streams in `data/reviews/sessions/`); CFBD response cache: `data/cfbd/`
 - CSV exports: `data/exports/{sport}_{season}_picks.csv` and `_games.csv` (rewritten from the database after every weekly and results run)
 - SQLite DB: `data/cfb_agent.db` (tables: `picks`, `games_analyzed`, plus `*_archive` and `pick_corrections`)
 
@@ -165,6 +166,11 @@ python scripts/send_picks_email.py --week 6 --season 2026 --sport ncaaf --follow
 # Season report: record, P/L, CLV % by category, fair lines vs. market, outliers (no API calls)
 python scripts/season_report.py --season 2026
 
+# After-action reviews of graded picks (scheduled Sun & Mon 10 AM ET; no email).
+# Read data/reviews/ncaaf_week_N_2026.md
+python scripts/review_job.py
+python scripts/review_job.py --week 5 --rerun     # review a week again (older reviews kept)
+
 # Rewrite the season's CSV exports by hand (the jobs already do this)
 python scripts/export_data.py --season 2026
 
@@ -182,6 +188,8 @@ The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_T
 **Picks email layout:** counts line and any warnings; a "picks at a glance" table (kickoff as 'Friday 9:00 PM ET', short matchup with rankings like '#2 Georgia @ #7 Alabama', pick, book, odds, play-to, units), earliest kickoff first; rejected picks; then every analyzed game in kickoff order with its market/fair line/SP+ line, picks in full, and passes; run notes and the other sections last.
 
 **Results email layout:** this week's record, units, P/L (ROI) and CLV % (our book / median), a divider, the same for the season; any "needs attention" items; a results table in kickoff order (matchup with rankings and the final score, pick, odds, units, result, P/L, CLV % book / median); then the scan comparison (week and season). Line move in points is not in the email (it's in the database, CSV and season report). One results email per week.
+
+**After-action reviews** (`src/review_job.py`, the operator's design, October 2026): every graded pick — wins, losses and pushes — gets a headless Opus review at the deep-dive effort level, with the pick log, the deep dive's full write-up and research list, the game record, CLV, and CollegeFootballData.com game facts (`src/cfbd_client.py`, `src/game_facts.py`; key in `.env` as `CFBD_API_KEY`, Tier 1). Verdicts come from a fixed list (variance, bad_beat, lucky_break, news_after_pick, missed_information, misjudged, poor_number; `unclear` if no valid block after one retry). Hindsight rules: missed_information must cite a source published before the pick; CLV is the anchor; the result is sized against the fair line (or closing line) in SD. Stored in `pick_reviews` and `data/reviews/`; summarized in the season report and CSV. **Reviews are never given to deep dives** — no code path may pass them on.
 
 **Deep dives run at an explicit effort level** (`analysis.deep_dive_effort` in config.yaml, default `xhigh`; the operator chose xhigh, October 2026) so a Claude Code update can't silently change how hard they think. Each pick and analyzed game records its `effort_level` and `claude_code_version`; Week 5, 2026 (run before this) is recorded as `default` / `2.1.287`. The scan is not set to an effort level.
 
