@@ -203,11 +203,9 @@ class TestClosingLines:
         pick = env.picks()[0]
         assert pick.clv_same_book is None
         assert pick.clv_consensus == 1.0
-        flag = next(f for f in report.weeks[0].flags if "SAME-BOOK CLV BLANK" in f)
-        assert "Auburn Tigers at Georgia Bulldogs" in flag and "FanDuel had no closing line" in flag
-        assert "consensus CLV is +1 pts" in flag
-        # The week is still complete: the email goes out with the flag in it
-        assert "SAME-BOOK CLV BLANK" in report.weeks[0].email[1]
+        # The line move in points isn't in the email any more, so it isn't flagged
+        assert not any("SAME-BOOK CLV BLANK" in f for f in report.weeks[0].flags)
+        assert report.weeks[0].email is not None
 
     def test_closing_line_failure_is_flagged_and_retried_next_run(self, env):
         env.log()
@@ -230,11 +228,10 @@ class TestWhenTheEmailGoesOut:
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
         subject, text, _ = report.weeks[0].email
         assert subject == "[CFB] Results — Week 5, 2026: 1-0-0, +0.91u"
-        assert "WIN  +0.91u — Auburn Tigers +10.5 (-110) at FanDuel" in text
-        assert "Final: Auburn Tigers 24, Georgia Bulldogs 31" in text
-        assert ("CLV %: +6.1% (FanDuel closed -125 at this line); "
-                "consensus +6.1% (median -125, 4 books)") in text
-        assert "Line move: FanDuel closed +9.5 (-110) (+1 pts); median of books +9.5 (-110) (+1 pts)" in text
+        row = next(line for line in text.splitlines() if "Auburn @ Georgia" in line)
+        for value in ("24-31", "Auburn +10.5", "-110", "1u", "WIN", "+0.91u", "+6.1% / +6.1%"):
+            assert value in row
+        assert "Line move" not in text and " pts" not in text
         assert "NEEDS ATTENTION" not in text
 
     def test_final_run_sends_with_the_ungraded_game_and_reason(self, env):
@@ -282,7 +279,8 @@ class TestWhenTheEmailGoesOut:
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
         text = report.weeks[0].email[1]
         assert "Record:       1-1-0 from 2 graded pick(s)" in text
-        assert "Profit/loss:  -0.09u on 2u risked" in text
+        season = text[text.index("SEASON TO DATE"):text.index("RESULTS")]
+        assert "Profit/loss:  -0.09u (ROI -4.5%)" in season and "Units risked: 2u" in season
 
 
 class TestManualGrading:
@@ -352,8 +350,7 @@ class TestScanSplit:
     def test_split_shows_pick_rate_results_and_clv_for_each_group(self):
         flagged, not_flagged, unlabelled = scan_split(self.PICKS, self.GAMES)
         assert flagged == ("Scan-flagged games: 2 deep dive(s), 1 produced a pick; 2 pick(s), record 1-1-0, "
-                           "-0.09u on 2u risked, ROI -4.5%; avg consensus CLV % +4.0%; "
-                           "avg consensus line move +0.75 pts (spreads/totals)")
+                           "-0.09u on 2u risked, ROI -4.5%; avg CLV % vs. median of books +4.0%")
         assert not_flagged.startswith("Games the scan did not flag: 3 deep dive(s), 1 produced a pick; "
                                       "1 pick(s), record 1-0-0, +0.91u on 1u risked")
         assert unlabelled.startswith("No scan label (interactive runs, or the scan failed): 1 pick(s), record 0-0-1")
@@ -371,10 +368,10 @@ class TestScanSplit:
                            {"game": "X at Y", "game_id": "evt_x", "scan_flagged": False, "picks": 0, "passes": 3}])
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT, picks_dir=env.db.parent / "picks")
         text = report.weeks[0].email[1]
-        assert "DID THE SCAN PREDICT VALUE? — THIS WEEK" in text
+        assert "DID THE SCAN PREDICT VALUE?" in text and "  This week:" in text
         assert "Scan-flagged games: 1 deep dive(s), 1 produced a pick; 1 pick(s), record 1-0-0, +0.91u" in text
         assert "Games the scan did not flag: 1 deep dive(s), 0 produced a pick; 0 pick(s)" in text
-        assert "Scan-flagged vs. not flagged, season to date:" in text
+        assert text.index("  This week:") < text.index("  Season to date:")
 
 
 def test_summarize_weights_clv_pct_by_units_across_bet_types():
@@ -471,7 +468,7 @@ class TestClvPercent:
         assert len(client.event_calls) == 1                                # just the alternate lines
         assert env.picks()[0].closing_price_at_line == -125
         assert env.picks()[0].result == "win"                              # untouched
-        assert "CLV %: +6.1%" in report.weeks[0].email[1]
+        assert "+6.1% / +6.1%" in report.weeks[0].email[1]
 
     def test_book_without_the_line_is_flagged_and_few_books_noted(self, env):
         env.log()
@@ -480,7 +477,8 @@ class TestClvPercent:
                          SATURDAY_NIGHT)
         flag = next(f for f in report.weeks[0].flags if "SAME-BOOK CLV % BLANK" in f)
         assert "FanDuel had no closing price at the pick's line" in flag
-        assert "1 book — few books, treat with care" in report.weeks[0].email[1]
+        text = report.weeks[0].email[1]
+        assert "n/a / +4.9%*" in text and "* Median from fewer than 3 books" in text
 
 
 class TestAnalyzedGames:
@@ -582,7 +580,10 @@ class TestAnalyzedGames:
         env.log()
         self.analyzed(env, away_rank=19)
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
-        assert "Final: #19 Auburn Tigers 24, #2 Georgia Bulldogs 31" in report.weeks[0].email[1]
+        subject, text, html = report.weeks[0].email
+        assert "#19 Auburn @ #2 Georgia" in text and "24-31" in text
+        # HTML: the score sits on its own line under the matchup, with full school names
+        assert "#19 Auburn @ #2 Georgia<div" in html and "Auburn 24, Georgia 31" in html
 
 
 def test_run_after_the_email_went_out_touches_nothing(env):
@@ -609,3 +610,27 @@ def test_sunday_run_sends_nothing_while_a_pick_is_ungraded_and_monday_sends_once
     iowa_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 14, 31)
     monday = env.run(FakeClient(scores=[iowa_final]), SUNDAY_NIGHT, final=True)
     assert monday.weeks[0].email is not None and "not graded" not in monday.weeks[0].email[0]
+
+
+class TestResultsEmailLayout:
+    def test_top_section_then_attention_then_table_then_scan(self, env):
+        env.log()
+        env.log(**IOWA)                       # never shows up in the scores feed
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SUNDAY_NIGHT, final=True)
+        subject, text, html = report.weeks[0].email
+        order = ["THIS WEEK (Week 5)", "SEASON TO DATE (2026)", "NEEDS ATTENTION", "RESULTS",
+                 "DID THE SCAN PREDICT VALUE?", "CLV % compares"]
+        positions = [text.index(heading) for heading in order]
+        assert positions == sorted(positions)
+        assert "CLV %:        +6.1% at our book, +6.1% vs. median of books" in text
+        iowa = next(line for line in text.splitlines() if "Ohio State @ Iowa" in line)
+        assert "Not graded" in iowa and "—" in iowa
+        assert "scripts/grade_pick.py" in text
+
+    def test_html_is_a_styled_table_not_plain_text(self, env):
+        env.log()
+        html = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT).weeks[0].email[2]
+        assert "<pre" not in html and "<table" in html and "<th" in html
+        assert "This week (Week 5)" in html and "Season to date (2026)" in html
+        assert "color:#2e7d32;font-weight:700;'>WIN</td>" in html          # wins in green
+        assert html.index("Results</h3>") < html.index("Did the scan predict value?")

@@ -35,7 +35,7 @@ from typing import Any, Optional
 from src.backup import backup_database
 from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import AnalyzedGame, Pick
-from src.game_context import market_consensus
+from src.game_context import market_consensus, short_matchup, short_selection, short_team_name
 from src.game_log import get_analyzed_games, update_game_results
 from src.grading import (
     ALT_MARKET_KEYS,
@@ -593,8 +593,7 @@ def scan_split(picks: list[Pick], games: list[dict] | None = None) -> list[str]:
             f"{summary['picks']} pick(s), record {summary['record']}, "
             f"{summary['pnl']:+.2f}u on {summary['risked']:g}u risked{roi}"
         )
-        parts.append(f"avg consensus CLV % {format_clv_pct(summary['clv_pct_consensus'])}")
-        parts.append(f"avg consensus line move {_clv_summary(summary, 'consensus')}")
+        parts.append(f"avg CLV % vs. median of books {format_clv_pct(summary['clv_pct_consensus'])}")
         lines.append(f"{title}: " + "; ".join(parts))
     return lines
 
@@ -609,9 +608,9 @@ def build_flags(
     List everything in a week that needs the operator's attention.
 
     Covers picks that couldn't be graded (with the game and the reason),
-    picks with no closing lines, picks whose own book had no closing
-    line (same-book CLV blank; consensus CLV still shown), and the same
-    for CLV %.
+    picks with no closing lines, and picks with a blank CLV % (at the
+    pick's own book, or everywhere). The line move in points isn't in the
+    email, so it isn't flagged; it's still recorded.
     """
     price_problems = price_problems or {}
     flags = []
@@ -624,18 +623,8 @@ def build_flags(
             if reason != NOT_STARTED:
                 flags.append(f"NOT GRADED: {what}. Reason: {reason}.")
 
-        if pick.closing_snapshot_time is None:
-            if pick.pick_id in closing_problems:
-                flags.append(f"NO CLOSING LINES: {what}. Reason: {closing_problems[pick.pick_id]}.")
-        else:
-            if pick.clv_same_book is None:
-                book = pick.bookmaker or "the pick's book"
-                flags.append(
-                    f"SAME-BOOK CLV BLANK: {what}. {book} had no closing line for this bet; "
-                    f"consensus CLV is {format_clv(pick, pick.clv_consensus)}."
-                )
-            if pick.clv_consensus is None:
-                flags.append(f"CONSENSUS CLV BLANK: {what}. No configured book had a closing line.")
+        if pick.closing_snapshot_time is None and pick.pick_id in closing_problems:
+            flags.append(f"NO CLOSING LINES: {what}. Reason: {closing_problems[pick.pick_id]}.")
 
         if pick.clv_pct_checked_at is None:
             if pick.pick_id in price_problems:
@@ -655,46 +644,28 @@ def build_flags(
 # Post-mortem email
 # ---------------------------------------------------------------------------
 
-def _line_text(pick: Pick, line: Optional[float], odds: Optional[float]) -> str:
-    """Format a closing line and price, e.g. '+9.5 (-110)' or '(+280)'."""
-    if odds is None and line is None:
-        return "n/a"
-    price = f"({odds:+.0f})" if odds is not None else ""
-    if pick.bet_type == "moneyline" or line is None:
-        return price
-    number = f"{line:g}" if pick.bet_type == "total" else f"{line:+g}"
-    return f"{number} {price}".strip()
-
-
-# Footer text for the post-mortem email and the season report
-CLV_EXPLANATION = [
+# Footer text: what CLV % means (the email and the season report)
+CLV_PCT_EXPLANATION = [
     "CLV % compares the pick's price with the closing price for the same bet at",
     "the same line: decimal odds / closing decimal odds - 1. Positive means the",
     "pick's price beat the close. Averages are weighted by units risked. Where",
     "the line moved, the closing price at the pick's line comes from the books'",
     "alternate lines, which carry a bigger margin, so CLV % flatters those picks",
-    "a little. Line move is the points the line moved in the pick's favour by",
-    "kickoff (for moneylines, the change in implied win probability).",
+    "a little.",
 ]
+# Extra footer text for the season report, which also shows line moves in points
+LINE_MOVE_EXPLANATION = [
+    "Line move is the points the line moved in the pick's favour by kickoff (for",
+    "moneylines, the change in implied win probability).",
+]
+CLV_EXPLANATION = CLV_PCT_EXPLANATION + LINE_MOVE_EXPLANATION
 
-
-def _clv_pct_lines(pick: Pick) -> list[str]:
-    """The CLV % line for one pick in the post-mortem email."""
-    if pick.clv_pct_checked_at is None:
-        return ["     CLV %: not worked out yet"]
-    same = format_clv_pct(pick.clv_pct_same_book)
-    if pick.closing_price_at_line is not None:
-        same += f" ({pick.bookmaker or 'same book'} closed {pick.closing_price_at_line:+d} at this line)"
-    consensus = format_clv_pct(pick.clv_pct_consensus)
-    if pick.consensus_price_at_line is not None:
-        books = pick.clv_pct_books or 0
-        few = " — few books, treat with care" if books < MIN_CONSENSUS_BOOKS else ""
-        consensus += f" (median {pick.consensus_price_at_line:+.0f}, {books} book{'s' if books != 1 else ''}{few})"
-    return [f"     CLV %: {same}; consensus {consensus}"]
+RESULT_COLUMNS = ["Matchup", "Pick", "Odds", "Units", "Result", "P/L", "CLV % (book / median)"]
+RESULT_COLORS = {"win": "#2e7d32", "loss": "#c62828", "push": "#777777"}
 
 
 def _clv_summary(summary: dict[str, Any], kind: str) -> str:
-    """Describe average CLV for the email, e.g. '+0.75 pts (spreads/totals)'."""
+    """Describe average line move in points, e.g. '+0.75 pts (spreads/totals)' (season report)."""
     parts = []
     points = summary[f"clv_{kind}_pts"]
     moneyline = summary[f"clv_{kind}_ml"]
@@ -703,6 +674,70 @@ def _clv_summary(summary: dict[str, Any], kind: str) -> str:
     if moneyline is not None:
         parts.append(f"{moneyline * 100:+.1f}% (moneylines)")
     return ", ".join(parts) or "n/a"
+
+
+def _record_for(pick: Pick, analyzed: list[AnalyzedGame] | None) -> Optional[AnalyzedGame]:
+    """The analyzed-game record for a pick's game (same run type preferred)."""
+    same_game = [g for g in analyzed or [] if g.game_id == pick.game_id]
+    return next((g for g in same_game if g.pull_timing == pick.pull_timing), same_game[0] if same_game else None)
+
+
+@dataclass
+class _ResultRow:
+    """One pick's row in the results table."""
+
+    pick: Pick
+    matchup: str            # '#5 Ohio State @ #14 Iowa'
+    final: str              # 'Ohio State 31, Iowa 14' (or '')
+    final_short: str        # '31-14', away first (plain-text table)
+    selection: str
+    odds: str
+    units: str
+    result: str             # 'WIN', 'LOSS', 'PUSH', 'Not graded'
+    pnl: str
+    clv: str                # '+6.1% / +8.1%'
+    few_books: bool
+
+
+def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None) -> list[_ResultRow]:
+    """The results table, earliest kickoff first."""
+    rows = []
+    ordered = sorted(picks, key=lambda p: (p.commence_time.isoformat() if p.commence_time else "9999", p.home_team))
+    for pick in ordered:
+        record = _record_for(pick, analyzed)
+        scored = pick.home_score is not None and pick.away_score is not None
+        away, home = short_team_name(pick.away_team), short_team_name(pick.home_team)
+        few = pick.clv_pct_consensus is not None and (pick.clv_pct_books or 0) < MIN_CONSENSUS_BOOKS
+        rows.append(_ResultRow(
+            pick=pick,
+            matchup=short_matchup(pick.away_team, pick.home_team,
+                                  record.away_rank if record else None, record.home_rank if record else None,
+                                  record.neutral_site if record else None),
+            final=f"{away} {pick.away_score}, {home} {pick.home_score}" if scored else "",
+            final_short=f"{pick.away_score}-{pick.home_score}" if scored else "—",
+            selection=short_selection(pick),
+            odds=f"{pick.odds:+d}",
+            units=f"{pick.unit_size:g}u",
+            result=pick.result.upper() if pick.result else "Not graded",
+            pnl=f"{pick.pnl_units:+.2f}u" if pick.result and pick.pnl_units is not None else "—",
+            clv=(f"{format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}"
+                 + ("*" if few else "")) if pick.clv_pct_checked_at else "—",
+            few_books=few,
+        ))
+    return rows
+
+
+def _headline(summary: dict[str, Any], season: bool = False) -> list[tuple[str, str]]:
+    """The key numbers for the top of the email, as (label, value) pairs."""
+    roi = f" (ROI {summary['roi_pct']:+.1f}%)" if summary["roi_pct"] is not None else ""
+    record = summary["record"] + (f" from {summary['graded']} graded pick(s)" if season else " (W-L-P)")
+    return [
+        ("Record", record),
+        ("Units risked", f"{summary['risked']:g}u"),
+        ("Profit/loss", f"{summary['pnl']:+.2f}u{roi}"),
+        ("CLV %", f"{format_clv_pct(summary['clv_pct_same_book'])} at our book, "
+                  f"{format_clv_pct(summary['clv_pct_consensus'])} vs. median of books"),
+    ]
 
 
 def build_post_mortem_email(
@@ -720,9 +755,13 @@ def build_post_mortem_email(
     """
     Build the post-mortem email.
 
+    Layout: this week's key numbers, then the season's; anything needing
+    attention; a results table (one row per pick, kickoff order, with the
+    final score, result, P/L and CLV %); the scan comparison; the CLV note.
+
     Args:
         week_picks: This week's picks (with results and closing lines filled in).
-        season_picks: Every pick this season for the sport, for the season-to-date line.
+        season_picks: Every pick this season for the sport, for the season-to-date numbers.
         flags: Attention items from build_flags().
         sport: Sport alias.
         week: Week number.
@@ -739,6 +778,13 @@ def build_post_mortem_email(
     label = SPORT_NAMES.get(sport, sport.upper())
     week_summary = summarize(week_picks)
     season_summary = summarize(season_picks)
+    rows = _result_rows(week_picks, analyzed)
+    week_scan = scan_split(week_picks, week_games)
+    season_scan = scan_split(season_picks, season_games)
+    needs_grading_help = any(flag.startswith("NOT GRADED") for flag in flags)
+    grade_command = 'python scripts/grade_pick.py --team "Team Name" --home-score 27 --away-score 24'
+    few_note = (f"* Median from fewer than {MIN_CONSENSUS_BOOKS} books — treat with care."
+                if any(r.few_books for r in rows) else "")
 
     subject = (
         f"[{label}] Results — Week {week}, {season}: "
@@ -747,98 +793,124 @@ def build_post_mortem_email(
     if week_summary["ungraded"]:
         subject += f" ({week_summary['ungraded']} not graded)"
 
-    lines = [f"{label} Agent Results — Week {week}, {season}", "=" * 50, ""]
-    roi = f"{week_summary['roi_pct']:+.1f}%" if week_summary["roi_pct"] is not None else "n/a"
-    lines += [
-        f"Record:        {week_summary['record']} (W-L-P)",
-        f"Units risked:  {week_summary['risked']:g}u",
-        f"Profit/loss:   {week_summary['pnl']:+.2f}u  (ROI {roi})",
-        f"Avg CLV %, same book:  {format_clv_pct(week_summary['clv_pct_same_book'])}",
-        f"Avg CLV %, consensus:  {format_clv_pct(week_summary['clv_pct_consensus'])}",
-        f"Avg line move, same book:  {_clv_summary(week_summary, 'same_book')}",
-        f"Avg line move, consensus:  {_clv_summary(week_summary, 'consensus')}",
-        "",
-    ]
+    # ---- Plain text ----
+    lines = [f"{label} Agent Results — Week {week}, {season}", "=" * 50, "", f"THIS WEEK (Week {week})"]
+    lines += [f"  {name + ':':<14}{value}" for name, value in _headline(week_summary)]
+    lines += ["", "-" * 50, f"SEASON TO DATE ({season})"]
+    lines += [f"  {name + ':':<14}{value}" for name, value in _headline(season_summary, season=True)]
+    lines.append("")
 
     if flags:
-        lines += ["-" * 50, "NEEDS ATTENTION", "-" * 50]
-        lines += [f"  - {flag}" for flag in flags]
-        if any(flag.startswith("NOT GRADED") for flag in flags):
-            lines += [
-                "",
-                "  To grade a game by hand (same grading and CLV code as this job):",
-                '    python scripts/grade_pick.py --team "Team Name" --home-score 27 --away-score 24',
-            ]
+        lines += ["-" * 50, "NEEDS ATTENTION", "-" * 50] + [f"  - {flag}" for flag in flags]
+        if needs_grading_help:
+            lines += ["", "  To grade a game by hand (same grading and CLV code as this job):", f"    {grade_command}"]
         lines.append("")
 
-    lines += ["-" * 50, "PICKS", "-" * 50]
-    for i, pick in enumerate(week_picks, 1):
-        record = next((g for g in analyzed or []
-                       if g.game_id == pick.game_id and g.pull_timing == pick.pull_timing), None)
-        away = f"#{record.away_rank} {pick.away_team}" if record and record.away_rank else pick.away_team
-        home = f"#{record.home_rank} {pick.home_team}" if record and record.home_rank else pick.home_team
-        score = (
-            f"{away} {pick.away_score}, {home} {pick.home_score}"
-            if pick.home_score is not None and pick.away_score is not None
-            else f"{away} at {home} (no final score)"
-        )
-        outcome = (
-            f"{pick.result.upper()}  {pick.pnl_units:+.2f}u" if pick.result else "NOT GRADED"
-        )
-        lines += [
-            "",
-            f"  {i}. {outcome} — {pick.selection} ({pick.odds:+d}) at {pick.bookmaker or '?'}, "
-            f"{pick.unit_size:g}u [{pick.confidence}]",
-            f"     Final: {score}",
-            *_clv_pct_lines(pick),
-        ]
-        if pick.bet_type != "moneyline":
-            lines += [
-                f"     Line move: {pick.bookmaker or 'same book'} closed "
-                f"{_line_text(pick, pick.closing_line, pick.closing_odds)}"
-                f" ({format_clv(pick, pick.clv_same_book)}); median of books "
-                f"{_line_text(pick, pick.consensus_closing_line, pick.consensus_closing_odds)}"
-                f" ({format_clv(pick, pick.clv_consensus)})",
-            ]
+    lines += ["-" * 50, "RESULTS", "-" * 50]
+    if rows:
+        header = ["Matchup", "Final", "Pick", "Odds", "Units", "Result", "P/L", "CLV % (book / median)"]
+        cells = [[r.matchup, r.final_short, r.selection, r.odds, r.units, r.result, r.pnl, r.clv] for r in rows]
+        widths = [max(len(c[i]) for c in [header] + cells) for i in range(len(header))]
+        render = lambda c: "  " + "  ".join(v.ljust(w) for v, w in zip(c, widths)).rstrip()
+        lines += [render(header), "  " + "  ".join("-" * w for w in widths)] + [render(c) for c in cells]
+        lines.append("  (Final score is away team first.)")
+        if few_note:
+            lines.append(f"  {few_note}")
+    else:
+        lines.append("  No picks this week.")
 
-    lines += ["", "-" * 50, "DID THE SCAN PREDICT VALUE? — THIS WEEK", "-" * 50]
-    lines += [f"  {line}" for line in scan_split(week_picks, week_games)] or ["  No picks this week."]
-
-    season_roi = f"{season_summary['roi_pct']:+.1f}%" if season_summary["roi_pct"] is not None else "n/a"
-    lines += [
-        "",
-        "-" * 50,
-        f"SEASON TO DATE ({season})",
-        "-" * 50,
-        f"  Record:       {season_summary['record']} from {season_summary['graded']} graded pick(s)",
-        f"  Profit/loss:  {season_summary['pnl']:+.2f}u on {season_summary['risked']:g}u risked (ROI {season_roi})",
-        f"  Avg CLV %, same book:  {format_clv_pct(season_summary['clv_pct_same_book'])}",
-        f"  Avg CLV %, consensus:  {format_clv_pct(season_summary['clv_pct_consensus'])}",
-        f"  Avg line move, same book:  {_clv_summary(season_summary, 'same_book')}",
-        f"  Avg line move, consensus:  {_clv_summary(season_summary, 'consensus')}",
-        "",
-        "  Scan-flagged vs. not flagged, season to date:",
-        *[f"    {line}" for line in scan_split(season_picks, season_games)],
-        "",
-        "Every in-scope game gets a deep dive; the scan's flag is only a label.",
-        "",
-        *CLV_EXPLANATION,
-        "",
-        "— CFB Betting Analysis Agent",
-        "",
-    ]
+    lines += ["", "-" * 50, "DID THE SCAN PREDICT VALUE?", "-" * 50, "  This week:"]
+    lines += [f"    {line}" for line in week_scan] or ["    No picks this week."]
+    lines += ["  Season to date:"] + ([f"    {line}" for line in season_scan] or ["    No picks yet."])
+    lines += ["", "  Every in-scope game gets a deep dive; the scan's flag is only a label.", ""]
+    lines += CLV_PCT_EXPLANATION + ["", "— CFB Betting Analysis Agent", ""]
     text_body = "\n".join(lines)
 
-    # A simple HTML version: the same text in a monospace block reads well on mobile
-    html_body = (
-        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
-        "<body style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
-        "max-width:680px;margin:0 auto;padding:16px;color:#333;'>"
-        f"<pre style='font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;"
-        f"white-space:pre-wrap;line-height:1.45;'>{_escape(text_body)}</pre>"
-        "</body></html>"
-    )
+    # ---- HTML ----
+    def stats_html(title: str, pairs: list[tuple[str, str]]) -> str:
+        items = "".join(
+            f"<tr><td style='padding:2px 12px 2px 0;color:#666;white-space:nowrap;'>{_escape(name)}</td>"
+            f"<td style='padding:2px 0;font-weight:600;'>{_escape(value)}</td></tr>"
+            for name, value in pairs
+        )
+        return (f"<div style='font-size:13px;color:#777;text-transform:uppercase;letter-spacing:0.04em;"
+                f"margin-bottom:4px;'>{_escape(title)}</div><table style='font-size:14px;border-collapse:collapse;'>"
+                f"{items}</table>")
+
+    flags_html = ""
+    if flags:
+        items = "".join(f"<li style='margin:4px 0;'>{_escape(f)}</li>" for f in flags)
+        hint = (f"<div style='margin-top:6px;font-size:13px;color:#555;'>To grade a game by hand: "
+                f"<code>{_escape(grade_command)}</code></div>" if needs_grading_help else "")
+        flags_html = f"""
+        <div style="border:1px solid #e0a8a8;border-radius:8px;padding:14px;margin:16px 0;background:#fdf3f3;">
+            <div style="font-size:15px;font-weight:bold;color:#a12626;">Needs attention ({len(flags)})</div>
+            <ul style="margin:6px 0 0 0;padding-left:20px;font-size:14px;color:#333;">{items}</ul>{hint}
+        </div>"""
+
+    cell = "padding:6px 8px;border-bottom:1px solid #e5e5e5;vertical-align:top;"
+    if rows:
+        header = "".join(
+            f"<th style='{cell}text-align:left;font-size:12px;color:#666;font-weight:600;'>{_escape(c)}</th>"
+            for c in RESULT_COLUMNS
+        )
+        body = ""
+        for r in rows:
+            color = RESULT_COLORS.get(r.pick.result or "", "#a12626")
+            final_html = (f"<div style='font-size:12px;color:#888;margin-top:2px;'>{_escape(r.final)}</div>"
+                          if r.final else "")
+            body += (
+                "<tr>"
+                f"<td style='{cell}'>{_escape(r.matchup)}{final_html}</td>"
+                f"<td style='{cell}'>{_escape(r.selection)}</td>"
+                f"<td style='{cell}white-space:nowrap;'>{_escape(r.odds)}</td>"
+                f"<td style='{cell}white-space:nowrap;'>{_escape(r.units)}</td>"
+                f"<td style='{cell}white-space:nowrap;color:{color};font-weight:700;'>{_escape(r.result)}</td>"
+                f"<td style='{cell}white-space:nowrap;color:{color};'>{_escape(r.pnl)}</td>"
+                f"<td style='{cell}white-space:nowrap;'>{_escape(r.clv)}</td>"
+                "</tr>"
+            )
+        note = (f"<div style='font-size:12px;color:#888;margin-top:6px;'>{_escape(few_note)}</div>"
+                if few_note else "")
+        results_html = (
+            "<div style='overflow-x:auto;'><table style='border-collapse:collapse;width:100%;font-size:13px;'>"
+            f"<thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>{note}"
+        )
+    else:
+        results_html = "<p style='color:#777;font-size:14px;'>No picks this week.</p>"
+
+    def scan_html(title: str, scan_lines: list[str], empty: str) -> str:
+        items = "".join(f"<div style='padding:3px 0;font-size:13px;color:#555;'>{_escape(l)}</div>"
+                        for l in scan_lines) or f"<div style='font-size:13px;color:#777;'>{empty}</div>"
+        return f"<div style='margin-top:8px;font-size:13px;font-weight:600;color:#666;'>{title}</div>{items}"
+
+    html_body = f"""\
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:640px;margin:0 auto;padding:16px;color:#333;">
+    <h2 style="margin:0 0 4px 0;">{label} Agent Results</h2>
+    <p style="margin:0 0 16px 0;color:#777;font-size:14px;">Week {week}, {season}</p>
+
+    <div style="background:#f0f4f8;border-radius:8px;padding:12px 14px;margin-bottom:16px;">
+        {stats_html(f"This week (Week {week})", _headline(week_summary))}
+        <hr style="border:none;border-top:1px solid #d5dde6;margin:12px 0;">
+        {stats_html(f"Season to date ({season})", _headline(season_summary, season=True))}
+    </div>
+    {flags_html}
+
+    <h3 style="margin:0 0 8px 0;">Results</h3>
+    {results_html}
+
+    <h3 style="color:#888;margin-top:24px;">Did the scan predict value?</h3>
+    {scan_html("This week", week_scan, "No picks this week.")}
+    {scan_html("Season to date", season_scan, "No picks yet.")}
+    <div style="margin-top:6px;font-size:12px;color:#888;">Every in-scope game gets a deep dive; the scan's flag is only a label.</div>
+
+    <p style="margin-top:20px;font-size:12px;color:#888;">{_escape(" ".join(CLV_PCT_EXPLANATION))}</p>
+    <p style="margin-top:24px;color:#aaa;font-size:12px;">— CFB Betting Analysis Agent</p>
+</body>
+</html>"""
     return subject, text_body, html_body
 
 

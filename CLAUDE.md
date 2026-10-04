@@ -172,6 +172,8 @@ The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_T
 
 **Picks email layout:** counts line and any warnings; a "picks at a glance" table (kickoff as 'Friday 9:00 PM ET', short matchup with rankings like '#2 Georgia @ #7 Alabama', pick, book, odds, play-to, units), earliest kickoff first; rejected picks; then every analyzed game in kickoff order with its market/fair line/SP+ line, picks in full, and passes; run notes and the other sections last.
 
+**Results email layout:** this week's record, units, P/L (ROI) and CLV % (our book / median), a divider, the same for the season; any "needs attention" items; a results table in kickoff order (matchup with rankings and the final score, pick, odds, units, result, P/L, CLV % book / median); then the scan comparison (week and season). Line move in points is not in the email (it's in the database, CSV and season report). One results email per week.
+
 **Each pick carries a play-to price** (`PLAY_TO`: the worst price the deep dive would still take that exact bet at, same line). One better than the price on offer rejects the pick; a missing one leaves it blank with a note.
 
 **The deep dive states a fair line** (FAIR_LINE block) after the evidence and before published picks. A missing or inconsistent fair line, or a pick on the wrong side of its own fair line, is noted in the picks email and never blocks a pick. Changing the deep-dive prompt changes its version tag (`cfb-deep-dive-<hash>`), so results from different prompt versions can be compared rather than mixed.
