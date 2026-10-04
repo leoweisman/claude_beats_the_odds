@@ -285,3 +285,39 @@ class AnalyzedGame(BaseModel):
     closing_away_ml: Optional[float] = None
     home_score: Optional[int] = None
     away_score: Optional[int] = None
+
+
+class PickReview(BaseModel):
+    """
+    An after-action review of one graded pick (written Sunday).
+
+    Reviews are for the operator's own study across the season. They are
+    never shown to the deep dives that make future picks.
+    """
+
+    pick_id: str
+    sport: str
+    season: int
+    week: int
+    result: str = Field(description="'win', 'loss' or 'push' at the time of the review")
+    verdict: str = Field(description="variance, bad_beat, lucky_break, news_after_pick, missed_information, "
+                                     "misjudged, poor_number — or 'unclear' if no valid review could be had")
+    confidence: str = Field(default="", description="low, medium or high")
+    key_evidence: list[str] = Field(default_factory=list)
+    would_have_changed: str = ""
+    pre_pick_sources: str = ""
+    summary: str = ""
+    # How surprising the result was against the fair line (or the closing line)
+    surprise_basis: str = ""
+    surprise_expected: Optional[float] = None
+    surprise_actual: Optional[float] = None
+    surprise_sd: Optional[float] = Field(default=None, description="+ = better for the pick than expected")
+    clv_pct_consensus: Optional[float] = Field(default=None, description="The pick's CLV % when reviewed")
+    flags: list[str] = Field(default_factory=list, description="Rule problems with the review, if any")
+    cfbd_game_id: Optional[int] = None
+    model_version: str = "unknown"
+    effort_level: str = ""
+    claude_code_version: str = ""
+    prompt_version: str = ""
+    research_calls: int = 0
+    reviewed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

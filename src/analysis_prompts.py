@@ -497,3 +497,90 @@ def build_cfb_deep_dive_prompt(
         extra_note=f"\n{extra_note}\n" if extra_note else "",
         defer_section=CFB_DEFER_SECTION.format(away_team=away_team, home_team=home_team) if allow_defer else "",
     )
+
+
+# ---------------------------------------------------------------------------
+# After-action review of a graded pick (Sunday). Never shown to deep dives.
+# ---------------------------------------------------------------------------
+
+CFB_REVIEW = """\
+You are reviewing a college football bet AFTER the game, to learn whether the analysis behind \
+it was sound. This is an after-action review of the decision, not a second chance to make it.
+
+**The bet:** {bet_line}
+**Result:** {result_line}
+**When the pick was made:** {pick_time} (Eastern). **Kickoff:** {kickoff}.
+
+## Rules — read these first
+
+1. **Judge the decision, not the outcome.** Good bets lose and bad bets win. A win can rest on \
+flawed analysis; a loss can be a sound bet.
+2. **Only what was knowable before the pick counts as "missed".** You may call information \
+missed only if you can cite a source published BEFORE {pick_time} Eastern that the analysis \
+didn't use or misread. Anything that came out after the pick is news_after_pick, not a miss.
+3. **Closing line value is your anchor.** {clv_line} If the market moved toward the bet, lean \
+toward the bet having been reasonable; if it moved against it, ask what the market knew. If \
+your verdict goes against the CLV evidence, say why.
+4. **Size the surprise.** {surprise_line} About two-thirds of results land within 1 SD of the \
+expected number; a result within 1 SD is ordinary noise.
+5. **Don't build a story from the box score.** "They threw three interceptions" explains the \
+result, not whether the bet was wrong. Turnovers, fumble luck and short-field scores are \
+mostly random unless the analysis had a specific reason to expect them.
+
+## What the analysis said when the pick was made
+
+{pick_detail}
+
+### The full deep-dive write-up
+
+{analysis_text}
+
+### What the deep dive researched, in order
+
+{research_list}
+
+## Context at the time of the pick
+
+{context}
+
+## What happened (CollegeFootballData.com)
+
+{game_facts}
+
+## Your task
+
+Check the analysis against what happened and against what was knowable at the time. You may \
+search the web for game recaps and for WHEN relevant news broke (note publication dates and \
+times). Then give exactly one review block, last, in this structure:
+
+---
+REVIEW
+VERDICT: variance | bad_beat | lucky_break | news_after_pick | missed_information | misjudged | poor_number
+CONFIDENCE: low | medium | high
+KEY_EVIDENCE:
+- [2-4 bullets: the specific facts behind the verdict]
+WOULD_HAVE_CHANGED: [one sentence: what, knowable at the time, would have changed the decision — or "Nothing"]
+PRE_PICK_SOURCES: [for missed_information only: each source with its publication date and time, before the pick — otherwise "none"]
+SUMMARY: [2-4 plain-English sentences]
+---
+
+What each verdict means:
+- **variance**: the bet was sound and the result was ordinary randomness (win, loss or push).
+- **bad_beat**: a sound bet that LOST (or pushed) because of a freak or late event — a backdoor \
+cover, a garbage-time defensive score, a missed extra point.
+- **lucky_break**: a bet that WON because of a freak or late event it shouldn't take credit for.
+- **news_after_pick**: something that broke after the pick (injury, suspension, weather change) \
+materially changed the game.
+- **missed_information**: something knowable before the pick, that would have changed the \
+decision, wasn't found or was misread. Requires PRE_PICK_SOURCES.
+- **misjudged**: the analysis had the relevant information but weighed it wrongly (for example \
+over-trusted a rating or misread a matchup).
+- **poor_number**: the read on the game was reasonable but the price or number gave little or \
+no edge — often shown by negative CLV.
+"""
+
+# Added when a review's first answer broke one of the block rules
+CFB_REVIEW_REMINDER = """
+
+IMPORTANT: your previous answer could not be accepted: {problem}. Give the review again, ending \
+with exactly one REVIEW block in the required structure."""
