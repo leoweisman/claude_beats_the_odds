@@ -46,6 +46,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.config_loader import load_config
+from src.exports import write_exports
 from src.notifier import send_email
 from src.odds_client import OddsClient
 from src.pick_logger import DB_PATH
@@ -184,6 +185,13 @@ def main() -> int:
             print(f"    Post-mortem email sent: {subject}")
         else:
             print("    Email is disabled in config.yaml, so the post-mortem was not sent.")
+
+    if not args.dry_run:
+        try:
+            picks_csv, games_csv = write_exports(args.sport, season)
+            print(f"\n  CSV exports updated: {picks_csv.name}, {games_csv.name}")
+        except Exception as e:   # the exports can always be rebuilt with scripts/export_data.py
+            logger.warning("CSV exports were not updated: %s", e)
 
     if temp_dir is not None:
         shutil.rmtree(temp_dir, ignore_errors=True)

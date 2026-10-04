@@ -42,6 +42,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.claude_runner import DEFAULT_MODEL, find_claude
 from src.config_loader import load_config
+from src.exports import write_exports
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
 from src.pick_logger import DB_PATH, get_latest_session, get_picks
@@ -195,6 +196,11 @@ def main() -> int:
 
     if args.dry_run:
         print_label_check(report, db_path, picks_dir)
+    else:
+        try:
+            write_exports(SPORT, report.season)
+        except Exception as e:   # the exports can always be rebuilt with scripts/export_data.py
+            logger.warning("CSV exports were not updated: %s", e)
     credits = client.get_remaining_credits()
     if credits is not None:
         print(f"  API credits remaining: {credits}")
