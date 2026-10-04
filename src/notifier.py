@@ -11,7 +11,8 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Optional
 
-from src.data_models import Pick
+from src.data_models import AnalyzedGame, Pick
+from src.game_context import game_heading, game_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ def send_picks_email(
     rejected: list[str] | None = None,
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
+    games: list[AnalyzedGame] | None = None,
 ) -> str:
     """
     Send an email summarizing this session's picks.
@@ -106,6 +108,9 @@ def send_picks_email(
             update date, so stale data is easy to spot).
         sections: Extra sections shown after the picks, as (title, lines)
             pairs (e.g. the ranked-team schedule check).
+        games: The analyzed-game records for this week. When given, each
+            pick's heading shows the rankings at the time of analysis, and a
+            line compares the market, the deep dive's fair line, and SP+.
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number.
         season: Season year.
@@ -124,8 +129,8 @@ def send_picks_email(
     if rejected:
         subject += f" ({len(rejected)} rejected)"
 
-    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections)
-    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections)
+    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games)
+    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games)
 
     if dry_run:
         print(f"\n{'='*60}")
@@ -156,6 +161,7 @@ def _build_text_body(
     rejected: list[str] | None = None,
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
+    games: list[AnalyzedGame] | None = None,
 ) -> str:
     """Build a clean plain-text email body."""
     rejected = rejected or []
@@ -196,12 +202,15 @@ def _build_text_body(
 
         for i, pick in enumerate(picks, 1):
             lines.append("")
-            lines.append(f"  {i}. {pick.away_team} vs. {pick.home_team}")
+            record = _game_for(pick, games)
+            lines.append(f"  {i}. {game_heading(record) if record else f'{pick.away_team} vs. {pick.home_team}'}")
             lines.append(f"     {pick.bet_type.upper()}: {pick.selection}")
             lines.append(
                 f"     {pick.bookmaker or 'Best available'} ({pick.odds:+d}) — "
                 f"{pick.unit_size}u [{pick.confidence}]{_scan_tag(pick.scan_flagged)}"
             )
+            if record:
+                lines.append(f"     {game_numbers(record)}")
 
             # Brief reasoning (first 2-3 sentences)
             brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
@@ -253,6 +262,7 @@ def _build_html_body(
     rejected: list[str] | None = None,
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
+    games: list[AnalyzedGame] | None = None,
 ) -> str:
     """Build an HTML email body that reads well on mobile."""
     rejected = rejected or []
@@ -311,11 +321,17 @@ def _build_html_body(
 
         brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
         reasoning_html = f"<p style='margin:6px 0 0 0;color:#555;font-size:14px;'>{_esc(brief)}</p>" if brief else ""
+        record = _game_for(pick, games)
+        heading = game_heading(record) if record else f"{pick.away_team} vs. {pick.home_team}"
+        numbers_html = (
+            f"<div style='margin-top:4px;font-size:13px;color:#666;'>{_esc(game_numbers(record))}</div>"
+            if record else ""
+        )
 
         picks_html += f"""
         <div style="border:1px solid #ddd;border-radius:8px;padding:14px;margin-bottom:12px;background:#fafafa;">
             <div style="font-size:15px;font-weight:bold;color:#333;">
-                {_esc(pick.away_team)} vs. {_esc(pick.home_team)}
+                {_esc(heading)}
             </div>
             <div style="margin-top:6px;">
                 <span style="background:{color};color:white;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:bold;">
@@ -329,6 +345,7 @@ def _build_html_body(
                 {pick.bet_type.upper()} — {_esc(pick.bookmaker) or 'Best available'}
                 ({pick.odds:+d}) — {pick.unit_size}u{_esc(_scan_tag(pick.scan_flagged))}
             </div>
+            {numbers_html}
             {reasoning_html}
             {factors_html}
         </div>
@@ -380,6 +397,14 @@ def _build_html_body(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _game_for(pick: Pick, games: list[AnalyzedGame] | None) -> Optional[AnalyzedGame]:
+    """The analyzed-game record a pick belongs to (same game and run type), if any."""
+    for game in games or []:
+        if game.game_id == pick.game_id and game.pull_timing == pick.pull_timing:
+            return game
+    return None
+
 
 def _count_big_picks(picks: list[Pick]) -> int:
     """How many picks are at very_high or max confidence (shown for information only)."""

@@ -294,3 +294,54 @@ def build_analyzed_game(
         record.fair_total = fair_line.total
         record.fair_home_win_pct = fair_line.home_win_pct
     return record
+
+
+# ---------------------------------------------------------------------------
+# Display (emails)
+# ---------------------------------------------------------------------------
+
+def game_heading(game: AnalyzedGame) -> str:
+    """'#19 Auburn Tigers at #2 Georgia Bulldogs' (rankings when analyzed), plus '(neutral site)'."""
+    away = f"#{game.away_rank} {game.away_team}" if game.away_rank else game.away_team
+    home = f"#{game.home_rank} {game.home_team}" if game.home_rank else game.home_team
+    return f"{away} at {home}" + (" (neutral site)" if game.neutral_site else "")
+
+
+def _spread_text(game: AnalyzedGame, home_spread: Optional[float]) -> str:
+    """A home-side spread written from the favourite's side: 'Georgia Bulldogs -10.5'."""
+    if home_spread is None:
+        return "n/a"
+    if home_spread == 0:
+        return "pick'em"
+    if home_spread < 0:
+        return f"{game.home_team} {home_spread:+g}"
+    return f"{game.away_team} {-home_spread:+g}"
+
+
+def game_numbers(game: AnalyzedGame) -> str:
+    """
+    One line comparing the market, the deep dive's fair line, and SP+, e.g.
+    'Market: Georgia Bulldogs -10.25, total 47.75 | Fair line: Georgia Bulldogs -8.5,
+    total 46.5, Georgia Bulldogs 74% to win | SP+: Georgia Bulldogs -14.6'.
+    """
+    parts = [
+        f"Market: {_spread_text(game, game.market_home_spread)}, total "
+        f"{game.market_total:g}" if game.market_total is not None else
+        f"Market: {_spread_text(game, game.market_home_spread)}"
+    ]
+    if game.fair_home_spread is not None or game.fair_total is not None or game.fair_home_win_pct is not None:
+        fair = [_spread_text(game, game.fair_home_spread)]
+        if game.fair_total is not None:
+            fair.append(f"total {game.fair_total:g}")
+        if game.fair_home_win_pct is not None:
+            favourite, pct = (
+                (game.home_team, game.fair_home_win_pct) if game.fair_home_win_pct >= 50
+                else (game.away_team, 100 - game.fair_home_win_pct)
+            )
+            fair.append(f"{favourite} {pct:g}% to win")
+        parts.append("Fair line: " + ", ".join(fair))
+    else:
+        parts.append("Fair line: none recorded")
+    if game.sp_implied_home_spread is not None:
+        parts.append(f"SP+: {_spread_text(game, game.sp_implied_home_spread)}")
+    return " | ".join(parts)

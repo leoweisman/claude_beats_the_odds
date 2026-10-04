@@ -211,6 +211,7 @@ def main() -> int:
             rejected=report.rejected,
             notes=report.notes,
             sections=report.sections,
+            games=report.analyzed,
         )
     except Exception as e:
         # The picks are already logged; only the email failed

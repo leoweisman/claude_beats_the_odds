@@ -40,10 +40,13 @@ from src.deep_dive import (
     kickoff_time,
     run_deep_dive,
 )
+from src.game_context import build_analyzed_game, deep_dive_prompt_version, load_rankings_file
 from src.game_filter import load_rankings
+from src.game_log import log_analyzed_games
 from src.odds_client import SNAPSHOTS_DIR, OddsClient
 from src.pick_logger import log_picks, log_session
 from src.ratings import load_ratings
+from src.schedule_check import load_espn_games
 from src.team_names import match_strength
 
 logging.basicConfig(
@@ -77,13 +80,17 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_games(args: argparse.Namespace) -> tuple[list[dict], str]:
-    """Get the odds data: a fresh pull, a named snapshot, or the most recent snapshot."""
+def load_games(args: argparse.Namespace) -> tuple[list[dict], str, datetime | None]:
+    """Get the odds data: a fresh pull, a named snapshot, or the most recent snapshot.
+
+    Returns:
+        (games, snapshot path, when the snapshot was pulled)
+    """
     if args.pull:
         client = OddsClient(load_config())
         games = client.fetch_odds(args.sport)
         print(f"  Pulled fresh odds. API credits remaining: {client.get_remaining_credits()}")
-        return games, str(client.last_snapshot_path)
+        return games, str(client.last_snapshot_path), datetime.now(timezone.utc)
 
     if args.snapshot:
         path = Path(args.snapshot)
@@ -97,7 +104,11 @@ def load_games(args: argparse.Namespace) -> tuple[list[dict], str]:
     with open(path) as f:
         snapshot = json.load(f)
     print(f"  Using odds snapshot {path.name} (pulled {snapshot.get('fetched_at', '?')[:16]} UTC)")
-    return snapshot["games"], str(path)
+    try:
+        pulled = datetime.fromisoformat(snapshot.get("fetched_at", ""))
+    except ValueError:
+        pulled = None
+    return snapshot["games"], str(path), pulled
 
 
 def find_game(team: str, games: list[dict]) -> dict | None:
@@ -137,7 +148,7 @@ def main():
     print(f"{'#'*60}")
 
     try:
-        games, snapshot_path = load_games(args)
+        games, snapshot_path, snapshot_time = load_games(args)
     except Exception as e:
         print(f"\nERROR loading odds: {e}")
         sys.exit(1)
@@ -178,6 +189,8 @@ def main():
         )
         results.append(result)
         print_result(result)
+        for note in result.notes:
+            print(f"    NOTE  {note}")
 
     picks = [p for r in results for p in r.picks]
     passes = [p for r in results for p in r.passes]
@@ -208,6 +221,24 @@ def main():
     logged = log_picks(picks)
     log_session(args.sport, args.week, args.season, passes, rejected)
     print(f"\n  Logged {len(logged)} pick(s).")
+
+    # Record each analyzed game's context, as the weekly job does
+    espn_games, espn_warning = load_espn_games()
+    if espn_warning:
+        print(f"  {espn_warning} Conference details are blank.")
+    rankings_info = load_rankings_file()
+    records = [
+        build_analyzed_game(
+            r.game, args.sport, args.season, args.week, rankings_info, ratings, espn_games,
+            pull_timing="on_demand", snapshot_time=snapshot_time,
+            bookmaker_keys=load_config().get("odds_api", {}).get("bookmakers"),
+            fair_line=r.fair_line, picks=r.picks, passes=r.passes,
+            model_version=r.run.model or args.model, prompt_version=deep_dive_prompt_version(),
+        )
+        for r in results if r.run.ok and r.run.research_calls > 0
+    ]
+    log_analyzed_games(records)
+    print(f"  Recorded {len(records)} analyzed game(s) (rankings, SP+, conferences, fair line).")
     print("  To send the picks email:")
     print(f"    python scripts/send_picks_email.py --week {args.week} --season {args.season} --sport {args.sport}")
 

@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_models import Pick
 from src.notifier import send_picks_email
+from src.game_log import get_analyzed_games
 from src.pick_logger import get_latest_session, get_picks
 
 logging.basicConfig(
@@ -148,6 +149,7 @@ def main():
     rejected: list[str] = []
     notes: list[str] = []
     sections: list[tuple[str, list[str]]] = []
+    games = []
 
     if args.sample:
         picks, passes = _build_sample_picks()
@@ -169,6 +171,7 @@ def main():
         rejected = session["rejected"]
         notes = session["notes"]
         sections = session["sections"]
+        games = get_analyzed_games(sport, season, week)
 
         if not picks and not passes and not rejected:
             print(f"\nNothing found for {sport}, week {week}, season {season}.")
@@ -197,6 +200,7 @@ def main():
         rejected=rejected,
         notes=notes,
         sections=sections,
+        games=games,
     )
 
 

@@ -18,6 +18,9 @@ Runs the whole college football workflow with nobody at the keyboard:
      picked in other games. Batches only limit how many run at once.
   6. Log the picks (no confirmation — this is the unattended job), record
      passes, rejections and run notes, and send the picks email.
+  7. Record every deep-dived game's context in the analyzed-games table:
+     rankings, SP+, conferences (ESPN), the market, and the deep dive's
+     fair line and decisions — passes included.
 
 The scripts/weekly_job.py wrapper handles sign-in, dry runs, and the
 error email if anything here fails.
@@ -33,7 +36,7 @@ from typing import Any
 
 from src.analysis_prompts import build_cfb_scan_prompt
 from src.claude_runner import DEFAULT_MODEL, run_claude
-from src.data_models import Pick
+from src.data_models import AnalyzedGame, Pick
 from src.deep_dive import (
     DEEP_DIVES_DIR,
     DeepDiveResult,
@@ -42,14 +45,22 @@ from src.deep_dive import (
     kickoff_time,
     run_deep_dive,
 )
+from src.game_context import (
+    build_analyzed_game,
+    deep_dive_prompt_version,
+    game_heading,
+    game_numbers,
+    load_rankings_file,
+)
 from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings
+from src.game_log import log_analyzed_games
 from src.odds_client import OddsClient
 from src.odds_formatter import format_odds_table
 from src.pick_logger import log_picks, log_session
 from src.pick_parser import find_game
 from src.rankings import update_rankings
 from src.ratings import Ratings, load_ratings
-from src.schedule_check import run_schedule_check, schedule_section
+from src.schedule_check import load_espn_games, run_schedule_check, schedule_section
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +95,7 @@ class WeeklyReport:
     games: list[dict] = field(default_factory=list)
     picks: list[Pick] = field(default_factory=list)        # picks produced this run
     logged: list[Pick] = field(default_factory=list)       # picks actually logged
+    analyzed: list[AnalyzedGame] = field(default_factory=list)  # one record per deep-dived game
     passes: list[dict] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)         # short notes for the top of the email
@@ -276,6 +288,7 @@ def run_weekly_job(
     except Exception as e:
         raise WeeklyJobError(f"The odds pull failed: {e}")
     report.snapshot_path = str(client.last_snapshot_path or "")
+    snapshot_time = clock()
 
     in_window = filter_by_window(all_games, SPORT, now=now)
     in_scope = filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings)
@@ -283,7 +296,11 @@ def run_weekly_job(
     report.games_in_scope = len(in_scope)
 
     # 3. Schedule check for every ranked team
-    statuses, schedule_warning = run_schedule_check(rankings, all_games, now)
+    # ESPN's schedule is read once: for the schedule check and for each game's conferences
+    espn = load_espn_games(now)
+    statuses, schedule_warning = run_schedule_check(rankings, all_games, now, espn=espn)
+    if espn[0] is None:
+        report.notes.append("ESPN's schedule could not be read, so conference and neutral-site details are blank this week.")
     schedule = ("Ranked teams this week", schedule_section(statuses, schedule_warning))
 
     if not in_scope:
@@ -397,6 +414,28 @@ def run_weekly_job(
             })
     report.deep_dived = [result.label for result in results]
 
+    # 7. Record each analyzed game's context (games whose deep dive failed are left out)
+    rankings_info = load_rankings_file()
+    prompt_version = deep_dive_prompt_version()
+    for result in results:
+        if not (result.run.ok and result.run.research_calls > 0):
+            continue
+        report.analyzed.append(build_analyzed_game(
+            result.game, SPORT, season, week, rankings_info,
+            ratings if ratings.available else None, espn[0],
+            pull_timing="standard",
+            snapshot_time=snapshot_time,
+            bookmaker_keys=config.get("odds_api", {}).get("bookmakers"),
+            fair_line=result.fair_line,
+            picks=result.picks,
+            passes=result.passes,
+            scan_flagged=result.scan_flagged,
+            model_version=result.run.model or model,
+            prompt_version=prompt_version,
+            analyzed_at=clock(),
+        ))
+    log_analyzed_games(report.analyzed, db_path)
+
     # 6. Log (unattended: no confirmation) and record the session for the email
     report.logged = log_picks(report.picks, db_path, picks_dir)
     skipped_duplicates = len(report.picks) - len(report.logged)
@@ -448,6 +487,14 @@ def run_weekly_job(
         f"at API list prices (not billed on a subscription)."
     )
     report.sections.append(("Deep dives and research", research_lines))
+    if report.analyzed:
+        report.sections.append((
+            "Market, fair line and SP+ by game",
+            [f"{game_heading(g)} — {game_numbers(g)}" for g in report.analyzed],
+        ))
+    fair_line_notes = [note for result in results for note in result.notes]
+    if fair_line_notes:
+        report.sections.append(("Fair line notes", fair_line_notes))
     report.sections.append(schedule)
 
     log_session(SPORT, week, season, report.passes, report.rejected, picks_dir,

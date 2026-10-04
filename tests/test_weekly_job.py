@@ -196,7 +196,9 @@ class FakeDives:
 @pytest.fixture
 def job(tmp_path):
     """Run the weekly job with rankings, ratings, ESPN, and Claude replaced."""
-    def run(scan=None, dives=None, client=None, ratings=RATINGS, rankings_fresh=True, now=THURSDAY_8PM, **kw):
+    def run(scan=None, dives=None, client=None, ratings=RATINGS, rankings_fresh=True, now=THURSDAY_8PM,
+            espn=(), espn_warning="", **kw):
+        espn = list(espn) if espn is not None else None
         dives = dives or FakeDives()
         status = RankingsStatus(rankings_fresh, 4, "2026-09-27T07:00Z",
                                 "Ranked teams are from the AP Top 25 (AP Poll Week 5, dated 2026-09-27)." if rankings_fresh else
@@ -205,6 +207,9 @@ def job(tmp_path):
              patch("src.weekly_job.load_rankings", return_value=FOUR_RANKINGS), \
              patch("src.weekly_job.load_ratings", return_value=ratings), \
              patch("src.weekly_job.run_schedule_check", return_value=([], "")), \
+             patch("src.weekly_job.load_espn_games", return_value=(espn, espn_warning)), \
+             patch("src.weekly_job.load_rankings_file",
+                   return_value={"teams": FOUR_RANKINGS, "poll": "AP", "as_of": "2026-09-27T07:00Z"}), \
              patch("src.weekly_job.run_claude", return_value=scan or scan_run()) as scan_mock, \
              patch("src.weekly_job.run_deep_dive", side_effect=dives):
             report = run_weekly_job(CONFIG, client or FakeOddsClient(), now=now,
@@ -285,7 +290,7 @@ class TestUnmatchedFlags:
         report, _, _ = job()
         assert [title for title, _ in report.sections] == [
             "Scan flags that matched no in-scope game", "Games the scan flagged",
-            "Deep dives and research", "Ranked teams this week"]
+            "Deep dives and research", "Market, fair line and SP+ by game", "Ranked teams this week"]
 
 
 class TestBatchesAndCap:
@@ -374,3 +379,59 @@ class TestFailures:
         assert report.games_in_scope == 0
         assert scan_mock.call_count == 0 and dives.calls == []
         assert any("no analysis was run" in note for note in report.notes)
+
+
+class TestAnalyzedGamesRecorded:
+    """Every deep-dived game's context goes into the analyzed-games table, passes included."""
+
+    ESPN = [{
+        "home": {"name": "Georgia Bulldogs", "location": "Georgia", "mascot": "Bulldogs", "conference_id": "8"},
+        "away": {"name": "Auburn Tigers", "location": "Auburn", "mascot": "Tigers", "conference_id": "8"},
+        "kickoff": None, "neutral_site": False, "conference_game": True,
+    }]
+
+    def test_one_record_per_deep_dived_game(self, job):
+        from src.game_log import get_analyzed_games
+        report, _, _ = job(espn=self.ESPN)
+        stored = get_analyzed_games(db_path=job.tmp / "t.db")
+        assert sorted(g.game_id for g in stored) == ["g1", "g2", "g3", "g4"]
+        georgia = next(g for g in stored if g.game_id == "g1")
+        assert (georgia.home_rank, georgia.poll) == (2, "AP")
+        assert (georgia.home_conference, georgia.home_tier, georgia.conference_game) == ("SEC", "Power 4", True)
+        assert georgia.scan_flagged is True
+        assert georgia.prompt_version.startswith("cfb-deep-dive-")
+        assert georgia.total_decision == "pass"
+        assert georgia.fair_home_spread is None     # the fake deep dives give no fair line
+
+    def test_failed_or_no_research_deep_dives_are_not_recorded(self, job):
+        from src.game_log import get_analyzed_games
+        job(dives=FakeDives(lazy={"g2"}))
+        assert "g2" not in {g.game_id for g in get_analyzed_games(db_path=job.tmp / "t.db")}
+
+    def test_fair_line_is_recorded_and_shown_and_problems_noted(self, job):
+        from src.game_log import get_analyzed_games
+        from src.pick_parser import FairLine
+
+        class WithFairLines(FakeDives):
+            def __call__(self, game, *args, **kw):
+                result = super().__call__(game, *args, **kw)
+                if game["id"] == "g1":
+                    result.fair_line = FairLine(home_spread=-8.5, total=46.5, home_win_pct=74.0)
+                else:
+                    result.notes.append(f"{result.label}: no FAIR_LINE block, so no fair line was recorded.")
+                return result
+
+        report, _, _ = job(dives=WithFairLines())
+        georgia = next(g for g in get_analyzed_games(db_path=job.tmp / "t.db") if g.game_id == "g1")
+        assert (georgia.fair_home_spread, georgia.fair_total, georgia.fair_home_win_pct) == (-8.5, 46.5, 74.0)
+        sections = dict(report.sections)
+        line = next(l for l in sections["Market, fair line and SP+ by game"] if "Georgia" in l)
+        assert line.startswith("Auburn Tigers at #2 Georgia Bulldogs — Market: ")
+        assert "Fair line: Georgia Bulldogs -8.5, total 46.5, Georgia Bulldogs 74% to win" in line
+        assert line.endswith("SP+: Georgia Bulldogs -21.3")
+        assert len(sections["Fair line notes"]) == 3
+
+    def test_espn_down_is_noted_and_the_run_carries_on(self, job):
+        report, _, _ = job(espn=None, espn_warning="WARNING: ESPN's schedule could not be read (Timeout).")
+        assert any("conference and neutral-site details are blank" in n for n in report.notes)
+        assert len(report.analyzed) == 4 and report.analyzed[0].home_conference == ""

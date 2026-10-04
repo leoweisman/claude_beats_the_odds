@@ -126,3 +126,36 @@ def test_units_and_high_confidence_count_are_shown_without_any_warning():
     assert "Very-high/max confidence picks: 4" in body    # above the old cap of 2
     assert "warning" not in body.lower() and "exceed" not in body.lower() and "limit" not in body.lower()
     assert "Very-high/max picks:</strong> 4" in _build_html_body(picks, [], "CFB", "Week 5", 2026)
+
+
+class TestRankingsAndFairLineOnPicks:
+    def record(self, **kw):
+        from src.data_models import AnalyzedGame
+        fields = dict(game_id="evt_georgia_auburn", sport="ncaaf", season=2026, week=5,
+                      home_team="Georgia Bulldogs", away_team="Auburn Tigers", home_rank=2, away_rank=19,
+                      market_home_spread=-10.5, market_total=47.5, fair_home_spread=-8.5, fair_total=46.5,
+                      fair_home_win_pct=74.0, sp_implied_home_spread=-14.6)
+        fields.update(kw)
+        return AnalyzedGame(**fields)
+
+    def test_pick_heading_has_rankings_and_a_numbers_line(self):
+        body = _build_text_body([make_pick()], [], "CFB", "Week 5", 2026, games=[self.record()])
+        assert "1. #19 Auburn Tigers at #2 Georgia Bulldogs" in body
+        assert ("Market: Georgia Bulldogs -10.5, total 47.5 | Fair line: Georgia Bulldogs -8.5, total 46.5, "
+                "Georgia Bulldogs 74% to win | SP+: Georgia Bulldogs -14.6") in body
+        html = _build_html_body([make_pick()], [], "CFB", "Week 5", 2026, games=[self.record()])
+        assert "#19 Auburn Tigers at #2 Georgia Bulldogs" in html and "Fair line: Georgia Bulldogs -8.5" in html
+
+    def test_unranked_team_and_no_fair_line(self):
+        record = self.record(away_rank=None, fair_home_spread=None, fair_total=None, fair_home_win_pct=None)
+        body = _build_text_body([make_pick()], [], "CFB", "Week 5", 2026, games=[record])
+        assert "1. Auburn Tigers at #2 Georgia Bulldogs" in body
+        assert "Fair line: none recorded" in body
+
+    def test_without_a_record_the_old_heading_is_used(self):
+        body = _build_text_body([make_pick()], [], "CFB", "Week 5", 2026)
+        assert "1. Auburn Tigers vs. Georgia Bulldogs" in body and "Market:" not in body
+
+    def test_on_demand_pick_does_not_borrow_the_weekly_record(self):
+        body = _build_text_body([make_pick(pull_timing="on_demand")], [], "CFB", "Week 5", 2026, games=[self.record()])
+        assert "Market:" not in body
