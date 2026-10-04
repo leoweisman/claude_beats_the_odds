@@ -5,7 +5,8 @@ Used to clear a week (or a whole sport) out of the live picks table so it
 can be run fresh, while keeping everything that was there:
 
   - The pick rows are MOVED from the `picks` table to a `picks_archive`
-    table in the same database, stamped with when and why.
+    table in the same database, stamped with when and why. The week's
+    analyzed-game rows move the same way, to `games_analyzed_archive`.
   - The week's files (pick log, session record, analysis text, results,
     deep-dive transcripts) are MOVED to a dated folder under data/archive/.
   - A full copy of the database, taken before anything changes, is kept
@@ -23,7 +24,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config_loader import PROJECT_ROOT
-from src.pick_logger import DB_PATH, PICKS_DIR, _get_db_connection
+from src.game_log import TABLE as GAMES_TABLE
+from src.game_log import _connect
+from src.pick_logger import DB_PATH, PICKS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ class ArchiveResult:
     """What an archive operation moved."""
 
     picks_archived: int = 0
+    games_archived: int = 0
     files_moved: list[Path] = field(default_factory=list)
     folder: Path | None = None
     database_copy: Path | None = None
@@ -78,28 +82,15 @@ def archive_picks(
     where = "sport = ? AND season = ? AND week = ?"
     params = (sport, season, week)
 
-    conn = _get_db_connection(db_path)
+    conn = _connect(db_path)   # opens the database with both tables in place
     try:
-        columns = [row["name"] for row in conn.execute("PRAGMA table_info(picks)")]
-        _ensure_archive_table(conn, columns)
-        column_list = ", ".join(columns)
-
-        expected = conn.execute(f"SELECT COUNT(*) FROM picks WHERE {where}", params).fetchone()[0]
         archived_at = datetime.now(timezone.utc).isoformat()
-        # One transaction: either the rows are copied AND removed, or nothing changes
+        # One transaction: either every row is copied AND removed, or nothing changes
         with conn:
-            copied = conn.execute(
-                f"INSERT INTO picks_archive ({column_list}, archived_at, archive_reason) "
-                f"SELECT {column_list}, ?, ? FROM picks WHERE {where}",
-                (archived_at, reason, *params),
-            ).rowcount
-            removed = conn.execute(f"DELETE FROM picks WHERE {where}", params).rowcount
-            if not (copied == removed == expected):
-                raise RuntimeError(
-                    f"Archive check failed for {sport} week {week}: expected {expected}, "
-                    f"copied {copied}, removed {removed}. Nothing was changed."
-                )
-        result.picks_archived = copied
+            result.picks_archived = _move_rows(conn, "picks", "picks_archive", where, params, archived_at, reason)
+            result.games_archived = _move_rows(
+                conn, GAMES_TABLE, f"{GAMES_TABLE}_archive", where, params, archived_at, reason
+            )
     finally:
         conn.close()
 
@@ -120,21 +111,54 @@ def archive_picks(
             result.files_moved.append(target)
 
     logger.info(
-        "Archived %d pick(s) and %d file(s) for %s week %d, %d -> %s",
-        result.picks_archived, len(result.files_moved), sport, week, season, folder,
+        "Archived %d pick(s), %d analyzed game(s) and %d file(s) for %s week %d, %d -> %s",
+        result.picks_archived, result.games_archived, len(result.files_moved), sport, week, season, folder,
     )
     return result
 
 
-def _ensure_archive_table(conn: sqlite3.Connection, pick_columns: list[str]) -> None:
-    """Create the archive table, or add any pick columns it doesn't have yet."""
+def _move_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    archive_table: str,
+    where: str,
+    params: tuple,
+    archived_at: str,
+    reason: str,
+) -> int:
+    """
+    Copy matching rows to the archive table, then remove them from the live table.
+
+    Raises:
+        RuntimeError: If the counts don't match (the caller's transaction is rolled back).
+    """
+    columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
+    _ensure_archive_table(conn, archive_table, columns)
+    column_list = ", ".join(columns)
+    expected = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", params).fetchone()[0]
+    copied = conn.execute(
+        f"INSERT INTO {archive_table} ({column_list}, archived_at, archive_reason) "
+        f"SELECT {column_list}, ?, ? FROM {table} WHERE {where}",
+        (archived_at, reason, *params),
+    ).rowcount
+    removed = conn.execute(f"DELETE FROM {table} WHERE {where}", params).rowcount
+    if not (copied == removed == expected):
+        raise RuntimeError(
+            f"Archive check failed for {table}: expected {expected}, copied {copied}, "
+            f"removed {removed}. Nothing was changed."
+        )
+    return copied
+
+
+def _ensure_archive_table(conn: sqlite3.Connection, archive_table: str, columns: list[str]) -> None:
+    """Create an archive table, or add any live-table columns it doesn't have yet."""
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS picks_archive (archived_at TEXT NOT NULL, archive_reason TEXT NOT NULL)"
+        f"CREATE TABLE IF NOT EXISTS {archive_table} (archived_at TEXT NOT NULL, archive_reason TEXT NOT NULL)"
     )
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(picks_archive)")}
-    for column in pick_columns:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({archive_table})")}
+    for column in columns:
         if column not in existing:
-            conn.execute(f"ALTER TABLE picks_archive ADD COLUMN {column}")
+            conn.execute(f"ALTER TABLE {archive_table} ADD COLUMN {column}")
 
 
 def new_archive_folder(label: str, archive_dir: Path | None = None) -> Path:

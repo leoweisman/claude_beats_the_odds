@@ -106,3 +106,19 @@ def test_database_copy_is_complete(env):
     conn = sqlite3.connect(copy)
     assert conn.execute("SELECT COUNT(*) FROM picks").fetchone()[0] == 6
     conn.close()
+
+
+def test_analyzed_games_move_with_the_week_so_a_rerun_starts_clean(env):
+    from src.game_log import get_analyzed_games, log_analyzed_games
+    from tests.test_exports import game
+    log_analyzed_games([game(), game(game_id="evt_wk6", week=6)], env.db)
+
+    result = env.run()
+    assert result.games_archived == 1
+    assert [g.game_id for g in get_analyzed_games(db_path=env.db)] == ["evt_wk6"]
+    conn = sqlite3.connect(env.db)
+    archived = conn.execute("SELECT game_id, archive_reason FROM games_analyzed_archive").fetchall()
+    conn.close()
+    assert archived == [("evt_georgia_auburn", "test reset")]
+    # A fresh run of the week can now record the game again
+    assert log_analyzed_games([game()], env.db) == 1

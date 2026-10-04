@@ -72,8 +72,9 @@ def main() -> int:
 
     for sport, season, week in targets:
         result = archive_picks(sport, season, week, args.reason, folder)
-        print(f"  {sport} week {week}, {season}: {result.picks_archived} pick(s) and "
-              f"{len(result.files_moved)} file(s) moved to the archive")
+        print(f"  {sport} week {week}, {season}: {result.picks_archived} pick(s), "
+              f"{result.games_archived} analyzed game(s) and {len(result.files_moved)} file(s) "
+              f"moved to the archive")
         for path in result.files_moved:
             print(f"      {path.relative_to(folder)}")
     print(f"\n  Archive folder: {folder}")
