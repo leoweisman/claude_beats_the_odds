@@ -360,3 +360,26 @@ class TestPlayTo:
         result = _parse(_block(bet_type="moneyline", selection="Auburn Tigers ML", odds="+310", play_to="even"))
         assert result.picks[0].play_to_odds == 100
         assert _parse(_block(play_to="−112")).picks[0].play_to_odds == -112
+
+
+DEFER_BLOCK = """
+---
+GAME: Auburn Tigers at Georgia Bulldogs
+BET_TYPE: total
+DEFER: Will Georgia QB X play? He was limited Monday.
+WAITING_FOR: Wednesday's practice report
+PICK_IF: If X sits: Under 47.5, play to -115; if he plays, pass
+---
+"""
+
+
+def test_deferral_is_read_with_its_reason_and_condition():
+    result = _parse(_block() + DEFER_BLOCK)
+    assert len(result.picks) == 1 and result.passes == [] and result.errors == []
+    assert result.deferrals == [{
+        "game": "Auburn Tigers at Georgia Bulldogs", "bet_type": "total",
+        "reason": "Will Georgia QB X play? He was limited Monday.",
+        "waiting_for": "Wednesday's practice report",
+        "pick_if": "If X sits: Under 47.5, play to -115; if he plays, pass",
+        "game_id": "evt_auburn_georgia",
+    }]

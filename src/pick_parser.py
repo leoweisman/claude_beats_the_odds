@@ -28,6 +28,15 @@ BET_TYPE: spread
 PASS: No value found.
 ---
 
+Deferrals (Tuesday football run only) look like:
+---
+GAME: Away Team at Home Team
+BET_TYPE: total
+DEFER: Is QB X playing?
+WAITING_FOR: Wednesday's practice report
+PICK_IF: If X starts: Under 47.5, play to -115; if not, pass
+---
+
 When the odds data for the session is passed in (the `games` argument),
 every pick is also tied to the real game from The-Odds-API and checked
 against that game's odds: the book must exist, and the line and price
@@ -62,6 +71,9 @@ class ParseResult:
     passes: list[dict] = field(default_factory=list)
     # One human-readable message per pick block that was rejected
     errors: list[str] = field(default_factory=list)
+    # Decisions put off to the Thursday follow-up ('game', 'bet_type',
+    # 'reason', 'waiting_for', 'pick_if', and 'game_id' when known)
+    deferrals: list[dict] = field(default_factory=list)
 
 
 class PickError(Exception):
@@ -116,6 +128,22 @@ def parse_analysis(
         game_name = _extract_field(block, "GAME")
         bet_type = _extract_field(block, "BET_TYPE")
 
+        # A decision deferred to Thursday?
+        defer_match = re.search(r"^DEFER:\s*(.+)", block, re.MULTILINE)
+        if defer_match:
+            deferral = {
+                "game": game_name,
+                "bet_type": bet_type.lower().strip(),
+                "reason": defer_match.group(1).strip(),
+                "waiting_for": _extract_field(block, "WAITING_FOR"),
+                "pick_if": _extract_field(block, "PICK_IF"),
+            }
+            matched = _find_game(game_name, games) if games else None
+            if matched:
+                deferral["game_id"] = matched.get("id", "")
+            result.deferrals.append(deferral)
+            continue
+
         # Check if it's a PASS block
         pass_match = re.search(r"^PASS:\s*(.+)", block, re.MULTILINE)
         if pass_match:
@@ -143,9 +171,10 @@ def parse_analysis(
             result.errors.append(message)
 
     logger.info(
-        "Parsed %d pick(s), %d pass(es), %d rejected block(s) from analysis output.",
+        "Parsed %d pick(s), %d pass(es), %d deferral(s), %d rejected block(s) from analysis output.",
         len(result.picks),
         len(result.passes),
+        len(result.deferrals),
         len(result.errors),
     )
     return result

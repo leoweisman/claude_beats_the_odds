@@ -79,6 +79,8 @@ class DeepDiveResult:
     fair_line: Optional[FairLine] = None
     # Fair-line problems for the email (missing, unreadable, or a pick that disagrees with it)
     notes: list[str] = field(default_factory=list)
+    # Decisions put off to the Thursday follow-up (Tuesday run only)
+    deferrals: list[dict] = field(default_factory=list)
 
     @property
     def label(self) -> str:
@@ -122,6 +124,7 @@ def build_prompt(
     rankings: list[Any] | None = None,
     ratings: Ratings | None = None,
     extra_note: str = "",
+    allow_defer: bool = False,
 ) -> str:
     """Build the full deep-dive prompt for one game."""
     home, away = game.get("home_team", ""), game.get("away_team", "")
@@ -143,6 +146,7 @@ def build_prompt(
         away_rank=find_rank(away, rankings or []) or "",
         home_rank=find_rank(home, rankings or []) or "",
         extra_note="\n\n".join(notes),
+        allow_defer=allow_defer,
     )
 
 
@@ -162,6 +166,8 @@ def run_deep_dive(
     save_dir: Path | None = None,
     now: datetime | None = None,
     scan_flagged: Optional[bool] = None,
+    allow_defer: bool = False,
+    only_bet_types: set[str] | None = None,
 ) -> DeepDiveResult:
     """
     Run a deep dive on one game and return its checked picks and passes.
@@ -189,12 +195,17 @@ def run_deep_dive(
         scan_flagged: Whether the weekly scan flagged this game (None if
             there was no scan). Recorded on every pick and pass as a label.
             It is NOT shown to Claude, so the deep dive is not influenced by it.
+        allow_defer: True only in the Tuesday run: the deep dive may defer a
+            bet type to Thursday (a deferral missing its reason or its
+            PICK_IF is treated as a pass). Elsewhere a deferral is a pass.
+        only_bet_types: In the Thursday follow-up, the bet types that were
+            deferred; decisions on any other bet type are dropped.
 
     Returns:
         DeepDiveResult.
     """
     label = game_label(game)
-    prompt = build_prompt(game, week, season, rankings, ratings, extra_note)
+    prompt = build_prompt(game, week, season, rankings, ratings, extra_note, allow_defer)
     directory = save_dir or (DEEP_DIVES_DIR / f"{sport}_week_{week}_{season}")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
@@ -246,9 +257,33 @@ def run_deep_dive(
         pull_timing=pull_timing,
         model_version=run.model or model,
     )
+    # Deferrals: only in the Tuesday run, and only complete ones
+    for item in parsed.deferrals:
+        bet = item.get("bet_type", "") or "bet"
+        if not allow_defer:
+            problem = "deferring isn't possible in this run"
+        elif not item.get("reason") or not item.get("pick_if"):
+            problem = "the deferral didn't say what it was waiting for and what it would bet"
+        else:
+            result.deferrals.append(item)
+            continue
+        result.notes.append(f"{label} ({bet}): {problem}, so it was treated as a pass.")
+        parsed.passes.append({"game": item.get("game", label), "bet_type": item.get("bet_type", ""),
+                              "game_id": item.get("game_id", game.get("id", "")),
+                              "reason": f"Deferred ({item.get('reason') or 'no reason given'}), treated as a pass: {problem}."})
+
+    # Thursday follow-up: only the deferred bet types are decided again
+    if only_bet_types is not None:
+        for kind, items in (("pick", parsed.picks), ("pass", parsed.passes)):
+            dropped = [i for i in items if (i.bet_type if kind == "pick" else str(i.get("bet_type", "")).lower()) not in only_bet_types]
+            for item in dropped:
+                bet = item.bet_type if kind == "pick" else item.get("bet_type", "")
+                result.notes.append(f"{label} ({bet}): a {kind} on a bet type that wasn't deferred was ignored (decided on Tuesday).")
+                items.remove(item)
+
     for pick in parsed.picks:
         pick.scan_flagged = scan_flagged
-    for item in parsed.passes:
+    for item in parsed.passes + result.deferrals:
         item["scan_flagged"] = scan_flagged
     result.passes = parsed.passes
     result.rejected.extend(parsed.errors)
@@ -264,7 +299,7 @@ def run_deep_dive(
         f"{label}: {pick.selection} has no PLAY_TO price." for pick in parsed.picks if pick.play_to_odds is None
     ]
 
-    if not parsed.picks and not parsed.passes and not parsed.errors:
+    if not parsed.picks and not parsed.passes and not parsed.errors and not result.deferrals:
         result.rejected.append(
             f"{label}: the analysis contained no pick or pass blocks in the required format."
         )

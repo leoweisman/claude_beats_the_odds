@@ -185,3 +185,35 @@ def test_pick_without_a_play_to_price_is_noted_but_kept(tmp_path):
 def test_prompt_asks_for_a_play_to_price_on_picks():
     from src.analysis_prompts import CFB_DEEP_DIVE
     assert "PLAY_TO:" in CFB_DEEP_DIVE and "never better" in CFB_DEEP_DIVE
+
+
+from tests.test_pick_parser import DEFER_BLOCK
+
+
+class TestDeferrals:
+    def test_tuesday_run_keeps_a_complete_deferral(self, tmp_path):
+        result, mocked = dive(claude(FAIR + _block() + DEFER_BLOCK), tmp_path=tmp_path, allow_defer=True, scan_flagged=True)
+        assert len(result.deferrals) == 1 and result.deferrals[0]["bet_type"] == "total"
+        assert result.deferrals[0]["scan_flagged"] is True
+        assert result.passes == [] and len(result.picks) == 1 and result.notes == []
+        assert "DEFER:" in mocked.call_args.args[0] and "Deferring a decision to Thursday" in mocked.call_args.args[0]
+
+    def test_other_runs_cannot_defer_and_the_prompt_does_not_offer_it(self, tmp_path):
+        result, mocked = dive(claude(FAIR + DEFER_BLOCK), tmp_path=tmp_path)
+        assert result.deferrals == []
+        assert result.passes[0]["bet_type"] == "total" and "treated as a pass" in result.passes[0]["reason"]
+        assert any("deferring isn't possible in this run" in n for n in result.notes)
+        assert "DEFER:" not in mocked.call_args.args[0]
+
+    def test_deferral_without_a_pick_if_is_a_pass(self, tmp_path):
+        incomplete = DEFER_BLOCK.replace("PICK_IF: If X sits: Under 47.5, play to -115; if he plays, pass\n", "")
+        result, _ = dive(claude(FAIR + incomplete), tmp_path=tmp_path, allow_defer=True)
+        assert result.deferrals == [] and len(result.passes) == 1
+        assert any("didn't say what it was waiting for and what it would bet" in n for n in result.notes)
+
+    def test_followup_only_decides_the_deferred_bet_types(self, tmp_path):
+        # Thursday: only the total was deferred; a spread pick is ignored
+        text = FAIR + _block() + _block(bet_type="total", selection="Under 47.5", odds="-115", play_to="-120")
+        result, _ = dive(claude(text), tmp_path=tmp_path, only_bet_types={"total"})
+        assert [p.bet_type for p in result.picks] == ["total"]
+        assert any("bet type that wasn't deferred was ignored" in n for n in result.notes)

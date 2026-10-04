@@ -311,7 +311,7 @@ GAME: {away_team} at {home_team}
 BET_TYPE: [spread | total | moneyline]
 PASS: [one sentence explaining why there's no value]
 ---
-
+{defer_section}
 ## Important Reminders
 
 - **Web research is required.** Look up current injuries and availability, the \
@@ -337,6 +337,47 @@ confidence without supporting data.
 - **Unit sizing guide:** low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u, \
 max = 2.0u (rare — exceptional edge only)
 {extra_note}"""
+
+
+# Added to the football deep dive in the Tuesday run only: the option to defer
+# one bet type to a second look on Thursday night. Kept narrow on purpose.
+CFB_DEFER_SECTION = """
+### Deferring a decision to Thursday (rare)
+
+This analysis runs on Tuesday night. There is a second look on Thursday night, so you may \
+DEFER a bet type — but only when specific news expected by Thursday would decide it, and \
+only for one of these:
+- **Player availability:** an injury, suspension, eligibility or depth-chart decision about \
+a player who matters to this bet.
+- **Weather** that would significantly affect this bet and is still genuinely uncertain \
+(for example a wind or heavy-rain forecast).
+
+General uncertainty, a close call, or wanting to see where the line goes is NOT a reason to \
+defer: PICK or PASS. A deferral must say exactly what it is waiting for and what it would bet:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: [spread | total | moneyline]
+DEFER: [the specific availability or weather question]
+WAITING_FOR: [the news expected and roughly when, e.g. "Wednesday's practice report on QB Hank Brown"]
+PICK_IF: [the condition and the bet, e.g. "If Brown starts: Iowa Hawkeyes +2.5, play to -115; if not, pass"]
+---
+"""
+
+# Context for the Thursday follow-up deep dive on a game with deferred decisions
+CFB_FOLLOWUP_NOTE = """\
+## Thursday follow-up
+
+On Tuesday night, this game's deep dive deferred these decisions to now, waiting for \
+specific news:
+{items}
+Its Tuesday fair line was: {fair_line}.
+
+Find out whether that news has arrived and what it means, update the rest of your view as \
+needed, and give a final PICK or PASS for ONLY the deferred bet type(s) above — the other \
+bet types were already decided on Tuesday. Deferring again is not possible. The odds above \
+are current (Thursday night): judge the price on offer now, not Tuesday's. Still give a \
+FAIR_LINE block first."""
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +463,7 @@ def build_cfb_deep_dive_prompt(
     away_rank: str = "",
     home_rank: str = "",
     extra_note: str = "",
+    allow_defer: bool = False,
 ) -> str:
     """
     Build the Phase 2 college football deep-dive prompt for one game.
@@ -437,6 +479,8 @@ def build_cfb_deep_dive_prompt(
         home_rank: Ranking label for the home team, or "" if unranked.
         extra_note: Optional text for the end of the prompt (e.g. the
             reference power ratings for the two teams).
+        allow_defer: True only for the Tuesday run: adds the option to
+            defer a bet type to Thursday's follow-up.
 
     Returns:
         Fully formatted prompt string.
@@ -451,4 +495,5 @@ def build_cfb_deep_dive_prompt(
         kickoff=kickoff,
         odds_table=odds_table,
         extra_note=f"\n{extra_note}\n" if extra_note else "",
+        defer_section=CFB_DEFER_SECTION.format(away_team=away_team, home_team=home_team) if allow_defer else "",
     )

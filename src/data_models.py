@@ -218,7 +218,7 @@ class AnalyzedGame(BaseModel):
     sport: str = Field(description="Sport key, e.g. 'ncaaf'")
     season: int
     week: int
-    pull_timing: str = Field(default="standard", description="'standard' (weekly job) or 'on_demand'")
+    pull_timing: str = Field(default="standard", description="'standard' (weekly job), 'followup' (Thursday look at deferrals), or 'on_demand'")
     home_team: str
     away_team: str
     commence_time: Optional[datetime] = None
@@ -264,7 +264,7 @@ class AnalyzedGame(BaseModel):
 
     # --- What the deep dive decided ---
     scan_flagged: Optional[bool] = None
-    spread_decision: str = Field(default="", description="'pick: <selection>', 'pass', or '' if not stated")
+    spread_decision: str = Field(default="", description="'pick: <selection>', 'pass', 'defer', or '' if not stated")
     total_decision: str = ""
     moneyline_decision: str = ""
 

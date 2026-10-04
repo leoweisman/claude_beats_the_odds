@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from src.analysis_prompts import CFB_DEEP_DIVE
+from src.analysis_prompts import CFB_DEEP_DIVE, CFB_DEFER_SECTION, CFB_FOLLOWUP_NOTE
 from src.data_models import AnalyzedGame, Pick
 from src.game_filter import RANKINGS_FILE, find_rank, team_matches
 from src.grading import american_to_probability, probability_to_american
@@ -51,14 +51,20 @@ POWER_4 = {"ACC", "Big 12", "Big Ten", "SEC"}
 POWER_4_INDEPENDENTS = {"Notre Dame Fighting Irish"}
 
 
-def deep_dive_prompt_version() -> str:
+def deep_dive_prompt_version(stage: str = "main") -> str:
     """
     A short tag that changes whenever the deep-dive prompt's wording changes.
 
     Recorded on every analyzed game so results from different prompt
     versions can be compared fairly rather than mixed together.
+
+    Args:
+        stage: 'main' (the Tuesday run, which may defer), 'followup' (the
+            Thursday look at deferred decisions), or 'on_demand'.
     """
-    return "cfb-deep-dive-" + hashlib.sha256(CFB_DEEP_DIVE.encode()).hexdigest()[:8]
+    text = CFB_DEEP_DIVE + {"main": CFB_DEFER_SECTION, "followup": CFB_FOLLOWUP_NOTE}.get(stage, "")
+    suffix = {"followup": "-followup", "on_demand": "-on-demand"}.get(stage, "")
+    return "cfb-deep-dive-" + hashlib.sha256(text.encode()).hexdigest()[:8] + suffix
 
 
 # ---------------------------------------------------------------------------
@@ -183,11 +189,14 @@ def market_consensus(game: Optional[dict[str, Any]], bookmaker_keys: list[str] |
 # The record
 # ---------------------------------------------------------------------------
 
-def _decision(bet_type: str, picks: list[Pick], passes: list[dict]) -> str:
-    """'pick: Iowa Hawkeyes +14.5', 'pass', or '' if the deep dive said nothing."""
+def _decision(bet_type: str, picks: list[Pick], passes: list[dict], deferrals: list[dict] | None = None) -> str:
+    """'pick: Iowa Hawkeyes +14.5', 'defer', 'pass', or '' if the deep dive said nothing."""
     for pick in picks:
         if pick.bet_type == bet_type:
             return f"pick: {pick.selection}"
+    for item in deferrals or []:
+        if str(item.get("bet_type", "")).strip().lower() == bet_type:
+            return "defer"
     for item in passes:
         if str(item.get("bet_type", "")).strip().lower() == bet_type:
             return "pass"
@@ -212,6 +221,7 @@ def build_analyzed_game(
     model_version: str = "unknown",
     prompt_version: str = "",
     analyzed_at: Optional[datetime] = None,
+    deferrals: list[dict] | None = None,
 ) -> AnalyzedGame:
     """
     Build one game's record. Missing inputs (no ratings, ESPN down, no
@@ -228,6 +238,7 @@ def build_analyzed_game(
         bookmaker_keys: The configured books, for the market medians.
         fair_line: The deep dive's FairLine (or None).
         picks, passes: What the deep dive decided for this game.
+        deferrals: Decisions it put off to the Thursday follow-up.
         scan_flagged: The scan's label for this game.
         model_version: The model that ran the deep dive.
         prompt_version: From deep_dive_prompt_version().
@@ -259,9 +270,9 @@ def build_analyzed_game(
         away_rank=rank_number(away, teams),
         market_snapshot_time=snapshot_time,
         scan_flagged=scan_flagged,
-        spread_decision=_decision("spread", picks, passes),
-        total_decision=_decision("total", picks, passes),
-        moneyline_decision=_decision("moneyline", picks, passes),
+        spread_decision=_decision("spread", picks, passes, deferrals),
+        total_decision=_decision("total", picks, passes, deferrals),
+        moneyline_decision=_decision("moneyline", picks, passes, deferrals),
     )
 
     if ratings is not None and ratings.available:
