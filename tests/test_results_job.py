@@ -481,3 +481,105 @@ class TestClvPercent:
         flag = next(f for f in report.weeks[0].flags if "SAME-BOOK CLV % BLANK" in f)
         assert "FanDuel had no closing price at the pick's line" in flag
         assert "1 book — few books, treat with care" in report.weeks[0].email[1]
+
+
+class TestAnalyzedGames:
+    """Closing lines and scores for every analyzed game, passes included."""
+
+    def analyzed(self, env, game_id="evt_georgia_auburn", home="Georgia Bulldogs", away="Auburn Tigers",
+                 kickoff=KICKOFF, week=5, **kw):
+        from src.data_models import AnalyzedGame
+        from src.game_log import log_analyzed_games
+        game = AnalyzedGame(game_id=game_id, sport="ncaaf", season=2026, week=week, home_team=home,
+                            away_team=away, commence_time=kickoff, home_rank=2, **kw)
+        log_analyzed_games([game], env.db)
+        return game
+
+    def iowa_closing(self):
+        game = closing_game({k: (-14.5, -110, -110) for k in CONFIG["odds_api"]["bookmakers"]},
+                            totals={"fanduel": (44.5, -110, -110)}, moneylines={"fanduel": (-900, 600)})
+        game = dict(game, id="evt_iowa", home_team="Iowa Hawkeyes", away_team="Ohio State Buckeyes")
+        # closing_game names Georgia/Auburn; rename the outcomes for Iowa/Ohio State
+        for book in game["bookmakers"]:
+            for market in book["markets"]:
+                for outcome in market["outcomes"]:
+                    outcome["name"] = {"Georgia Bulldogs": "Iowa Hawkeyes",
+                                       "Auburn Tigers": "Ohio State Buckeyes"}.get(outcome["name"], outcome["name"])
+        return game
+
+    def stored(self, env, game_id):
+        from src.game_log import get_analyzed_games
+        return next(g for g in get_analyzed_games(db_path=env.db) if g.game_id == game_id)
+
+    def test_passed_game_at_a_picks_kickoff_shares_its_call(self, env):
+        env.log()                                                          # pick on Georgia game
+        self.analyzed(env)
+        self.analyzed(env, "evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes")   # passed, same kickoff
+        iowa_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 14, 31)
+        client = FakeClient(scores=[GEORGIA_FINAL, iowa_final],
+                            closing_games=[closing_game(FIVE_BOOK_SPREADS), self.iowa_closing()])
+        env.run(client, SATURDAY_NIGHT)
+
+        assert len(client.historical_calls) == 1
+        call = client.historical_calls[0]
+        assert call["markets"] == ["h2h", "spreads", "totals"]
+        assert call["event_ids"] == ["evt_georgia_auburn", "evt_iowa"]
+        iowa = self.stored(env, "evt_iowa")
+        assert (iowa.closing_home_spread, iowa.closing_total) == (-14.5, 44.5)
+        assert iowa.closing_home_ml == -900.0
+        assert (iowa.home_score, iowa.away_score) == (14, 31)
+        assert iowa.closing_snapshot_time == KICKOFF - timedelta(minutes=3)
+        georgia = self.stored(env, "evt_georgia_auburn")
+        assert georgia.closing_home_spread == -9.5 and georgia.home_score == 31
+
+    def test_passed_game_at_another_kickoff_gets_its_own_call(self, env):
+        env.log()
+        self.analyzed(env)
+        self.analyzed(env, "evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", kickoff=KICKOFF + timedelta(hours=4))
+        client = FakeClient(scores=[GEORGIA_FINAL],
+                            closing_games=[closing_game(FIVE_BOOK_SPREADS), self.iowa_closing()])
+        env.run(client, SATURDAY_NIGHT)
+
+        assert len(client.historical_calls) == 2
+        assert client.historical_calls[1]["event_ids"] == ["evt_iowa"]
+        assert client.historical_calls[1]["markets"] == ["h2h", "spreads", "totals"]
+        assert self.stored(env, "evt_iowa").closing_home_spread == -14.5
+
+    def test_week_of_only_passes_is_filled_in_with_no_email(self, env):
+        self.analyzed(env, "evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes")
+        iowa_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 14, 31)
+        client = FakeClient(scores=[iowa_final], closing_games=[self.iowa_closing()])
+        report = env.run(client, SATURDAY_NIGHT)
+
+        assert report.weeks == []
+        assert self.stored(env, "evt_iowa").home_score == 14
+        assert self.stored(env, "evt_iowa").closing_total == 44.5
+
+    def test_nothing_is_pulled_once_games_are_complete(self, env):
+        self.analyzed(env, "evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes")
+        iowa_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 14, 31)
+        env.run(FakeClient(scores=[iowa_final], closing_games=[self.iowa_closing()]), SATURDAY_NIGHT)
+        client = FakeClient()
+        report = env.run(client, SUNDAY_NIGHT)
+        assert client.score_calls == 0 and client.historical_calls == []
+        assert "No API calls were made" in report.message
+
+    def test_game_closing_failure_does_not_hold_up_the_email(self, env):
+        env.log()
+        self.analyzed(env, "evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", kickoff=KICKOFF + timedelta(hours=4))
+
+        class FailsForIowa(FakeClient):
+            def fetch_historical_odds(self, sport_alias, when, markets=None, event_ids=None):
+                if event_ids == ["evt_iowa"]:
+                    raise OddsAPIError("HTTP 500")
+                return super().fetch_historical_odds(sport_alias, when, markets, event_ids)
+
+        report = env.run(FailsForIowa(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        assert report.weeks[0].email is not None
+        assert self.stored(env, "evt_iowa").closing_snapshot_time is None    # retried next run
+
+    def test_results_email_shows_rankings_at_the_time(self, env):
+        env.log()
+        self.analyzed(env, away_rank=19)
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+        assert "Final: #19 Auburn Tigers 24, #2 Georgia Bulldogs 31" in report.weeks[0].email[1]

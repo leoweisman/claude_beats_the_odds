@@ -33,7 +33,9 @@ from typing import Any, Optional
 
 from src.backup import backup_database
 from src.config_loader import PROJECT_ROOT, get_bookmakers
-from src.data_models import Pick
+from src.data_models import AnalyzedGame, Pick
+from src.game_context import market_consensus
+from src.game_log import get_analyzed_games, update_game_results
 from src.grading import (
     ALT_MARKET_KEYS,
     MARKET_KEYS,
@@ -195,6 +197,7 @@ def fetch_closing_lines(
     now: datetime,
     db_path: Path | None = None,
     snapshots: dict[datetime, list[dict]] | None = None,
+    also_games: dict[datetime, set[str]] | None = None,
 ) -> dict[str, str]:
     """
     Record closing lines and both CLV values for picks whose games have kicked off.
@@ -211,6 +214,9 @@ def fetch_closing_lines(
         db_path: Optional override for database path.
         snapshots: If given, each snapshot's games are added to it under
             the kickoff time, so the CLV % step can reuse them.
+        also_games: Analyzed games (by kickoff) still needing closing lines.
+            Where one shares a kickoff with a pick, it is added to the same
+            call with all three main markets, so it needs no call of its own.
 
     Returns:
         {pick_id: reason} for each pick whose closing lines could NOT be recorded.
@@ -231,6 +237,10 @@ def fetch_closing_lines(
         sport = group[0].sport
         markets = sorted({MARKET_KEYS[p.bet_type] for p in group if p.bet_type in MARKET_KEYS})
         event_ids = sorted({p.game_id for p in group})
+        extra = (also_games or {}).get(kickoff, set())
+        if extra:
+            markets = sorted(MARKET_KEYS.values())
+            event_ids = sorted(set(event_ids) | extra)
         try:
             snapshot = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids)
         except OddsAPIError as e:
@@ -413,6 +423,76 @@ def fetch_closing_prices(
                 len(prices.books_used),
             )
 
+    return problems
+
+
+def fill_game_results(
+    games: list[AnalyzedGame],
+    client: OddsClient,
+    bookmaker_keys: list[str],
+    events: list[dict[str, Any]],
+    now: datetime,
+    db_path: Path | None = None,
+    snapshots: dict[datetime, list[dict]] | None = None,
+    snapshot_times: dict[datetime, datetime] | None = None,
+) -> list[str]:
+    """
+    Fill in the closing lines and final score for analyzed games (passes included).
+
+    Closing lines come from snapshots already pulled this run where possible;
+    other kickoff times get one historical call each (all three main markets,
+    every analyzed game at that time). Best effort: a failure is logged and
+    retried on the next run, and never holds up the post-mortem email.
+
+    Returns:
+        Short descriptions of anything that couldn't be filled in.
+    """
+    snapshots = snapshots if snapshots is not None else {}
+    problems: list[str] = []
+    scores = read_scores(events)
+
+    for game in games:
+        if game.home_score is None and game.commence_time is not None and game.commence_time <= now:
+            final = scores.get(game.game_id)
+            if final and final["completed"] and final["home_score"] is not None and final["away_score"] is not None:
+                update_game_results(game, db_path, home_score=final["home_score"], away_score=final["away_score"])
+
+    by_kickoff: dict[datetime, list[AnalyzedGame]] = {}
+    for game in games:
+        if game.closing_snapshot_time is None and game.commence_time is not None and game.commence_time <= now:
+            by_kickoff.setdefault(game.commence_time, []).append(game)
+
+    for kickoff, group in sorted(by_kickoff.items()):
+        cached = {g.get("id"): g for g in snapshots.get(kickoff, [])}
+        timestamp = (snapshot_times or {}).get(kickoff)
+        if not all(g.game_id in cached for g in group):
+            try:
+                snapshot = client.fetch_historical_odds(
+                    group[0].sport, kickoff, markets=sorted(MARKET_KEYS.values()),
+                    event_ids=sorted({g.game_id for g in group}),
+                )
+            except OddsAPIError as e:
+                problems.append(f"closing lines for {len(group)} analyzed game(s) at {kickoff:%a %H:%M} UTC: {e}")
+                continue
+            timestamp = _parse_time(snapshot.get("timestamp"))
+            cached.update({g.get("id"): g for g in snapshot.get("games", [])})
+        for game in group:
+            closing_game = cached.get(game.game_id)
+            if closing_game is None:
+                problems.append(f"{game.away_team} at {game.home_team}: not in the closing odds snapshot")
+                continue
+            market = market_consensus(closing_game, bookmaker_keys)
+            update_game_results(
+                game, db_path,
+                closing_snapshot_time=timestamp or kickoff,
+                closing_home_spread=market["home_spread"],
+                closing_total=market["total"],
+                closing_home_ml=market["home_ml"],
+                closing_away_ml=market["away_ml"],
+            )
+
+    for problem in problems:
+        logger.warning("Analyzed-game results: %s", problem)
     return problems
 
 
@@ -634,6 +714,7 @@ def build_post_mortem_email(
     final: bool,
     week_games: list[dict] | None = None,
     season_games: list[dict] | None = None,
+    analyzed: list[AnalyzedGame] | None = None,
 ) -> tuple[str, str, str]:
     """
     Build the post-mortem email.
@@ -648,6 +729,8 @@ def build_post_mortem_email(
         final: True if this is the last run for the week (some picks may be ungraded).
         week_games: This week's deep-dived games (for the scan split).
         season_games: The season's deep-dived games (for the scan split).
+        analyzed: This week's analyzed-game records, for each team's ranking
+            at the time of the pick.
 
     Returns:
         (subject, plain-text body, HTML body).
@@ -689,10 +772,14 @@ def build_post_mortem_email(
 
     lines += ["-" * 50, "PICKS", "-" * 50]
     for i, pick in enumerate(week_picks, 1):
+        record = next((g for g in analyzed or []
+                       if g.game_id == pick.game_id and g.pull_timing == pick.pull_timing), None)
+        away = f"#{record.away_rank} {pick.away_team}" if record and record.away_rank else pick.away_team
+        home = f"#{record.home_rank} {pick.home_team}" if record and record.home_rank else pick.home_team
         score = (
-            f"{pick.away_team} {pick.away_score}, {pick.home_team} {pick.home_score}"
+            f"{away} {pick.away_score}, {home} {pick.home_score}"
             if pick.home_score is not None and pick.away_score is not None
-            else f"{pick.away_team} at {pick.home_team} (no final score)"
+            else f"{away} at {home} (no final score)"
         )
         outcome = (
             f"{pick.result.upper()}  {pick.pnl_units:+.2f}u" if pick.result else "NOT GRADED"
@@ -878,7 +965,10 @@ def run_results_job(
     report.backup_path = backup_database(db_path, backup_dir)
 
     season_picks = get_picks(sport=sport, season=season, db_path=db_path)
-    weeks = sorted({p.week for p in season_picks})
+    season_games = get_analyzed_games(sport, season, db_path=db_path)
+    # Weeks with picks get the full treatment; weeks with only passes just get
+    # their analyzed games' closing lines and scores filled in
+    weeks = sorted({p.week for p in season_picks} | {g.week for g in season_games})
     if only_week is not None:
         weeks = [w for w in weeks if w == only_week]
     pending = [w for w in weeks if resend or not post_mortem_sent(sport, w, season, results_dir)]
@@ -889,6 +979,9 @@ def run_results_job(
     def week_picks(week: int) -> list[Pick]:
         return get_picks(sport=sport, season=season, week=week, db_path=db_path)
 
+    def week_games(week: int) -> list[AnalyzedGame]:
+        return get_analyzed_games(sport, season, week, db_path)
+
     # Work is only possible once a game has kicked off
     started = [
         p for w in pending for p in week_picks(w)
@@ -897,11 +990,17 @@ def run_results_job(
     needs_grading = [p for p in started if p.result is None]
     needs_closing = [p for p in started if p.closing_snapshot_time is None]
     needs_prices = [p for p in started if p.clv_pct_checked_at is None]
+    games_started = [
+        g for w in pending for g in week_games(w)
+        if g.commence_time is not None and g.commence_time <= now
+    ]
+    games_need_scores = [g for g in games_started if g.home_score is None and now - g.commence_time <= SCORES_WINDOW]
+    games_need_closing = [g for g in games_started if g.closing_snapshot_time is None]
 
     # One scores pull covers every pending week
     events: list[dict[str, Any]] = []
     scores_error = ""
-    if needs_grading:
+    if needs_grading or games_need_scores:
         report.api_calls_made = True
         try:
             events = client.fetch_scores(sport, days_from=3)
@@ -911,6 +1010,12 @@ def run_results_job(
 
     for week in pending:
         picks = week_picks(week)
+
+        # Analyzed games still needing closing lines, by kickoff (shared with the picks' calls)
+        also_games: dict[datetime, set[str]] = {}
+        for game in games_need_closing:
+            if game.week == week:
+                also_games.setdefault(game.commence_time, set()).add(game.game_id)
 
         if scores_error:
             grade_reasons = {p.pick_id: scores_error for p in picks if p.result is None}
@@ -922,7 +1027,8 @@ def run_results_job(
         if any(p.week == week for p in needs_closing):
             report.api_calls_made = True
             closing_problems = fetch_closing_lines(
-                picks, client, get_bookmakers(config), now, db_path, snapshots=snapshots
+                picks, client, get_bookmakers(config), now, db_path,
+                snapshots=snapshots, also_games=also_games,
             )
 
         price_problems: dict[str, str] = {}
@@ -933,6 +1039,22 @@ def run_results_job(
                 client, get_bookmakers(config), now, db_path,
                 snapshots=snapshots, closing_dir=closing_dir,
             )
+
+        # Closing lines and scores for every analyzed game, passes included (best effort)
+        if any(g.week == week for g in games_need_closing + games_need_scores):
+            report.api_calls_made = True
+            snapshot_times = {
+                p.commence_time: p.closing_snapshot_time
+                for p in week_picks(week) if p.closing_snapshot_time is not None
+            }
+            fill_game_results(
+                [g for g in games_started if g.week == week], client, get_bookmakers(config),
+                [] if scores_error else events, now, db_path,
+                snapshots=snapshots, snapshot_times=snapshot_times,
+            )
+
+        if not picks:
+            continue   # a week of passes only: no post-mortem email
 
         picks = week_picks(week)  # reload with results and closing lines filled in
         flags = build_flags(picks, grade_reasons, closing_problems, price_problems)
@@ -963,6 +1085,7 @@ def run_results_job(
                 final=final or too_late,
                 week_games=get_deep_dive_games(sport, season, week, picks_dir),
                 season_games=get_deep_dive_games(sport, season, picks_dir=picks_dir),
+                analyzed=week_games(week),
             )
         report.weeks.append(week_report)
 
