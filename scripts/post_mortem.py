@@ -29,6 +29,9 @@ Usage:
 
   # One week only, re-sending its email (e.g. after grading a game by hand)
   python scripts/post_mortem.py --week 5 --resend
+
+  # Fill in anything missing for an already-sent week (e.g. CLV %) without emailing
+  python scripts/post_mortem.py --week 5 --resend --no-email
 """
 
 import argparse
@@ -69,6 +72,8 @@ def parse_args() -> argparse.Namespace:
                         help="Last run for the week: send the post-mortem even if some picks are ungraded")
     parser.add_argument("--resend", action="store_true",
                         help="Process weeks whose post-mortem was already sent, and send it again")
+    parser.add_argument("--no-email", action="store_true",
+                        help="Do the work and save the results, but don't send (or mark as sent) any email")
     parser.add_argument("--dry-run", action="store_true",
                         help="Work on a temporary copy of the database and print the email instead of sending")
     # Kept so the command in older notes still works; closing lines are always fetched
@@ -163,6 +168,9 @@ def main() -> int:
         if args.dry_run:
             print(f"\n{'='*60}\n  DRY RUN — Email Preview\n  Subject: {subject}\n{'='*60}")
             print(text_body)
+            continue
+        if args.no_email:
+            print(f"    Post-mortem ready but not sent (--no-email): {subject}")
             continue
 
         try:

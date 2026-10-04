@@ -422,15 +422,18 @@ The agent assigns unit sizes based on confidence:
 
 CLV measures whether the agent is getting better numbers than the market's final assessment.
 
-**Process:**
-1. Record odds at time of pick (Thursday/Friday)
-2. Pull closing odds shortly before kickoff (Saturday morning run or manual)
-3. Calculate CLV: the implied probability difference between the pick's odds and the closing line
+**Process (built, October 2026):**
+1. Record the line, price, and book at the time of the pick
+2. After kickoff, the results job reads the closing odds from The-Odds-API's historical data (the last snapshot before kickoff)
+3. **CLV % (the main number, same for every bet type):** the pick's price compared with the closing price for the same bet at the same line, with no adjustment for the bookmaker's margin: pick's decimal odds ÷ closing decimal odds − 1. Where some book closed on a different number, the closing price at the pick's line comes from that game's closing alternate lines (one extra historical call per game). Recorded at the pick's book and as the median across the configured books; averages are weighted by units
+4. **Line move (detail):** the points the line moved in the pick's favour (spreads/totals), or the change in implied probability (moneylines)
 
 **Example:**
 - Agent picks Illinois -3.5 at -110 on Thursday
-- Line closes at Illinois -5.0 (-110) on Saturday
-- The agent captured 1.5 points of line movement in its favor — positive CLV
+- Line closes at Illinois -5.0 (-110); Illinois -3.5 is then an alternate line priced -145
+- Line move: +1.5 points. CLV %: 1.909 ÷ 1.690 − 1 = +13.0%
+
+Alternate lines carry a bigger margin than main lines, so CLV % flatters picks whose line moved a little.
 
 **Why this matters:** Consistently beating the closing line is the single best predictor of long-term profitability, more reliable than short-term win/loss records. Even in a small sample season, CLV data is meaningful.
 

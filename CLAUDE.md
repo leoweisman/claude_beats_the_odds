@@ -130,7 +130,12 @@ python scripts/post_mortem.py --final
 # Grade a flagged game by hand (same grading and CLV code as the job), then re-send
 python scripts/grade_pick.py --team "Iowa" --home-score 20 --away-score 27
 python scripts/post_mortem.py --week 5 --resend
+
+# Fill in anything missing for an already-sent week (e.g. CLV %) without emailing
+python scripts/post_mortem.py --week 5 --resend --no-email
 ```
+
+**CLV % is the main CLV number** (the operator chose this, October 2026): the pick's price vs. the closing price for the same bet at the same line, with no margin adjustment — decimal odds ÷ closing decimal odds − 1, at the pick's book and as the median across books, averaged weighted by units. When some book closed on a different number, the job pulls that game's closing alternate lines (10 credits per market per game). Caesars has no alternate lines in the historical data, and DraftKings leaves its main line out of its alternates, so main and alternate markets are merged. The points-based line move is kept as detail.
 
 ```bash
 # --- Automation ---

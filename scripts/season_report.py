@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.config_loader import load_config
 from src.pick_logger import get_deep_dive_games, get_picks
-from src.results_job import SPORT_NAMES, _clv_summary, scan_split, summarize
+from src.grading import format_clv_pct
+from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, scan_split, summarize
 
 
 def parse_args() -> argparse.Namespace:
@@ -53,8 +54,10 @@ def build_report(sport: str, season: int) -> str:
         f"- Total units: {summary['units']:g}u; very-high/max confidence picks: {summary['big_picks']}",
         f"- Record: {summary['record']} (W-L-P)",
         f"- Profit/loss: {summary['pnl']:+.2f}u on {summary['risked']:g}u risked (ROI {roi})",
-        f"- Avg CLV, same book: {_clv_summary(summary, 'same_book')}",
-        f"- Avg CLV, consensus: {_clv_summary(summary, 'consensus')}",
+        f"- Avg CLV %, same book: {format_clv_pct(summary['clv_pct_same_book'])}",
+        f"- Avg CLV %, consensus: {format_clv_pct(summary['clv_pct_consensus'])}",
+        f"- Avg line move, same book: {_clv_summary(summary, 'same_book')}",
+        f"- Avg line move, consensus: {_clv_summary(summary, 'consensus')}",
         "",
         "## Did the scan predict value?",
         "",
@@ -67,21 +70,21 @@ def build_report(sport: str, season: int) -> str:
         "", "## Week by week", "",
         "Total units and very-high/max picks are shown for information; there is no limit on either.",
         "",
-        "| Week | Picks | Total units | Very-high/max picks | Record | P/L | Consensus CLV |",
-        "|---|---|---|---|---|---|---|",
+        "| Week | Picks | Total units | Very-high/max picks | Record | P/L | Consensus CLV % | Consensus line move |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for week in sorted({p.week for p in picks}):
         week_summary = summarize([p for p in picks if p.week == week])
         lines.append(
             f"| {week} | {week_summary['picks']} | {week_summary['units']:g}u | "
             f"{week_summary['big_picks']} | {week_summary['record']} | "
-            f"{week_summary['pnl']:+.2f}u | {_clv_summary(week_summary, 'consensus')} |"
+            f"{week_summary['pnl']:+.2f}u | {format_clv_pct(week_summary['clv_pct_consensus'])} | "
+            f"{_clv_summary(week_summary, 'consensus')} |"
         )
 
     lines += [
         "",
-        "CLV is the points the line moved in the pick's favour by kickoff (for moneylines, "
-        "the change in implied win probability). Positive is good.",
+        " ".join(CLV_EXPLANATION),
         "",
     ]
     return "\n".join(lines)
