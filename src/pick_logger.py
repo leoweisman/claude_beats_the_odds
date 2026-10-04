@@ -77,6 +77,7 @@ ADDED_COLUMNS = {
     "clv_pct_consensus": "REAL",
     "clv_pct_books": "INTEGER",
     "clv_pct_checked_at": "TEXT",
+    "play_to_odds": "INTEGER",
 }
 
 # Index for common queries

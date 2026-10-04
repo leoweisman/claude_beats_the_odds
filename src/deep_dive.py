@@ -260,6 +260,9 @@ def run_deep_dive(
     else:
         result.notes += [f"{label}: fair line — {problem}." for problem in result.fair_line.problems]
         result.notes += [f"{label}: {conflict}." for conflict in fair_line_conflicts(result.fair_line, parsed.picks)]
+    result.notes += [
+        f"{label}: {pick.selection} has no PLAY_TO price." for pick in parsed.picks if pick.play_to_odds is None
+    ]
 
     if not parsed.picks and not parsed.passes and not parsed.errors:
         result.rejected.append(

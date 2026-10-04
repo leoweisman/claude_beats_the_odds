@@ -174,3 +174,14 @@ class TestFairLine:
         prompt = mocked.call_args.args[0]
         assert "FAIR_LINE" in prompt and "END_FAIR_LINE" in prompt
         assert prompt.index("Evidence first") < prompt.index("Set your own fair line") < prompt.index("Published picks last")
+
+
+def test_pick_without_a_play_to_price_is_noted_but_kept(tmp_path):
+    result, _ = dive(claude(FAIR + _block(play_to=None)), tmp_path=tmp_path)
+    assert len(result.picks) == 1 and result.picks[0].play_to_odds is None
+    assert result.notes == ["Auburn Tigers at Georgia Bulldogs: Auburn Tigers +10.5 has no PLAY_TO price."]
+
+
+def test_prompt_asks_for_a_play_to_price_on_picks():
+    from src.analysis_prompts import CFB_DEEP_DIVE
+    assert "PLAY_TO:" in CFB_DEEP_DIVE and "never better" in CFB_DEEP_DIVE

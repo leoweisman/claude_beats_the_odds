@@ -10,6 +10,7 @@ BET_TYPE: spread | total | moneyline
 SELECTION: Illinois +2.5
 BOOK: FanDuel
 ODDS: -110
+PLAY_TO: -117
 CONFIDENCE: high
 UNITS: 1.0
 KEY_FACTORS:
@@ -223,6 +224,11 @@ def _parse_pick_block(
     except ValueError:
         raise PickError(f"could not read ODDS '{odds_str}' as American odds")
 
+    # The worst price the analysis would still take this bet at (same line).
+    # Optional: a missing PLAY_TO leaves it blank. One BETTER than the price
+    # on offer means the analysis itself says the bet isn't worth taking now.
+    play_to = _parse_play_to(_extract_field(block, "PLAY_TO"), odds)
+
     # Parse units
     try:
         unit_size = float(units_str) if units_str else 0.5
@@ -293,6 +299,7 @@ def _parse_pick_block(
         selection_side=side,
         line=line,
         odds=odds,
+        play_to_odds=play_to,
         bookmaker=book or "",
         bookmaker_key=bookmaker_key,
         unit_size=min(unit_size, 2.0),
@@ -302,6 +309,41 @@ def _parse_pick_block(
         data_sources=data_sources,
         model_version=model_version,
     )
+
+
+def _parse_play_to(text: str, odds: int) -> Optional[int]:
+    """
+    Read a PLAY_TO price and check it against the price on offer.
+
+    Returns:
+        The play-to price, or None if the field is missing or unreadable.
+
+    Raises:
+        PickError: If the play-to price is better than the price on offer
+            (by the analysis's own numbers, the bet isn't worth it yet).
+    """
+    cleaned = text.replace("−", "-").strip().strip("*").strip()
+    if not cleaned:
+        return None
+    if cleaned.lower() in ("even", "ev", "evens"):
+        play_to = 100
+    else:
+        match = re.match(r"^([+-]?\d+)", cleaned)
+        if not match or int(match.group(1)) in range(-99, 100):
+            logger.warning("Could not read PLAY_TO '%s'; left blank.", text)
+            return None
+        play_to = int(match.group(1))
+    if _decimal(play_to) > _decimal(odds) + 1e-9:
+        raise PickError(
+            f"PLAY_TO {play_to:+d} is a better price than the {odds:+d} on offer, so by the "
+            f"analysis's own numbers this bet isn't worth taking at the current price"
+        )
+    return play_to
+
+
+def _decimal(american: int) -> float:
+    """American odds as decimal odds (-110 -> 1.909)."""
+    return 1 + (100 / abs(american) if american < 0 else american / 100)
 
 
 # ---------------------------------------------------------------------------

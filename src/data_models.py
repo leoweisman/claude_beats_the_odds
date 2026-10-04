@@ -103,6 +103,13 @@ class Pick(BaseModel):
         default="unknown",
         description="Claude model version used for analysis (recorded from the actual run)",
     )
+    play_to_odds: Optional[int] = Field(
+        default=None,
+        description=(
+            "The worst price the analysis would still take this bet at, at the same line "
+            "(e.g. -117 when the pick was made at -110). None if the analysis didn't say"
+        ),
+    )
     # --- Closing line, same book as the pick — filled in post-mortem ---
     closing_line: Optional[float] = Field(
         default=None,

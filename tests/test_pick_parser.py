@@ -203,8 +203,9 @@ GAMES = [
 
 
 def _block(game="Auburn Tigers at Georgia Bulldogs", bet_type="spread",
-           selection="Auburn Tigers +10.5", book="FanDuel", odds="-110"):
+           selection="Auburn Tigers +10.5", book="FanDuel", odds="-110", play_to="-115"):
     """Build one structured pick block."""
+    play_to_line = f"PLAY_TO: {play_to}\n" if play_to is not None else ""
     return f"""
 ---
 GAME: {game}
@@ -212,7 +213,7 @@ BET_TYPE: {bet_type}
 SELECTION: {selection}
 BOOK: {book}
 ODDS: {odds}
-CONFIDENCE: medium
+{play_to_line}CONFIDENCE: medium
 UNITS: 0.5
 KEY_FACTORS:
 - a factor
@@ -328,3 +329,34 @@ def test_without_odds_data_side_and_line_are_still_filled_in():
     assert (picks[0].selection_side, picks[0].line) == ("away", 2.5)
     assert (picks[1].selection_side, picks[1].line) == ("under", 139.5)
     assert picks[0].game_id.startswith("manual_")
+
+
+class TestPlayTo:
+    def test_play_to_is_recorded(self):
+        result = _parse(_block(play_to="-117"))
+        assert result.picks[0].play_to_odds == -117 and result.errors == []
+
+    def test_play_to_equal_to_the_price_is_fine(self):
+        assert _parse(_block(play_to="-110")).picks[0].play_to_odds == -110
+
+    def test_underdog_prices(self):
+        # Taking +310: playing to +280 is a worse price, so it's fine
+        result = _parse(_block(bet_type="moneyline", selection="Auburn Tigers ML", odds="+310", play_to="+280"))
+        assert result.picks[0].play_to_odds == 280
+
+    def test_play_to_better_than_the_price_rejects_the_pick(self):
+        result = _parse(_block(play_to="-105"))
+        assert result.picks == []
+        assert "PLAY_TO -105 is a better price than the -110 on offer" in result.errors[0]
+        result = _parse(_block(bet_type="moneyline", selection="Auburn Tigers ML", odds="+310", play_to="+350"))
+        assert result.picks == [] and "better price" in result.errors[0]
+
+    def test_missing_or_unreadable_play_to_leaves_it_blank(self):
+        assert _parse(_block(play_to=None)).picks[0].play_to_odds is None
+        assert _parse(_block(play_to="whatever")).picks[0].play_to_odds is None
+        assert _parse(_block(play_to="-50")).picks[0].play_to_odds is None    # not real American odds
+
+    def test_even_money_and_unicode_minus(self):
+        result = _parse(_block(bet_type="moneyline", selection="Auburn Tigers ML", odds="+310", play_to="even"))
+        assert result.picks[0].play_to_odds == 100
+        assert _parse(_block(play_to="−112")).picks[0].play_to_odds == -112

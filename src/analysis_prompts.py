@@ -291,6 +291,8 @@ BET_TYPE: spread | total | moneyline
 SELECTION: [e.g. "{away_team} +3.5", "Under 47.5", or "{home_team} ML"]
 BOOK: [the sportsbook from the odds table with the best number for this pick]
 ODDS: [American odds at that book, e.g., -110]
+PLAY_TO: [the worst price you would still take this bet at, at this same line — e.g. -117. \
+It must be the same as ODDS or worse, never better]
 CONFIDENCE: low | medium | high | very_high | max
 UNITS: 0.25 | 0.5 | 1.0 | 1.5 | 2.0
 KEY_FACTORS:
@@ -318,6 +320,9 @@ from memory — an analysis with no web research is discarded.
 - **The line and price must come straight from the odds table.** The SELECTION \
 number and the ODDS must be exactly what the BOOK you name is showing above. A pick \
 at a line or price that book is not offering will be rejected.
+- **PLAY_TO is your own limit.** It is the longest price at which this exact bet (same \
+side, same line) still has value by your numbers. It can never be better than the price \
+on offer: if you would only bet at a better price, PASS.
 - **Use the full team names** exactly as written in the GAME line.
 - **Do not force picks.** Passing is a valid and valuable outcome. The best bettors \
 pass on far more games than they bet.

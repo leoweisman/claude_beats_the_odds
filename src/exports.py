@@ -176,7 +176,7 @@ def pick_categories(pick: Pick, game: Optional[AnalyzedGame]) -> dict[str, Any]:
 
 PICK_COLUMNS = [
     "pick_id", "season", "week", "pull_timing", "commence_time", "away_team", "home_team",
-    "bet_type", "selection", "side", "line", "odds", "bookmaker", "unit_size", "confidence",
+    "bet_type", "selection", "side", "line", "odds", "play_to_odds", "bookmaker", "unit_size", "confidence",
     "scan", "model_version", "prompt_version",
     "favorite_or_underdog", "venue", "venue_and_role", "spread_band", "game_total_band", "price_band",
     "kickoff_slot", "ranked_matchup", "picked_team_tier", "opponent_tier", "conference_game",

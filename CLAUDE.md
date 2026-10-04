@@ -48,7 +48,7 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 
 ### What append-only covers
 
-- **The pick decision is append-only, with no exceptions:** the game, the side, the line, the price and book, the units and confidence, and when the pick was made. Never change these on a logged pick, by any means.
+- **The pick decision is append-only, with no exceptions:** the game, the side, the line, the price and book, the play-to price, the units and confidence, and when the pick was made. Never change these on a logged pick, by any means.
 - **Post-mortem fields** (result, score, closing lines, CLV) are filled in afterwards, only by `post_mortem.py` and `grade_pick.py`.
 - **Analyzed-game context** (rankings, ratings, conferences, market, fair line) is recorded once when the game is analyzed and never edited; only its closing lines and final score are filled in later, by the results job.
 - **Metadata corrections are allowed only for a known bug, and only through the audited command.** Metadata means fields that describe how a pick was produced, not what was picked — currently `model_version` and `scan_flagged`. Use `scripts/correct_pick_metadata.py`, which refuses every other field, requires a reason, and records the old value, new value, reason and time in the `pick_corrections` table, in `data/archive/corrections_log.md`, and in the JSON pick log. Get the operator's OK first, and never edit the database directly.
@@ -169,6 +169,8 @@ python scripts/install_schedules.py --uninstall
 The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
 
 **Every analyzed game is recorded, passes included** (`games_analyzed` table, `src/game_log.py`): rankings and poll at the time, SP+ ratings and implied spread, conferences/tier and neutral site (ESPN), the market when analyzed, the deep dive's fair line (spread, total, win %), its decision per bet type, the deep-dive prompt version, and — filled in by the results job — the closing spread/total/moneylines and final score. Picks join to it on `game_id` + `pull_timing`. Rows are written once and never changed except those closing/result fields. Interactive runs (`deep_dive_run.py`) record them only after the operator OKs logging. Week 5, 2026 was backfilled from that week's saved inputs (no fair lines). The category labels used by the season report and CSVs are defined once, in `src/exports.py`.
+
+**Each pick carries a play-to price** (`PLAY_TO`: the worst price the deep dive would still take that exact bet at, same line). One better than the price on offer rejects the pick; a missing one leaves it blank with a note.
 
 **The deep dive states a fair line** (FAIR_LINE block) after the evidence and before published picks. A missing or inconsistent fair line, or a pick on the wrong side of its own fair line, is noted in the picks email and never blocks a pick. Changing the deep-dive prompt changes its version tag (`cfb-deep-dive-<hash>`), so results from different prompt versions can be compared rather than mixed.
 
