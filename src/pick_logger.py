@@ -78,6 +78,8 @@ ADDED_COLUMNS = {
     "clv_pct_books": "INTEGER",
     "clv_pct_checked_at": "TEXT",
     "play_to_odds": "INTEGER",
+    "effort_level": "TEXT",
+    "claude_code_version": "TEXT",
 }
 
 # Index for common queries

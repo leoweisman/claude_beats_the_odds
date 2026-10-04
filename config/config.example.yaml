@@ -31,6 +31,7 @@ analysis:
   min_deep_dives: 3
   deep_dive_cap: 25          # safety limit: every in-scope game gets a deep dive, up to this many
   deep_dive_batch_size: 4    # how many deep dives run at the same time
+  deep_dive_effort: xhigh       # Claude effort level for deep dives: low, medium, high, xhigh, max
 
 betting:
   unit_sizes:

@@ -31,7 +31,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.claude_runner import DEFAULT_MAX_TURNS, DEFAULT_MODEL
+from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MAX_TURNS, DEFAULT_MODEL, VALID_EFFORTS
 from src.config_loader import load_config
 from src.deep_dive import (
     DeepDiveResult,
@@ -77,6 +77,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-log", action="store_true", help="Show the picks but never offer to log them")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
     parser.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS, help="Turn cap per deep dive")
+    parser.add_argument("--effort", default="", choices=["", *VALID_EFFORTS],
+                        help=f"Claude effort level (default: analysis.deep_dive_effort in config, or {DEFAULT_DEEP_DIVE_EFFORT})")
     return parser.parse_args()
 
 
@@ -186,6 +188,7 @@ def main():
             pull_timing="on_demand",
             model=args.model,
             max_turns=args.max_turns,
+            effort=args.effort or load_config().get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT),
         )
         results.append(result)
         print_result(result)
@@ -234,6 +237,7 @@ def main():
             bookmaker_keys=load_config().get("odds_api", {}).get("bookmakers"),
             fair_line=r.fair_line, picks=r.picks, passes=r.passes,
             model_version=r.run.model or args.model, prompt_version=deep_dive_prompt_version("on_demand"),
+            effort_level=r.run.effort, claude_code_version=r.run.claude_code_version,
         )
         for r in results if r.run.ok and r.run.research_calls > 0
     ]

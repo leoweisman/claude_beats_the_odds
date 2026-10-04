@@ -222,6 +222,8 @@ def build_analyzed_game(
     prompt_version: str = "",
     analyzed_at: Optional[datetime] = None,
     deferrals: list[dict] | None = None,
+    effort_level: str = "",
+    claude_code_version: str = "",
 ) -> AnalyzedGame:
     """
     Build one game's record. Missing inputs (no ratings, ESPN down, no
@@ -242,6 +244,7 @@ def build_analyzed_game(
         scan_flagged: The scan's label for this game.
         model_version: The model that ran the deep dive.
         prompt_version: From deep_dive_prompt_version().
+        effort_level, claude_code_version: How the deep dive's Claude session ran.
         analyzed_at: When the analysis ran.
     """
     home, away = game.get("home_team", ""), game.get("away_team", "")
@@ -264,6 +267,8 @@ def build_analyzed_game(
         analyzed_at=analyzed_at or datetime.now(timezone.utc),
         model_version=model_version,
         prompt_version=prompt_version,
+        effort_level=effort_level,
+        claude_code_version=claude_code_version,
         poll=rankings_info.get("poll", "") if teams else "",
         poll_date=rankings_info.get("as_of", "") if teams else "",
         home_rank=rank_number(home, teams),

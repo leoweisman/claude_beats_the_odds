@@ -156,3 +156,34 @@ def test_claude_is_found_without_it_being_on_the_path(monkeypatch, tmp_path):
         assert find_claude() == str(installed)
     with patch("src.claude_runner.FALLBACK_CLAUDE_PATHS", [tmp_path / "missing"]):
         assert find_claude() is None
+
+
+class TestEffortAndVersion:
+    INIT = json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5",
+                       "claude_code_version": "2.1.288"})
+
+    def run(self, tmp_path, **kw):
+        fake_claude = tmp_path / "claude"
+        fake_claude.write_text("#!/bin/sh\n")
+        completed = MagicMock(stdout=self.INIT + "\n" + result(), stderr="")
+        with patch("src.claude_runner.subprocess.run", return_value=completed) as mocked:
+            run = run_claude("prompt", claude_path=str(fake_claude), **kw)
+        return run, (mocked.call_args.args[0] if mocked.called else None)
+
+    def test_effort_is_passed_and_recorded_with_the_version(self, tmp_path):
+        run, command = self.run(tmp_path, effort="xhigh")
+        assert command[command.index("--effort") + 1] == "xhigh"
+        assert (run.effort, run.claude_code_version) == ("xhigh", "2.1.288")
+
+    def test_no_effort_means_claude_codes_default(self, tmp_path):
+        run, command = self.run(tmp_path)
+        assert "--effort" not in command and run.effort == "default"
+
+    def test_unknown_effort_is_refused_before_starting_claude(self, tmp_path):
+        run, command = self.run(tmp_path, effort="extreme")
+        assert command is None and run.ok is False and "Unknown effort level" in run.error
+
+
+def test_deep_dives_default_to_xhigh():
+    from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT
+    assert DEFAULT_DEEP_DIVE_EFFORT == "xhigh"

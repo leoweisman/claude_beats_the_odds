@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from src.analysis_prompts import CFB_FOLLOWUP_NOTE
-from src.claude_runner import DEFAULT_MODEL
+from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL
 from src.data_models import AnalyzedGame, Pick
 from src.deep_dive import DEEP_DIVES_DIR, DeepDiveResult, game_label, kickoff_time, run_deep_dive
 from src.game_context import (
@@ -187,6 +187,7 @@ def run_followup_job(
             scan_flagged=scan_labels.get(game.get("id")),
             allow_defer=False,
             only_bet_types={str(i.get("bet_type", "")).lower() for i in items},
+            effort=config.get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT),
         )
 
     results: list[DeepDiveResult] = []
@@ -221,6 +222,7 @@ def run_followup_job(
                 fair_line=result.fair_line, picks=result.picks, passes=passes,
                 scan_flagged=result.scan_flagged, model_version=result.run.model or model,
                 prompt_version=prompt_version, analyzed_at=clock(),
+                effort_level=result.run.effort, claude_code_version=result.run.claude_code_version,
             ))
         report.passes.extend(passes)
         games_summary.append({"game": result.label, "game_id": game.get("id", ""),

@@ -217,3 +217,11 @@ class TestDeferrals:
         result, _ = dive(claude(text), tmp_path=tmp_path, only_bet_types={"total"})
         assert [p.bet_type for p in result.picks] == ["total"]
         assert any("bet type that wasn't deferred was ignored" in n for n in result.notes)
+
+
+def test_effort_is_requested_and_recorded_on_picks(tmp_path):
+    run = claude(FAIR + _block())
+    run.effort, run.claude_code_version = "xhigh", "2.1.288"
+    result, mocked = dive(run, tmp_path=tmp_path)
+    assert mocked.call_args.kwargs["effort"] == "xhigh"
+    assert (result.picks[0].effort_level, result.picks[0].claude_code_version) == ("xhigh", "2.1.288")

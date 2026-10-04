@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 
 from src.analysis_prompts import build_cfb_deep_dive_prompt
 from src.claude_runner import (
+    DEFAULT_DEEP_DIVE_EFFORT,
     DEFAULT_MAX_TURNS,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_MINUTES,
@@ -168,6 +169,7 @@ def run_deep_dive(
     scan_flagged: Optional[bool] = None,
     allow_defer: bool = False,
     only_bet_types: set[str] | None = None,
+    effort: str = DEFAULT_DEEP_DIVE_EFFORT,
 ) -> DeepDiveResult:
     """
     Run a deep dive on one game and return its checked picks and passes.
@@ -200,6 +202,8 @@ def run_deep_dive(
             PICK_IF is treated as a pass). Elsewhere a deferral is a pass.
         only_bet_types: In the Thursday follow-up, the bet types that were
             deferred; decisions on any other bet type are dropped.
+        effort: Claude effort level for the session (default xhigh). It and
+            the Claude Code version are recorded on every pick.
 
     Returns:
         DeepDiveResult.
@@ -218,6 +222,7 @@ def run_deep_dive(
             timeout_minutes=timeout_minutes,
             claude_path=claude_path,
             save_stream_to=directory / f"{stamp}_{slug}_attempt{number}.jsonl",
+            effort=effort,
         )
 
     logger.info("Deep dive: %s", label)
@@ -283,6 +288,8 @@ def run_deep_dive(
 
     for pick in parsed.picks:
         pick.scan_flagged = scan_flagged
+        pick.effort_level = run.effort
+        pick.claude_code_version = run.claude_code_version or None
     for item in parsed.passes + result.deferrals:
         item["scan_flagged"] = scan_flagged
     result.passes = parsed.passes

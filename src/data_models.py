@@ -103,6 +103,13 @@ class Pick(BaseModel):
         default="unknown",
         description="Claude model version used for analysis (recorded from the actual run)",
     )
+    effort_level: Optional[str] = Field(
+        default=None,
+        description="Claude effort level of the deep dive (e.g. 'xhigh'; 'default' = Claude Code's own default)",
+    )
+    claude_code_version: Optional[str] = Field(
+        default=None, description="Claude Code version that ran the deep dive",
+    )
     play_to_odds: Optional[int] = Field(
         default=None,
         description=(
@@ -225,6 +232,8 @@ class AnalyzedGame(BaseModel):
     analyzed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     model_version: str = Field(default="unknown", description="Claude model that ran the deep dive")
     prompt_version: str = Field(default="", description="Which version of the deep-dive prompt was used")
+    effort_level: str = Field(default="", description="Claude effort level of the deep dive ('default' = Claude Code's own)")
+    claude_code_version: str = Field(default="", description="Claude Code version that ran the deep dive")
 
     # --- Rankings when analyzed ---
     poll: str = Field(default="", description="'AP' or 'CFP' — the poll in use when analyzed")

@@ -469,3 +469,23 @@ class TestDeferralsInTheWeeklyRun:
         report, _, _ = job(rankings_message=message)
         assert "Ranked teams are from the AP Top 25 (x)." in report.notes
         assert any(n.startswith("WARNING: the AP poll in use is dated 2026-09-27") for n in report.notes)
+
+
+def test_deep_dives_run_at_the_configured_effort(job):
+    report, _, dives = job()
+    assert {c["effort"] for c in dives.calls} == {"xhigh"}
+
+
+def test_analyzed_games_record_effort_and_version(job):
+    from src.game_log import get_analyzed_games
+    from src.claude_runner import ClaudeRun
+
+    class Versioned(FakeDives):
+        def __call__(self, game, *args, **kw):
+            result = super().__call__(game, *args, **kw)
+            result.run.effort, result.run.claude_code_version = kw["effort"], "2.1.288"
+            return result
+
+    job(dives=Versioned())
+    stored = get_analyzed_games(db_path=job.tmp / "t.db")
+    assert {(g.effort_level, g.claude_code_version) for g in stored} == {("xhigh", "2.1.288")}

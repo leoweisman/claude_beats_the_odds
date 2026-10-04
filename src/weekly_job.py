@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from src.analysis_prompts import build_cfb_scan_prompt
-from src.claude_runner import DEFAULT_MODEL, run_claude
+from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, run_claude
 from src.data_models import AnalyzedGame, Pick
 from src.deep_dive import (
     DEEP_DIVES_DIR,
@@ -386,6 +386,7 @@ def run_weekly_job(
             now=fixed_now,
             scan_flagged=label_for(game),
             allow_defer=True,   # the main (Tuesday) run may defer to Thursday's follow-up
+            effort=analysis.get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT),
         )
 
     for start in range(0, len(to_dive), size):
@@ -442,6 +443,8 @@ def run_weekly_job(
             model_version=result.run.model or model,
             prompt_version=prompt_version,
             analyzed_at=clock(),
+            effort_level=result.run.effort,
+            claude_code_version=result.run.claude_code_version,
         ))
     log_analyzed_games(report.analyzed, db_path)
 

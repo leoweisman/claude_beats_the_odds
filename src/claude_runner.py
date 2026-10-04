@@ -7,6 +7,8 @@ research on the web, and gets the finished analysis text back.
 
 Safety limits on every run:
   - Tools: web search and web fetch ONLY. No file access, no shell.
+  - An explicit effort level when one is given (deep dives use xhigh), so a
+    Claude Code update can't silently change how hard the analysis thinks.
   - A cap on the number of turns (`max_turns`).
   - A time limit.
   - It runs in an empty temporary folder outside the project, so the
@@ -37,6 +39,11 @@ logger = logging.getLogger(__name__)
 ALLOWED_TOOLS = "WebSearch,WebFetch"
 
 DEFAULT_MODEL = "claude-opus-5-5"
+# Effort level for deep dives (low, medium, high, xhigh, max). Set explicitly
+# rather than left to Claude Code's default, which could change with an update.
+# Can be changed in config.yaml: analysis.deep_dive_effort.
+DEFAULT_DEEP_DIVE_EFFORT = "xhigh"
+VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_MAX_TURNS = 60
 DEFAULT_TIMEOUT_MINUTES = 40
 
@@ -67,6 +74,8 @@ class ClaudeRun:
     cost_usd: float = 0.0            # At API list prices (not billed on a subscription)
     output_tokens: int = 0
     model: str = ""                  # Main model that did the analysis
+    effort: str = "default"          # Effort level requested ('default' = Claude Code's own)
+    claude_code_version: str = ""    # Claude Code version that ran the session
 
     @property
     def research_calls(self) -> int:
@@ -136,6 +145,7 @@ def parse_stream(lines: Iterable[str]) -> ClaudeRun:
         if kind == "system" and event.get("subtype") == "init":
             # The model the session runs on — this is the one doing the analysis
             run.model = event.get("model") or run.model
+            run.claude_code_version = event.get("claude_code_version") or run.claude_code_version
 
         elif kind == "assistant":
             # Count each tool call Claude made
@@ -203,6 +213,7 @@ def run_claude(
     timeout_minutes: int = DEFAULT_TIMEOUT_MINUTES,
     claude_path: str = "",
     save_stream_to: Path | None = None,
+    effort: str = "",
 ) -> ClaudeRun:
     """
     Run one headless Claude session with web-only tools and return the result.
@@ -218,6 +229,8 @@ def run_claude(
         claude_path: Explicit path to the `claude` program (optional).
         save_stream_to: If given, the raw event stream is saved to this
             file as a record of what Claude did.
+        effort: Effort level to request (low, medium, high, xhigh, max).
+            Empty means Claude Code's own default, recorded as 'default'.
 
     Returns:
         ClaudeRun.
@@ -235,6 +248,10 @@ def run_claude(
         "--allowedTools", ALLOWED_TOOLS,
         "--strict-mcp-config",          # don't load any connected services
     ]
+    if effort:
+        if effort not in VALID_EFFORTS:
+            return ClaudeRun(error=f"Unknown effort level '{effort}' (use one of: {', '.join(VALID_EFFORTS)}).")
+        command += ["--effort", effort]
 
     # An empty folder outside the project: no CLAUDE.md, nothing to read
     with tempfile.TemporaryDirectory(prefix="cfb-agent-claude-") as workdir:
@@ -265,6 +282,7 @@ def run_claude(
             logger.warning("Could not save Claude's output stream: %s", e)
 
     run = parse_stream(stdout.splitlines())
+    run.effort = effort or "default"
     if timed_out:
         run.ok = False
         run.error = f"Claude did not finish within {timeout_minutes} minutes"
