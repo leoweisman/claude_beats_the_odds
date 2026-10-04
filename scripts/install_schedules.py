@@ -2,12 +2,18 @@
 """
 Install Schedules — CFB Betting Analysis Agent
 
-Sets up the three scheduled jobs on this Mac using launchd (macOS's
+Sets up the four scheduled jobs on this Mac using launchd (macOS's
 built-in scheduler):
 
-  Weekly analysis   Thursday 8:00 PM      scripts/weekly_job.py
+  Weekly analysis   Tuesday 11:00 PM      scripts/weekly_job.py
+  Follow-up         Thursday 8:00 PM      scripts/followup_job.py
   Results           Sunday 2:00 AM        scripts/post_mortem.py
   Results (final)   Monday 2:00 AM        scripts/post_mortem.py --final
+
+The Tuesday run comes after both the AP poll (Sunday) and the CFP rankings
+(Tuesday evening). Its deep dives may defer a decision that depends on
+player availability or weather news; the Thursday follow-up decides those,
+and does nothing (no API calls, no email) if nothing was deferred.
 
 The Sunday run grades everything (late West Coast games included) and
 sends the week's one results email if every pick is graded. The Monday
@@ -62,10 +68,10 @@ AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 JOBS = [
     {
         "label": "com.cfbagent.weekly",
-        "description": "Weekly analysis — Thursday 8:00 PM",
+        "description": "Weekly analysis — Tuesday 11:00 PM",
         "script": "weekly_job.py",
         "args": [],
-        "when": [{"Weekday": 4, "Hour": 20, "Minute": 0}],
+        "when": [{"Weekday": 2, "Hour": 23, "Minute": 0}],
         "log": "weekly_job.log",
     },
     {
@@ -83,6 +89,14 @@ JOBS = [
         "args": ["--final"],
         "when": [{"Weekday": 1, "Hour": 2, "Minute": 0}],
         "log": "results_job.log",
+    },
+    {
+        "label": "com.cfbagent.followup",
+        "description": "Follow-up on deferred decisions (only if any) — Thursday 8:00 PM",
+        "script": "followup_job.py",
+        "args": [],
+        "when": [{"Weekday": 4, "Hour": 20, "Minute": 0}],
+        "log": "followup_job.log",
     },
 ]
 
@@ -254,7 +268,7 @@ def install() -> int:
             return 1
         print(f"  Installed: {job['description']}")
 
-    print("\n  All three schedules are installed. Check them any time with:")
+    print("\n  All four schedules are installed. Check them any time with:")
     print("    python scripts/install_schedules.py --status")
     return 0
 

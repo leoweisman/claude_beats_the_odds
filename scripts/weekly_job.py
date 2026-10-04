@@ -2,7 +2,7 @@
 """
 Weekly Job — CFB Betting Analysis Agent
 
-The unattended weekly run (scheduled for Thursday 8:00 PM Eastern):
+The unattended weekly run (scheduled for Tuesday 11:00 PM Eastern):
 refresh rankings and ratings, pull odds, scan the in-scope games, deep
 dive EVERY in-scope game with headless Claude (four at a time, up to a
 safety cap of 25), log the picks, and email the summary. The scan's
@@ -71,7 +71,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
     parser.add_argument("--as-of", default="",
                         help="Dry runs only: act as if it were this time, e.g. 2026-10-08T20:00-04:00 "
-                             "(to rehearse a Thursday run on another day)")
+                             "(to rehearse a scheduled run on another day)")
     args = parser.parse_args()
     if args.as_of and not args.dry_run:
         parser.error("--as-of can only be used with --dry-run")

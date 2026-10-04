@@ -233,7 +233,7 @@ def main():
             pull_timing="on_demand", snapshot_time=snapshot_time,
             bookmaker_keys=load_config().get("odds_api", {}).get("bookmakers"),
             fair_line=r.fair_line, picks=r.picks, passes=r.passes,
-            model_version=r.run.model or args.model, prompt_version=deep_dive_prompt_version(),
+            model_version=r.run.model or args.model, prompt_version=deep_dive_prompt_version("on_demand"),
         )
         for r in results if r.run.ok and r.run.research_calls > 0
     ]

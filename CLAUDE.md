@@ -143,15 +143,24 @@ python scripts/post_mortem.py --week 5 --resend --no-email
 ```bash
 # --- Automation ---
 
-# Unattended weekly run (scheduled Thursday 8 PM): scan, then a deep dive on EVERY
+# Unattended weekly run (scheduled Tuesday 11 PM ET): scan, then a deep dive on EVERY
 # in-scope game via headless Claude (4 at a time, safety cap 25), logs, emails
 python scripts/weekly_job.py
 
 # Rehearsal on a temporary copy of the database, email printed instead of sent
 python scripts/weekly_job.py --dry-run --max-deep-dives 2
 
-# Rehearse a Thursday run on another day (dry runs only)
-python scripts/weekly_job.py --dry-run --max-deep-dives 2 --as-of 2026-10-08T20:00-04:00
+# Rehearse a scheduled run on another day (dry runs only)
+python scripts/weekly_job.py --dry-run --max-deep-dives 2 --as-of 2026-10-06T23:00-04:00
+
+# Thursday follow-up (scheduled Thursday 8 PM ET): decides what Tuesday deferred;
+# does nothing at all (no API calls, no email) if nothing was deferred
+python scripts/followup_job.py
+python scripts/followup_job.py --dry-run          # rehearsal
+python scripts/followup_job.py --rerun            # after a failure
+
+# Re-send the Thursday follow-up picks email
+python scripts/send_picks_email.py --week 6 --season 2026 --sport ncaaf --followup
 
 # Season report: record, P/L, CLV % by category, fair lines vs. market, outliers (no API calls)
 python scripts/season_report.py --season 2026
@@ -177,6 +186,8 @@ The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_T
 **Each pick carries a play-to price** (`PLAY_TO`: the worst price the deep dive would still take that exact bet at, same line). One better than the price on offer rejects the pick; a missing one leaves it blank with a note.
 
 **The deep dive states a fair line** (FAIR_LINE block) after the evidence and before published picks. A missing or inconsistent fair line, or a pick on the wrong side of its own fair line, is noted in the picks email and never blocks a pick. Changing the deep-dive prompt changes its version tag (`cfb-deep-dive-<hash>`), so results from different prompt versions can be compared rather than mixed.
+
+**Weekly timing: Tuesday 11 PM ET, with a Thursday follow-up** (the operator's choice, October 2026). Tuesday comes after both the AP poll (Sunday) and the CFP rankings (Tuesday evening); a warning goes at the top of the picks email if the poll in use is more than 6 days old. In the Tuesday run only, a deep dive may DEFER a bet type — and only when specific news expected by Thursday would decide it: player availability (injury, suspension, eligibility) or weather that would significantly affect the bet. General uncertainty or a close call is a PICK or PASS. A deferral must give DEFER (the question), WAITING_FOR and PICK_IF (the condition and the bet), or it is treated as a pass. The Thursday follow-up (`src/followup_job.py`) re-runs the deep dive on only those games, with Tuesday's reason, condition and fair line; it must PICK or PASS on only the deferred bet types. Follow-up picks and analyzed-game rows use pull timing `followup`; the Tuesday email lists deferrals, and the Thursday email goes out only if something was deferred. One results email per week covers both.
 
 **The scan is a label, not a gate.** The weekly job deep-dives every in-scope game. Whether the scan flagged a game is recorded on each pick (`scan_flagged`) and pass, and the post-mortem and season reports compare flagged with not-flagged games. Deep dives are not told what the scan flagged or what was picked in other games, and the pick standard is the same however many games are analyzed — more games must not mean more picks.
 

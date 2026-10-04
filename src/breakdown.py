@@ -34,6 +34,7 @@ CATEGORIES = [
     ("price_band", "Price"),
     ("confidence", "Confidence"),
     ("scan", "Scan flag"),
+    ("run", "Run (main run vs. Thursday follow-up)"),
     ("ranked_matchup", "Ranked matchup (picked team vs opponent)"),
     ("picked_team_tier", "Picked team's tier"),
     ("conference_game", "Conference game"),

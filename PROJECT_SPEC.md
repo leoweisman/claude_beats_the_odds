@@ -445,6 +445,16 @@ Alternate lines carry a bigger margin than main lines, so CLV % flatters picks w
 
 ---
 
+## Proposed future updates (parked)
+
+Ideas discussed and deliberately put off. Kept here so they can be reviewed when wanted; not to be raised unprompted.
+
+- **Free Thursday line check on Tuesday's passes** (proposed 2026-10-04). Every analyzed game has a fair line on record, so on Thursday compare current lines with Tuesday's fair lines (no new deep dives) and flag, or briefly re-examine, games where the market has moved past the fair line by a set margin — passes that may have turned into value. Shelved to let the Tuesday/Thursday change settle first.
+- **Re-evaluate deferrals after a few weeks of data** (2026-10-04). Concern: news a deferral waits for may already be priced in by Thursday. Compare CLV and ROI of Thursday follow-up picks with main-run picks (season report "Run" category) before changing anything.
+- **Deep dives of every FBS game each week** (2026-10-04). Outside current scope: Claude usage, API credits, and doubt about the value of analysis on lower-tier FBS games. Would also bring midweek (Tuesday/Wednesday MAC) games into a separate window.
+- **Fewer closing-line calls** (2026-10-04). Treat kickoff times a few minutes apart as one historical call (the data is snapshotted every 5 minutes, so nothing is lost); would trim the ~150-200 extra credits a week spent on passed games' closing lines.
+- **Review the deep-dive analysis logic** (2026-10-04). Look for improvements, weighed against keeping weeks comparable (the prompt version tag lets before/after be separated).
+
 ## Development Phases
 
 ### Phase 1 — Core Infrastructure (Build First)

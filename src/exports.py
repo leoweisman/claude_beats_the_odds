@@ -167,6 +167,8 @@ def pick_categories(pick: Pick, game: Optional[AnalyzedGame]) -> dict[str, Any]:
         "sp_edge_pts": edge_vs_line(pick, game.sp_implied_home_spread, None) if game else None,
         "fair_edge_pts": edge_vs_line(pick, game.fair_home_spread, game.fair_total) if game else None,
         "prompt_version": game.prompt_version if game else "",
+        "run": {"standard": "main run", "followup": "Thursday follow-up", "on_demand": "on-demand"}.get(
+            pick.pull_timing, pick.pull_timing),
     }
 
 
@@ -177,7 +179,7 @@ def pick_categories(pick: Pick, game: Optional[AnalyzedGame]) -> dict[str, Any]:
 PICK_COLUMNS = [
     "pick_id", "season", "week", "pull_timing", "commence_time", "away_team", "home_team",
     "bet_type", "selection", "side", "line", "odds", "play_to_odds", "bookmaker", "unit_size", "confidence",
-    "scan", "model_version", "prompt_version",
+    "scan", "run", "model_version", "prompt_version",
     "favorite_or_underdog", "venue", "venue_and_role", "spread_band", "game_total_band", "price_band",
     "kickoff_slot", "ranked_matchup", "picked_team_tier", "opponent_tier", "conference_game",
     "away_rank", "home_rank", "poll", "away_conference", "home_conference", "neutral_site",

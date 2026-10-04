@@ -424,7 +424,7 @@ def run_weekly_job(
 
     # 7. Record each analyzed game's context (games whose deep dive failed are left out)
     rankings_info = load_rankings_file()
-    prompt_version = deep_dive_prompt_version()
+    prompt_version = deep_dive_prompt_version("main")
     for result in results:
         if not (result.run.ok and result.run.research_calls > 0):
             continue
