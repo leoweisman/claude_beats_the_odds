@@ -99,6 +99,7 @@ def send_picks_email(
     games: list[AnalyzedGame] | None = None,
     deferrals: list[dict] | None = None,
     subject_suffix: str = "",
+    no_picks_text: str = "No picks this week.",
 ) -> str:
     """
     Send an email summarizing this session's picks.
@@ -117,6 +118,7 @@ def send_picks_email(
             line compares the market, the deep dive's fair line, and SP+.
         deferrals: Decisions the Tuesday run put off to Thursday's follow-up.
         subject_suffix: Added to the subject, e.g. " — Thursday follow-up".
+        no_picks_text: What the summary table says when there are no picks.
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number.
         season: Season year.
@@ -135,8 +137,10 @@ def send_picks_email(
     if rejected:
         subject += f" ({len(rejected)} rejected)"
 
-    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games, deferrals)
-    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games, deferrals)
+    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games,
+                                 deferrals, no_picks_text)
+    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games,
+                                 deferrals, no_picks_text)
 
     if dry_run:
         print(f"\n{'='*60}")
@@ -293,6 +297,7 @@ def _build_text_body(
     sections: list[tuple[str, list[str]]] | None = None,
     games: list[AnalyzedGame] | None = None,
     deferrals: list[dict] | None = None,
+    no_picks_text: str = "No picks this week.",
 ) -> str:
     """Build a clean plain-text email body."""
     rejected = rejected or []
@@ -313,7 +318,7 @@ def _build_text_body(
 
     lines += ["-" * 50, "PICKS AT A GLANCE", "-" * 50]
     rows = _summary_rows(picks, games)
-    lines += _text_table(SUMMARY_COLUMNS, rows) if rows else ["  No picks this week."]
+    lines += _text_table(SUMMARY_COLUMNS, rows) if rows else [f"  {no_picks_text}"]
     lines.append("")
 
     # Rejected picks come straight after the summary so they can't be missed
@@ -379,6 +384,7 @@ def _build_html_body(
     sections: list[tuple[str, list[str]]] | None = None,
     games: list[AnalyzedGame] | None = None,
     deferrals: list[dict] | None = None,
+    no_picks_text: str = "No picks this week.",
 ) -> str:
     """Build an HTML email body that reads well on mobile."""
     rejected = rejected or []
@@ -427,7 +433,7 @@ def _build_html_body(
             f"<thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>"
         )
     else:
-        summary_html = "<p style='color:#777;font-size:14px;'>No picks this week.</p>"
+        summary_html = f"<p style='color:#777;font-size:14px;'>{_esc(no_picks_text)}</p>"
 
     rejected_html = ""
     if rejected:

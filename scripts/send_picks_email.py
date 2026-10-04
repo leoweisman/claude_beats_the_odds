@@ -213,6 +213,7 @@ def main():
         games=games,
         deferrals=deferrals,
         subject_suffix=" — Thursday follow-up" if args.followup else "",
+        no_picks_text="No picks from this follow-up." if args.followup else "No picks this week.",
     )
 
 

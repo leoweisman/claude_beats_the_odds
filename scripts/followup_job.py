@@ -155,6 +155,7 @@ def main() -> int:
             sections=report.sections,
             games=report.analyzed,
             subject_suffix=" — Thursday follow-up",
+            no_picks_text="No picks from this follow-up.",
         )
     except Exception as e:
         logger.error("Follow-up picks were logged but the email could not be sent: %s", e)

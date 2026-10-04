@@ -197,12 +197,14 @@ class FakeDives:
 def job(tmp_path):
     """Run the weekly job with rankings, ratings, ESPN, and Claude replaced."""
     def run(scan=None, dives=None, client=None, ratings=RATINGS, rankings_fresh=True, now=THURSDAY_8PM,
-            espn=(), espn_warning="", **kw):
+            espn=(), espn_warning="", rankings_message=None, **kw):
         espn = list(espn) if espn is not None else None
         dives = dives or FakeDives()
         status = RankingsStatus(rankings_fresh, 4, "2026-09-27T07:00Z",
                                 "Ranked teams are from the AP Top 25 (AP Poll Week 5, dated 2026-09-27)." if rankings_fresh else
                                 "WARNING: rankings could not be updated. Using the previous rankings from 2026-09-20.")
+        if rankings_message:
+            status.message = rankings_message
         with patch("src.weekly_job.update_rankings", return_value=status), \
              patch("src.weekly_job.load_rankings", return_value=FOUR_RANKINGS), \
              patch("src.weekly_job.load_ratings", return_value=ratings), \
@@ -461,13 +463,9 @@ class TestDeferralsInTheWeeklyRun:
         assert clemson.spread_decision == "defer"
         assert any("1 decision(s) deferred to Thursday" in n for n in report.notes)
 
-    def test_poll_age_warning_gets_its_own_note(self, job):
-        from unittest.mock import patch
-        from src.rankings import RankingsStatus
-        status = RankingsStatus(True, 25, "2026-09-27T07:00Z",
-                                "Ranked teams are from the AP Top 25 (x). WARNING: the AP poll in use is dated 2026-09-27 (9 days ago), so this week's may not be out yet.")
-        with patch("src.weekly_job.update_rankings", return_value=status):
-            pass
-        # The fixture patches update_rankings itself, so check the splitting directly
-        base, _, warning = status.message.partition(" WARNING: ")
-        assert base.endswith("(x).") and warning.startswith("the AP poll in use")
+    def test_poll_age_warning_gets_its_own_note_at_the_top(self, job):
+        message = ("Ranked teams are from the AP Top 25 (x). WARNING: the AP poll in use is dated "
+                   "2026-09-27 (9 days ago), so this week's may not be out yet.")
+        report, _, _ = job(rankings_message=message)
+        assert "Ranked teams are from the AP Top 25 (x)." in report.notes
+        assert any(n.startswith("WARNING: the AP poll in use is dated 2026-09-27") for n in report.notes)
