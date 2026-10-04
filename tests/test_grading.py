@@ -9,11 +9,16 @@ import pytest
 
 from src.grading import (
     GradingError,
+    american_to_decimal,
     american_to_probability,
     calculate_line_clv,
+    calculate_price_clv,
     find_closing_lines,
+    find_closing_prices,
     format_clv,
+    format_clv_pct,
     grade_pick,
+    needs_alternate_lines,
     probability_to_american,
 )
 from tests.test_pick_logger import make_pick
@@ -304,3 +309,158 @@ def test_format_clv():
     assert format_clv(total("over", 47.5), -1.5) == "-1.5 pts"
     assert format_clv(moneyline("away", 310), 0.0193) == "+1.9%"
     assert format_clv(spread("away", 10.5), None) == "n/a"
+
+
+# ─── CLV % (price vs. the closing price at the same line) ────────────
+
+
+def alternate_game(spreads: dict | None = None, totals: dict | None = None) -> dict:
+    """
+    Build an alternate-lines closing snapshot for Auburn @ Georgia.
+
+    spreads: {book: [(auburn_line, auburn_price), ...]}
+    totals:  {book: [(total, over_price), ...]}
+    """
+    books = {}
+    for key, rows in (spreads or {}).items():
+        books.setdefault(key, []).append({"key": "alternate_spreads", "outcomes": [
+            {"name": "Auburn Tigers", "price": price, "point": line} for line, price in rows
+        ]})
+    for key, rows in (totals or {}).items():
+        books.setdefault(key, []).append({"key": "alternate_totals", "outcomes": [
+            {"name": "Over", "price": price, "point": line} for line, price in rows
+        ]})
+    return {
+        "id": "evt_georgia_auburn",
+        "home_team": "Georgia Bulldogs",
+        "away_team": "Auburn Tigers",
+        "bookmakers": [{"key": k, "title": k, "markets": m} for k, m in books.items()],
+    }
+
+
+def test_american_to_decimal():
+    assert american_to_decimal(-110) == pytest.approx(1.90909, abs=1e-5)
+    assert american_to_decimal(150) == 2.5
+    assert american_to_decimal(100) == 2.0
+    assert american_to_decimal(-200) == 1.5
+
+
+class TestCalculatePriceClv:
+    def test_better_price_than_the_close_is_positive(self):
+        # -110 pays 1.909; the close of -145 pays 1.690 -> 1.909 / 1.690 - 1 = +13.0%
+        assert calculate_price_clv(-110, -145) == pytest.approx(0.1299, abs=1e-4)
+
+    def test_worse_price_than_the_close_is_negative(self):
+        # -110 (1.909) vs +100 (2.0) -> -4.5%
+        assert calculate_price_clv(-110, 100) == pytest.approx(-0.0455, abs=1e-4)
+
+    def test_same_price_is_zero(self):
+        assert calculate_price_clv(-110, -110) == 0.0
+
+    def test_underdog_prices(self):
+        # +310 (4.1) vs a close of +280 (3.8) -> +7.9%
+        assert calculate_price_clv(310, 280) == pytest.approx(0.0789, abs=1e-4)
+
+
+class TestFindClosingPrices:
+    def test_line_unchanged_uses_main_market_prices(self):
+        # Took Auburn +9.5 -110 at FanDuel. On the main market, FanDuel (-110),
+        # DraftKings (-108) and Fanatics (-110) closed on +9.5; BetMGM (+9) and
+        # Caesars (+10) were on other numbers, so they don't count.
+        pick = spread("away", 9.5)
+        closing = find_closing_prices(pick, [closing_game(FIVE_BOOK_SPREADS)], BOOKS)
+
+        assert closing.same_book_price == -110
+        assert closing.clv_pct_same_book == 0.0
+        assert closing.books_used == ["draftkings", "fanatics", "fanduel"]
+        assert closing.consensus_price == -110.0      # median of -110, -108, -110
+        assert closing.clv_pct_consensus == 0.0
+        assert closing.notes == []
+
+    def test_line_moved_uses_alternate_lines(self):
+        # Took Auburn +10.5 -110 at FanDuel; the main line closed +9.5, so +10.5
+        # is an alternate line at the close: FanDuel -130, DraftKings -125, BetMGM -128.
+        alts = alternate_game(spreads={
+            "fanduel": [(9.5, -110), (10.5, -130), (11.5, -150)],
+            "draftkings": [(10.5, -125)],
+            "betmgm": [(10.5, -128)],
+        })
+        pick = spread("away", 10.5)
+        closing = find_closing_prices(pick, [closing_game(FIVE_BOOK_SPREADS), alts], BOOKS)
+
+        assert closing.same_book_price == -130
+        # 1.909 / 1.769 - 1 = +7.9%
+        assert closing.clv_pct_same_book == pytest.approx(0.0791, abs=1e-4)
+        assert closing.books_used == ["betmgm", "draftkings", "fanduel"]
+        assert closing.consensus_price == -128.0     # median of -125, -128, -130
+        # 1.909 x 0.5614 - 1 = +7.2%
+        assert closing.clv_pct_consensus == pytest.approx(0.0718, abs=1e-4)
+
+    def test_main_line_missing_from_a_books_alternates_is_still_found(self):
+        # DraftKings leaves its main line out of its alternate lines. Took
+        # Over 56.5 -108 at BetMGM; DraftKings' MAIN total closed 56.5 (-105).
+        main = closing_game({}, totals={"draftkings": (56.5, -105, -115), "betmgm": (55.5, -120, -110)})
+        alts = alternate_game(totals={
+            "draftkings": [(55.5, -121), (57.5, -103)],   # no 56.5 here
+            "betmgm": [(56.5, -102)],
+        })
+        pick = total("over", 56.5, odds=-108, bookmaker="BetMGM", bookmaker_key="betmgm")
+        closing = find_closing_prices(pick, [main, alts], BOOKS)
+
+        assert closing.same_book_price == -102
+        assert closing.books_used == ["betmgm", "draftkings"]
+        assert closing.clv_pct_same_book == pytest.approx(calculate_price_clv(-108, -102), abs=1e-4)
+
+    def test_moneyline(self):
+        main = closing_game({}, moneylines={"fanduel": (-380, 280), "draftkings": (-400, 290)})
+        closing = find_closing_prices(moneyline("away", 310), [main], BOOKS)
+
+        assert closing.same_book_price == 280
+        assert closing.clv_pct_same_book == pytest.approx(0.0789, abs=1e-4)
+        assert closing.books_used == ["draftkings", "fanduel"]
+
+    def test_pick_book_without_the_line_leaves_same_book_blank(self):
+        alts = alternate_game(spreads={"draftkings": [(10.5, -125)]})
+        closing = find_closing_prices(spread("away", 10.5), [closing_game(FIVE_BOOK_SPREADS), alts], BOOKS)
+
+        assert closing.same_book_price is None and closing.clv_pct_same_book is None
+        assert closing.books_used == ["draftkings"]
+        assert "FanDuel had no closing price" in closing.notes[0]
+
+    def test_nobody_offers_the_line(self):
+        closing = find_closing_prices(spread("away", 14.5), [closing_game(FIVE_BOOK_SPREADS), None], BOOKS)
+        assert closing.clv_pct_same_book is None and closing.clv_pct_consensus is None
+        assert len(closing.notes) == 2
+
+    def test_unconfigured_books_are_ignored(self):
+        alts = alternate_game(spreads={"bovada": [(10.5, -200)], "fanduel": [(10.5, -130)]})
+        closing = find_closing_prices(spread("away", 10.5), [alts], BOOKS)
+        assert closing.books_used == ["fanduel"]
+
+
+class TestNeedsAlternateLines:
+    def test_not_needed_when_every_book_closed_on_the_pick_line(self):
+        same = {k: (-9.5, -110, -110) for k in BOOKS}
+        assert needs_alternate_lines(spread("away", 9.5), closing_game(same), BOOKS) is False
+
+    def test_needed_when_any_book_closed_on_another_number(self):
+        # BetMGM closed +9 and Caesars +10
+        assert needs_alternate_lines(spread("away", 9.5), closing_game(FIVE_BOOK_SPREADS), BOOKS) is True
+
+    def test_needed_for_a_total_whose_line_moved(self):
+        main = closing_game({}, totals={"fanduel": (55.5, -115, -105)})
+        assert needs_alternate_lines(total("over", 56.5), main, BOOKS) is True
+
+    def test_never_needed_for_a_moneyline(self):
+        main = closing_game({}, moneylines={"fanduel": (-380, 280)})
+        assert needs_alternate_lines(moneyline("away", 310), main, BOOKS) is False
+
+    def test_not_needed_without_a_main_snapshot(self):
+        assert needs_alternate_lines(spread("away", 9.5), None, BOOKS) is False
+
+
+def test_format_clv_pct():
+    assert format_clv_pct(0.1299) == "+13.0%"
+    assert format_clv_pct(-0.0455) == "-4.5%"
+    assert format_clv_pct(0.0) == "+0.0%"
+    assert format_clv_pct(None) == "n/a"

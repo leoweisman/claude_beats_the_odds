@@ -21,6 +21,17 @@ CLV units depend on the bet type:
     49 is +1.5. Positive is good.
   - moneyline: change in implied win probability (0.03 = 3 percentage
     points). Taking +150 (40.0%) that closes +130 (43.5%) is +0.035.
+
+CLV % — the main CLV number, the same for every bet type. It compares the
+pick's price with the closing price for the SAME bet (same side, same
+line), with no adjustment for the bookmaker's margin:
+
+    CLV % = (pick's decimal odds / closing decimal odds) - 1
+
+Taking -110 (1.909) on a bet that closes -145 (1.690) is +13.0%. If the
+line moved, the closing price at the pick's line comes from that book's
+alternate lines. Alternate lines carry a bigger margin than main lines,
+which flatters CLV % a little on picks whose line moved.
 """
 
 import statistics
@@ -31,6 +42,12 @@ from src.data_models import Pick
 
 # Which The-Odds-API market holds each bet type
 MARKET_KEYS = {"spread": "spreads", "total": "totals", "moneyline": "h2h"}
+
+# Where the other lines (not the main one) for spreads and totals are
+ALT_MARKET_KEYS = {"spread": "alternate_spreads", "total": "alternate_totals"}
+
+# A consensus price built from fewer books than this is noted in the email
+MIN_CONSENSUS_BOOKS = 3
 
 
 class GradingError(Exception):
@@ -254,3 +271,186 @@ def format_clv(pick: Pick, clv: Optional[float]) -> str:
     if pick.bet_type == "moneyline":
         return f"{clv * 100:+.1f}%"
     return f"{clv:+g} pts"
+
+
+# ---------------------------------------------------------------------------
+# CLV % — the pick's price vs. the closing price at the same line
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ClosingPrices:
+    """Closing prices for the exact bet a pick made (same side, same line)."""
+
+    # Same book as the pick (None if that book had no price for this line)
+    same_book_price: Optional[int] = None
+    clv_pct_same_book: Optional[float] = None
+    # Median across the configured books that had a price for this line
+    consensus_price: Optional[float] = None
+    clv_pct_consensus: Optional[float] = None
+    books_used: list[str] = field(default_factory=list)
+    # Problems worth flagging in the post-mortem email (empty if none)
+    notes: list[str] = field(default_factory=list)
+
+
+def american_to_decimal(odds: float) -> float:
+    """Convert American odds to decimal odds (-110 -> 1.909, +150 -> 2.5)."""
+    if odds == 0:
+        raise ValueError("American odds cannot be 0.")
+    if odds < 0:
+        return 1.0 + 100.0 / abs(odds)
+    return 1.0 + odds / 100.0
+
+
+def calculate_price_clv(pick_odds: float, closing_odds: float) -> float:
+    """
+    CLV % for one pick: how much better (or worse) its price was than the close.
+
+    Both prices must be for the same bet (same side and line).
+
+    Args:
+        pick_odds: American odds the pick was made at.
+        closing_odds: American closing odds for the same bet.
+
+    Returns:
+        A fraction: 0.13 means the pick's price paid 13% more than the
+        closing price. Positive is good.
+    """
+    return american_to_decimal(pick_odds) / american_to_decimal(closing_odds) - 1.0
+
+
+def _outcome_name(pick: Pick, game: dict[str, Any]) -> Optional[str]:
+    """The outcome name the odds data uses for a pick's side."""
+    return {
+        "home": game.get("home_team", pick.home_team),
+        "away": game.get("away_team", pick.away_team),
+        "over": "Over",
+        "under": "Under",
+    }.get(pick.selection_side or "")
+
+
+def prices_at_pick_line(
+    pick: Pick,
+    games: list[Optional[dict[str, Any]]],
+    bookmaker_keys: list[str],
+) -> dict[str, int]:
+    """
+    Each configured book's closing price for the exact bet a pick made.
+
+    Main and alternate markets are merged: some books (DraftKings, for one)
+    leave their main line out of their alternate lines, so a book's price
+    for the pick's line may be in either market.
+
+    Args:
+        pick: The pick.
+        games: The game's dicts from closing snapshots — usually the main
+            snapshot and the alternate-lines snapshot. None entries are skipped.
+        bookmaker_keys: The configured bookmakers.
+
+    Returns:
+        {bookmaker key: American price} for every book offering that exact bet.
+    """
+    markets = [MARKET_KEYS.get(pick.bet_type), ALT_MARKET_KEYS.get(pick.bet_type)]
+    is_moneyline = pick.bet_type == "moneyline"
+    prices: dict[str, int] = {}
+
+    for game in games:
+        if not game:
+            continue
+        name = _outcome_name(pick, game)
+        for bookmaker in game.get("bookmakers", []):
+            key = bookmaker.get("key", "")
+            if key not in bookmaker_keys or key in prices:
+                continue
+            for market in bookmaker.get("markets", []):
+                if market.get("key") not in markets:
+                    continue
+                for outcome in market.get("outcomes", []):
+                    if outcome.get("name") != name or outcome.get("price") is None:
+                        continue
+                    point = outcome.get("point")
+                    if is_moneyline or (
+                        point is not None and pick.line is not None and float(point) == pick.line
+                    ):
+                        prices[key] = outcome["price"]
+    return prices
+
+
+def needs_alternate_lines(
+    pick: Pick,
+    main_game: Optional[dict[str, Any]],
+    bookmaker_keys: list[str],
+) -> bool:
+    """
+    Do we need the alternate lines to price this pick at the close?
+
+    Yes for a spread or total when some configured book posted a main
+    closing line for the picked side that isn't the pick's line (the line
+    moved, or that book was on a different number). Moneylines never do.
+    """
+    if pick.bet_type not in ALT_MARKET_KEYS or main_game is None or pick.line is None:
+        return False
+    name = _outcome_name(pick, main_game)
+    for bookmaker in main_game.get("bookmakers", []):
+        if bookmaker.get("key", "") not in bookmaker_keys:
+            continue
+        for market in bookmaker.get("markets", []):
+            if market.get("key") != MARKET_KEYS[pick.bet_type]:
+                continue
+            for outcome in market.get("outcomes", []):
+                point = outcome.get("point")
+                if outcome.get("name") == name and point is not None and float(point) != pick.line:
+                    return True
+    return False
+
+
+def find_closing_prices(
+    pick: Pick,
+    games: list[Optional[dict[str, Any]]],
+    bookmaker_keys: list[str],
+) -> ClosingPrices:
+    """
+    Find the closing prices for a pick's exact bet and compute both CLV % values.
+
+    Args:
+        pick: The pick to evaluate.
+        games: The game's dicts from the closing snapshots (main, and
+            alternate lines if they were needed).
+        bookmaker_keys: The configured bookmakers.
+
+    Returns:
+        ClosingPrices. Values that couldn't be determined are None and
+        explained in `notes`.
+    """
+    closing = ClosingPrices()
+    if pick.selection_side is None:
+        closing.notes.append("pick has no side recorded, so it can't be compared to a closing price")
+        return closing
+    if pick.bet_type != "moneyline" and pick.line is None:
+        closing.notes.append("pick has no line recorded, so it can't be compared to a closing price")
+        return closing
+
+    prices = prices_at_pick_line(pick, games, bookmaker_keys)
+    line_text = "this bet" if pick.bet_type == "moneyline" else f"the pick's line ({pick.selection})"
+
+    if pick.bookmaker_key in prices:
+        closing.same_book_price = prices[pick.bookmaker_key]
+        closing.clv_pct_same_book = round(calculate_price_clv(pick.odds, closing.same_book_price), 4)
+    else:
+        book = pick.bookmaker or pick.bookmaker_key or "the pick's book"
+        closing.notes.append(f"{book} had no closing price for {line_text}, so same-book CLV % is blank")
+
+    if prices:
+        closing.books_used = sorted(prices)
+        # Median of implied probabilities, the same way the consensus line is built
+        median_probability = statistics.median(american_to_probability(p) for p in prices.values())
+        closing.consensus_price = round(probability_to_american(median_probability), 1)
+        closing.clv_pct_consensus = round(american_to_decimal(pick.odds) * median_probability - 1.0, 4)
+    else:
+        closing.notes.append(f"no configured book had a closing price for {line_text}, so CLV % is blank")
+
+    return closing
+
+
+def format_clv_pct(value: Optional[float]) -> str:
+    """Format a CLV % value for display: '+13.0%' or 'n/a'."""
+    return "n/a" if value is None else f"{value * 100:+.1f}%"
