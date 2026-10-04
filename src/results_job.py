@@ -730,7 +730,7 @@ def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None) -> list
 def _headline(summary: dict[str, Any], season: bool = False) -> list[tuple[str, str]]:
     """The key numbers for the top of the email, as (label, value) pairs."""
     roi = f" (ROI {summary['roi_pct']:+.1f}%)" if summary["roi_pct"] is not None else ""
-    record = summary["record"] + (f" from {summary['graded']} graded pick(s)" if season else " (W-L-P)")
+    record = summary["record"] + ("" if season else " (W-L-P)")
     return [
         ("Record", record),
         ("Units risked", f"{summary['risked']:g}u"),
@@ -794,7 +794,7 @@ def build_post_mortem_email(
         subject += f" ({week_summary['ungraded']} not graded)"
 
     # ---- Plain text ----
-    lines = [f"{label} Agent Results — Week {week}, {season}", "=" * 50, "", f"THIS WEEK (Week {week})"]
+    lines = [f"{label} Agent Results — Week {week}, {season}", "=" * 50, "", "THIS WEEK"]
     lines += [f"  {name + ':':<14}{value}" for name, value in _headline(week_summary)]
     lines += ["", "-" * 50, f"SEASON TO DATE ({season})"]
     lines += [f"  {name + ':':<14}{value}" for name, value in _headline(season_summary, season=True)]
@@ -893,7 +893,7 @@ def build_post_mortem_email(
     <p style="margin:0 0 16px 0;color:#777;font-size:14px;">Week {week}, {season}</p>
 
     <div style="background:#f0f4f8;border-radius:8px;padding:12px 14px;margin-bottom:16px;">
-        {stats_html(f"This week (Week {week})", _headline(week_summary))}
+        {stats_html("This week", _headline(week_summary))}
         <hr style="border:none;border-top:1px solid #d5dde6;margin:12px 0;">
         {stats_html(f"Season to date ({season})", _headline(season_summary, season=True))}
     </div>

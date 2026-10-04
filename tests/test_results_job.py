@@ -278,7 +278,7 @@ class TestWhenTheEmailGoesOut:
         env.log()
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
         text = report.weeks[0].email[1]
-        assert "Record:       1-1-0 from 2 graded pick(s)" in text
+        assert "Record:       1-1-0\n" in text and "graded pick(s)" not in text
         season = text[text.index("SEASON TO DATE"):text.index("RESULTS")]
         assert "Profit/loss:  -0.09u (ROI -4.5%)" in season and "Units risked: 2u" in season
 
@@ -618,7 +618,7 @@ class TestResultsEmailLayout:
         env.log(**IOWA)                       # never shows up in the scores feed
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SUNDAY_NIGHT, final=True)
         subject, text, html = report.weeks[0].email
-        order = ["THIS WEEK (Week 5)", "SEASON TO DATE (2026)", "NEEDS ATTENTION", "RESULTS",
+        order = ["THIS WEEK\n", "SEASON TO DATE (2026)", "NEEDS ATTENTION", "RESULTS",
                  "DID THE SCAN PREDICT VALUE?", "CLV % compares"]
         positions = [text.index(heading) for heading in order]
         assert positions == sorted(positions)
@@ -631,7 +631,7 @@ class TestResultsEmailLayout:
         env.log()
         html = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT).weeks[0].email[2]
         assert "<pre" not in html and "<table" in html and "<th" in html
-        assert "This week (Week 5)" in html and "Season to date (2026)" in html
+        assert ">This week</div>" in html and "Season to date (2026)" in html and "(Week 5)" not in html
         assert "color:#2e7d32;font-weight:700;'>WIN</td>" in html          # wins in green
         assert html.index("Results</h3>") < html.index("Did the scan predict value?")
 
