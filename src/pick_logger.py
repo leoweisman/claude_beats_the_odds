@@ -71,6 +71,12 @@ ADDED_COLUMNS = {
     "away_score": "INTEGER",
     "graded_at": "TEXT",
     "scan_flagged": "INTEGER",
+    "closing_price_at_line": "INTEGER",
+    "clv_pct_same_book": "REAL",
+    "consensus_price_at_line": "REAL",
+    "clv_pct_consensus": "REAL",
+    "clv_pct_books": "INTEGER",
+    "clv_pct_checked_at": "TEXT",
 }
 
 # Index for common queries
@@ -478,6 +484,8 @@ POST_MORTEM_COLUMNS = {
     "closing_line", "closing_odds", "clv_same_book",
     "consensus_closing_line", "consensus_closing_odds", "clv_consensus",
     "closing_snapshot_time",
+    "closing_price_at_line", "clv_pct_same_book", "consensus_price_at_line",
+    "clv_pct_consensus", "clv_pct_books", "clv_pct_checked_at",
 }
 
 

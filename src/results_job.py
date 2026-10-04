@@ -14,7 +14,11 @@ What a nightly run does, for each week whose post-mortem hasn't gone out:
   4. For each distinct kickoff time, pull the historical odds snapshot at
      kickoff and record each pick's closing line, same-book CLV, and
      consensus CLV.
-  5. Send the post-mortem email once every pick for the week is graded,
+  5. Work out CLV % (the pick's price vs. the closing price at the pick's
+     own line). Where some book closed on a different number, that game's
+     closing alternate lines are pulled (one call per game, 10 credits per
+     market). Picks whose line was everyone's closing line need no extra call.
+  6. Send the post-mortem email once every pick for the week is graded,
      or on the final (Monday) run regardless. Anything that couldn't be
      graded is listed in the email with the game and the reason.
 """
@@ -31,13 +35,18 @@ from src.backup import backup_database
 from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import Pick
 from src.grading import (
+    ALT_MARKET_KEYS,
     MARKET_KEYS,
+    MIN_CONSENSUS_BOOKS,
     GradingError,
     find_closing_lines,
+    find_closing_prices,
     format_clv,
+    format_clv_pct,
     grade_pick,
+    needs_alternate_lines,
 )
-from src.odds_client import OddsAPIError, OddsClient
+from src.odds_client import CLOSING_SNAPSHOTS_DIR, OddsAPIError, OddsClient
 from src.pick_logger import get_deep_dive_games, get_picks, update_pick_post_mortem
 from src.results_scorer import calculate_pnl
 from src.team_names import match_strength
@@ -185,6 +194,7 @@ def fetch_closing_lines(
     bookmaker_keys: list[str],
     now: datetime,
     db_path: Path | None = None,
+    snapshots: dict[datetime, list[dict]] | None = None,
 ) -> dict[str, str]:
     """
     Record closing lines and both CLV values for picks whose games have kicked off.
@@ -199,6 +209,8 @@ def fetch_closing_lines(
         bookmaker_keys: The configured bookmakers (for the consensus).
         now: Current time.
         db_path: Optional override for database path.
+        snapshots: If given, each snapshot's games are added to it under
+            the kickoff time, so the CLV % step can reuse them.
 
     Returns:
         {pick_id: reason} for each pick whose closing lines could NOT be recorded.
@@ -226,6 +238,8 @@ def fetch_closing_lines(
                 problems[pick.pick_id] = f"closing lines could not be retrieved: {e}"
             continue
 
+        if snapshots is not None:
+            snapshots[kickoff] = snapshot.get("games", [])
         games = {g.get("id"): g for g in snapshot.get("games", [])}
         snapshot_time = _parse_time(snapshot.get("timestamp"))
         for pick in group:
@@ -254,6 +268,154 @@ def fetch_closing_lines(
     return problems
 
 
+def _covers(games: list[dict], group: list[Pick]) -> bool:
+    """Does a closing snapshot have every pick's game, with its market posted somewhere?"""
+    by_id = {g.get("id"): g for g in games}
+    for pick in group:
+        game = by_id.get(pick.game_id)
+        if game is None:
+            return False
+        market = MARKET_KEYS.get(pick.bet_type)
+        if not any(m.get("key") == market for b in game.get("bookmakers", []) for m in b.get("markets", [])):
+            return False
+    return True
+
+
+def _main_closing_games(
+    group: list[Pick],
+    kickoff: datetime,
+    client: OddsClient,
+    snapshots: dict[datetime, list[dict]],
+    closing_dir: Path,
+) -> dict[str, dict]:
+    """
+    The main-market closing odds for a group of picks sharing a kickoff time.
+
+    Uses, in order: the snapshot pulled earlier in this run, a snapshot
+    saved by an earlier run that has every pick's game and market, or
+    (only if neither exists) a new historical pull.
+
+    Raises:
+        OddsAPIError: If a new pull was needed and failed.
+    """
+    games = snapshots.get(kickoff)
+    if games is None:
+        sport = group[0].sport
+        pattern = f"{sport}_closing_{kickoff.astimezone(timezone.utc).strftime('%Y%m%d_%H%M')}_*.json"
+        games = None
+        for path in sorted(closing_dir.glob(pattern), reverse=True):
+            try:
+                saved = json.loads(path.read_text()).get("games", [])
+            except (OSError, ValueError):
+                continue
+            if _covers(saved, group):
+                games = saved
+                logger.info("Reusing saved closing snapshot %s", path.name)
+                break
+        if games is None:
+            markets = sorted({MARKET_KEYS[p.bet_type] for p in group if p.bet_type in MARKET_KEYS})
+            event_ids = sorted({p.game_id for p in group})
+            games = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids).get("games", [])
+        snapshots[kickoff] = games
+    return {g.get("id"): g for g in games}
+
+
+def fetch_closing_prices(
+    picks: list[Pick],
+    client: OddsClient,
+    bookmaker_keys: list[str],
+    now: datetime,
+    db_path: Path | None = None,
+    snapshots: dict[datetime, list[dict]] | None = None,
+    closing_dir: Path | None = None,
+) -> dict[str, str]:
+    """
+    Record CLV % for picks whose closing lines are already in.
+
+    CLV % compares the pick's price with the closing price for the exact
+    same bet (same side and line). For a spread or total where some book
+    closed on a different number, the game's closing alternate lines are
+    pulled — one call per game covering every alternate market its picks
+    need (10 credits per market). Picks already done are skipped.
+
+    Args:
+        picks: Picks to consider.
+        client: Odds client.
+        bookmaker_keys: The configured bookmakers.
+        now: Current time (recorded as when CLV % was worked out).
+        db_path: Optional override for database path.
+        snapshots: Main closing snapshots already pulled this run, by kickoff.
+        closing_dir: Where saved closing snapshots are (default data/odds_snapshots/closing/).
+
+    Returns:
+        {pick_id: reason} for each pick whose CLV % could NOT be worked out this run.
+    """
+    snapshots = snapshots if snapshots is not None else {}
+    closing_dir = closing_dir or CLOSING_SNAPSHOTS_DIR
+    problems: dict[str, str] = {}
+
+    by_kickoff: dict[datetime, list[Pick]] = {}
+    for pick in picks:
+        if pick.closing_snapshot_time is None or pick.clv_pct_checked_at is not None:
+            continue
+        if pick.commence_time is None:
+            continue
+        by_kickoff.setdefault(pick.commence_time, []).append(pick)
+
+    for kickoff, group in sorted(by_kickoff.items()):
+        try:
+            main_games = _main_closing_games(group, kickoff, client, snapshots, closing_dir)
+        except OddsAPIError as e:
+            for pick in group:
+                problems[pick.pick_id] = f"closing odds could not be retrieved: {e}"
+            continue
+
+        # Which games need their alternate lines, and for which markets
+        needed: dict[str, set[str]] = {}
+        for pick in group:
+            if needs_alternate_lines(pick, main_games.get(pick.game_id), bookmaker_keys):
+                needed.setdefault(pick.game_id, set()).add(ALT_MARKET_KEYS[pick.bet_type])
+
+        alt_games: dict[str, Optional[dict]] = {}
+        alt_errors: dict[str, str] = {}
+        for game_id, markets in sorted(needed.items()):
+            try:
+                result = client.fetch_historical_event_odds(group[0].sport, game_id, kickoff, sorted(markets))
+                alt_games[game_id] = result.get("game")
+            except OddsAPIError as e:
+                alt_errors[game_id] = str(e)
+
+        for pick in group:
+            if pick.game_id in alt_errors:
+                problems[pick.pick_id] = f"closing alternate lines could not be retrieved: {alt_errors[pick.game_id]}"
+                continue
+            main = main_games.get(pick.game_id)
+            if main is None:
+                problems[pick.pick_id] = "game not found in the closing odds snapshot"
+                continue
+
+            prices = find_closing_prices(pick, [main, alt_games.get(pick.game_id)], bookmaker_keys)
+            update_pick_post_mortem(
+                pick.pick_id,
+                db_path=db_path,
+                closing_price_at_line=prices.same_book_price,
+                clv_pct_same_book=prices.clv_pct_same_book,
+                consensus_price_at_line=prices.consensus_price,
+                clv_pct_consensus=prices.clv_pct_consensus,
+                clv_pct_books=len(prices.books_used),
+                clv_pct_checked_at=now,
+            )
+            logger.info(
+                "CLV %% for %s: same book %s, consensus %s (%d book(s))",
+                pick.selection,
+                format_clv_pct(prices.clv_pct_same_book),
+                format_clv_pct(prices.clv_pct_consensus),
+                len(prices.books_used),
+            )
+
+    return problems
+
+
 def _parse_time(value: Optional[str]) -> Optional[datetime]:
     """Parse an ISO time string from the API."""
     try:
@@ -270,8 +432,9 @@ def summarize(picks: list[Pick]) -> dict[str, Any]:
     """
     Summarize a set of picks: record, units, P&L, ROI, and average CLV.
 
-    CLV is averaged separately for spreads/totals (points) and moneylines
-    (probability), since the two are in different units.
+    CLV % is averaged across every bet type, weighted by units risked.
+    The points-based CLV is averaged separately for spreads/totals
+    (points) and moneylines (probability), since those are in different units.
     """
     graded = [p for p in picks if p.result is not None]
     wins = sum(1 for p in graded if p.result == "win")
@@ -282,6 +445,12 @@ def summarize(picks: list[Pick]) -> dict[str, Any]:
 
     def average(values: list[float]) -> Optional[float]:
         return round(statistics.mean(values), 4) if values else None
+
+    def weighted(attribute: str) -> Optional[float]:
+        """Unit-weighted average of a CLV % field over the picks that have one."""
+        rows = [(p.unit_size, getattr(p, attribute)) for p in picks if getattr(p, attribute) is not None]
+        units = sum(u for u, _ in rows)
+        return round(sum(u * v for u, v in rows) / units, 4) if units else None
 
     line_picks = [p for p in picks if p.bet_type != "moneyline"]
     ml_picks = [p for p in picks if p.bet_type == "moneyline"]
@@ -296,6 +465,8 @@ def summarize(picks: list[Pick]) -> dict[str, Any]:
         "risked": round(risked, 4),
         "pnl": round(pnl, 4),
         "roi_pct": round(pnl / risked * 100, 1) if risked else None,
+        "clv_pct_same_book": weighted("clv_pct_same_book"),
+        "clv_pct_consensus": weighted("clv_pct_consensus"),
         "clv_same_book_pts": average([p.clv_same_book for p in line_picks if p.clv_same_book is not None]),
         "clv_consensus_pts": average([p.clv_consensus for p in line_picks if p.clv_consensus is not None]),
         "clv_same_book_ml": average([p.clv_same_book for p in ml_picks if p.clv_same_book is not None]),
@@ -341,7 +512,8 @@ def scan_split(picks: list[Pick], games: list[dict] | None = None) -> list[str]:
             f"{summary['picks']} pick(s), record {summary['record']}, "
             f"{summary['pnl']:+.2f}u on {summary['risked']:g}u risked{roi}"
         )
-        parts.append(f"avg consensus CLV {_clv_summary(summary, 'consensus')}")
+        parts.append(f"avg consensus CLV % {format_clv_pct(summary['clv_pct_consensus'])}")
+        parts.append(f"avg consensus line move {_clv_summary(summary, 'consensus')}")
         lines.append(f"{title}: " + "; ".join(parts))
     return lines
 
@@ -350,14 +522,17 @@ def build_flags(
     picks: list[Pick],
     grade_reasons: dict[str, str],
     closing_problems: dict[str, str],
+    price_problems: dict[str, str] | None = None,
 ) -> list[str]:
     """
     List everything in a week that needs the operator's attention.
 
     Covers picks that couldn't be graded (with the game and the reason),
-    picks with no closing lines, and picks whose own book had no closing
-    line (same-book CLV blank; consensus CLV still shown).
+    picks with no closing lines, picks whose own book had no closing
+    line (same-book CLV blank; consensus CLV still shown), and the same
+    for CLV %.
     """
+    price_problems = price_problems or {}
     flags = []
     for pick in picks:
         game = f"{pick.away_team} at {pick.home_team}"
@@ -380,6 +555,18 @@ def build_flags(
                 )
             if pick.clv_consensus is None:
                 flags.append(f"CONSENSUS CLV BLANK: {what}. No configured book had a closing line.")
+
+        if pick.clv_pct_checked_at is None:
+            if pick.pick_id in price_problems:
+                flags.append(f"NO CLV %: {what}. Reason: {price_problems[pick.pick_id]}.")
+        elif pick.clv_pct_consensus is None:
+            flags.append(f"CLV % BLANK: {what}. No configured book had a closing price at the pick's line.")
+        elif pick.clv_pct_same_book is None:
+            book = pick.bookmaker or "the pick's book"
+            flags.append(
+                f"SAME-BOOK CLV % BLANK: {what}. {book} had no closing price at the pick's line; "
+                f"consensus CLV % is {format_clv_pct(pick.clv_pct_consensus)}."
+            )
     return flags
 
 
@@ -396,6 +583,33 @@ def _line_text(pick: Pick, line: Optional[float], odds: Optional[float]) -> str:
         return price
     number = f"{line:g}" if pick.bet_type == "total" else f"{line:+g}"
     return f"{number} {price}".strip()
+
+
+# Footer text for the post-mortem email and the season report
+CLV_EXPLANATION = [
+    "CLV % compares the pick's price with the closing price for the same bet at",
+    "the same line: decimal odds / closing decimal odds - 1. Positive means the",
+    "pick's price beat the close. Averages are weighted by units risked. Where",
+    "the line moved, the closing price at the pick's line comes from the books'",
+    "alternate lines, which carry a bigger margin, so CLV % flatters those picks",
+    "a little. Line move is the points the line moved in the pick's favour by",
+    "kickoff (for moneylines, the change in implied win probability).",
+]
+
+
+def _clv_pct_lines(pick: Pick) -> list[str]:
+    """The CLV % line for one pick in the post-mortem email."""
+    if pick.clv_pct_checked_at is None:
+        return ["     CLV %: not worked out yet"]
+    same = format_clv_pct(pick.clv_pct_same_book)
+    if pick.closing_price_at_line is not None:
+        same += f" ({pick.bookmaker or 'same book'} closed {pick.closing_price_at_line:+d} at this line)"
+    consensus = format_clv_pct(pick.clv_pct_consensus)
+    if pick.consensus_price_at_line is not None:
+        books = pick.clv_pct_books or 0
+        few = " — few books, treat with care" if books < MIN_CONSENSUS_BOOKS else ""
+        consensus += f" (median {pick.consensus_price_at_line:+.0f}, {books} book{'s' if books != 1 else ''}{few})"
+    return [f"     CLV %: {same}; consensus {consensus}"]
 
 
 def _clv_summary(summary: dict[str, Any], kind: str) -> str:
@@ -455,8 +669,10 @@ def build_post_mortem_email(
         f"Record:        {week_summary['record']} (W-L-P)",
         f"Units risked:  {week_summary['risked']:g}u",
         f"Profit/loss:   {week_summary['pnl']:+.2f}u  (ROI {roi})",
-        f"Avg CLV, same book:  {_clv_summary(week_summary, 'same_book')}",
-        f"Avg CLV, consensus:  {_clv_summary(week_summary, 'consensus')}",
+        f"Avg CLV %, same book:  {format_clv_pct(week_summary['clv_pct_same_book'])}",
+        f"Avg CLV %, consensus:  {format_clv_pct(week_summary['clv_pct_consensus'])}",
+        f"Avg line move, same book:  {_clv_summary(week_summary, 'same_book')}",
+        f"Avg line move, consensus:  {_clv_summary(week_summary, 'consensus')}",
         "",
     ]
 
@@ -486,13 +702,16 @@ def build_post_mortem_email(
             f"  {i}. {outcome} — {pick.selection} ({pick.odds:+d}) at {pick.bookmaker or '?'}, "
             f"{pick.unit_size:g}u [{pick.confidence}]",
             f"     Final: {score}",
-            f"     Close at {pick.bookmaker or 'same book'}: "
-            f"{_line_text(pick, pick.closing_line, pick.closing_odds)}"
-            f"   CLV {format_clv(pick, pick.clv_same_book)}",
-            f"     Consensus close (median of books): "
-            f"{_line_text(pick, pick.consensus_closing_line, pick.consensus_closing_odds)}"
-            f"   CLV {format_clv(pick, pick.clv_consensus)}",
+            *_clv_pct_lines(pick),
         ]
+        if pick.bet_type != "moneyline":
+            lines += [
+                f"     Line move: {pick.bookmaker or 'same book'} closed "
+                f"{_line_text(pick, pick.closing_line, pick.closing_odds)}"
+                f" ({format_clv(pick, pick.clv_same_book)}); median of books "
+                f"{_line_text(pick, pick.consensus_closing_line, pick.consensus_closing_odds)}"
+                f" ({format_clv(pick, pick.clv_consensus)})",
+            ]
 
     lines += ["", "-" * 50, "DID THE SCAN PREDICT VALUE? — THIS WEEK", "-" * 50]
     lines += [f"  {line}" for line in scan_split(week_picks, week_games)] or ["  No picks this week."]
@@ -505,15 +724,17 @@ def build_post_mortem_email(
         "-" * 50,
         f"  Record:       {season_summary['record']} from {season_summary['graded']} graded pick(s)",
         f"  Profit/loss:  {season_summary['pnl']:+.2f}u on {season_summary['risked']:g}u risked (ROI {season_roi})",
-        f"  Avg CLV, same book:  {_clv_summary(season_summary, 'same_book')}",
-        f"  Avg CLV, consensus:  {_clv_summary(season_summary, 'consensus')}",
+        f"  Avg CLV %, same book:  {format_clv_pct(season_summary['clv_pct_same_book'])}",
+        f"  Avg CLV %, consensus:  {format_clv_pct(season_summary['clv_pct_consensus'])}",
+        f"  Avg line move, same book:  {_clv_summary(season_summary, 'same_book')}",
+        f"  Avg line move, consensus:  {_clv_summary(season_summary, 'consensus')}",
         "",
         "  Scan-flagged vs. not flagged, season to date:",
         *[f"    {line}" for line in scan_split(season_picks, season_games)],
         "",
         "Every in-scope game gets a deep dive; the scan's flag is only a label.",
-        "CLV is the points the line moved in the pick's favour by kickoff",
-        "(for moneylines, the change in implied win probability). Positive is good.",
+        "",
+        *CLV_EXPLANATION,
         "",
         "— CFB Betting Analysis Agent",
         "",
@@ -621,6 +842,7 @@ def run_results_job(
     results_dir: Path | None = None,
     backup_dir: Path | None = None,
     picks_dir: Path | None = None,
+    closing_dir: Path | None = None,
 ) -> JobReport:
     """
     Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
@@ -645,6 +867,8 @@ def run_results_job(
         backup_dir: Optional override for data/backups/.
         picks_dir: Optional override for data/picks/ (where the weekly
             runs record which games were deep-dived and scan-flagged).
+        closing_dir: Optional override for data/odds_snapshots/closing/
+            (saved closing snapshots are reused instead of pulled again).
 
     Returns:
         JobReport.
@@ -672,6 +896,7 @@ def run_results_job(
     ]
     needs_grading = [p for p in started if p.result is None]
     needs_closing = [p for p in started if p.closing_snapshot_time is None]
+    needs_prices = [p for p in started if p.clv_pct_checked_at is None]
 
     # One scores pull covers every pending week
     events: list[dict[str, Any]] = []
@@ -693,12 +918,24 @@ def run_results_job(
             grade_reasons = grade_from_scores(picks, events, now, db_path)
 
         closing_problems: dict[str, str] = {}
+        snapshots: dict[datetime, list[dict]] = {}
         if any(p.week == week for p in needs_closing):
             report.api_calls_made = True
-            closing_problems = fetch_closing_lines(picks, client, get_bookmakers(config), now, db_path)
+            closing_problems = fetch_closing_lines(
+                picks, client, get_bookmakers(config), now, db_path, snapshots=snapshots
+            )
+
+        price_problems: dict[str, str] = {}
+        if any(p.week == week for p in needs_prices):
+            report.api_calls_made = True
+            price_problems = fetch_closing_prices(
+                week_picks(week),  # reloaded: CLV % needs the closing lines just recorded
+                client, get_bookmakers(config), now, db_path,
+                snapshots=snapshots, closing_dir=closing_dir,
+            )
 
         picks = week_picks(week)  # reload with results and closing lines filled in
-        flags = build_flags(picks, grade_reasons, closing_problems)
+        flags = build_flags(picks, grade_reasons, closing_problems, price_problems)
         week_report = WeekReport(
             week=week,
             picks=picks,
@@ -710,9 +947,11 @@ def run_results_job(
         # A week is also treated as final once its last game is past the scores window
         kickoffs = [p.commence_time for p in picks if p.commence_time is not None]
         too_late = bool(kickoffs) and now - max(kickoffs) > SCORES_WINDOW
-        # "Complete" means graded AND closing lines recorded; a closing-line
-        # failure waits for a later run rather than going out half-finished
-        complete = week_report.all_graded and all(p.closing_snapshot_time is not None for p in picks)
+        # "Complete" means graded AND closing lines and CLV % recorded; a
+        # closing-odds failure waits for a later run rather than going out half-finished
+        complete = week_report.all_graded and all(
+            p.closing_snapshot_time is not None and p.clv_pct_checked_at is not None for p in picks
+        )
         if complete or final or too_late:
             week_report.email = build_post_mortem_email(
                 picks,

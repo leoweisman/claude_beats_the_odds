@@ -133,6 +133,31 @@ class Pick(BaseModel):
         default=None,
         description="Timestamp of the historical odds snapshot the closing lines came from",
     )
+    # --- CLV %: the pick's price vs. the closing price at the pick's own line ---
+    closing_price_at_line: Optional[int] = Field(
+        default=None,
+        description="Closing price at the pick's bookmaker for the exact bet (same side and line)",
+    )
+    clv_pct_same_book: Optional[float] = Field(
+        default=None,
+        description="Pick's decimal odds / closing_price_at_line's decimal odds - 1 (0.05 = +5%)",
+    )
+    consensus_price_at_line: Optional[float] = Field(
+        default=None,
+        description="Median closing price for the exact bet across the configured bookmakers",
+    )
+    clv_pct_consensus: Optional[float] = Field(
+        default=None,
+        description="CLV % vs. consensus_price_at_line (0.05 = +5%)",
+    )
+    clv_pct_books: Optional[int] = Field(
+        default=None,
+        description="How many bookmakers had a closing price for the exact bet",
+    )
+    clv_pct_checked_at: Optional[datetime] = Field(
+        default=None,
+        description="When CLV % was worked out (None = not yet; the results job will try)",
+    )
     # --- Result — filled in post-mortem ---
     home_score: Optional[int] = Field(default=None, description="Final home team score")
     away_score: Optional[int] = Field(default=None, description="Final away team score")

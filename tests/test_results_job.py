@@ -22,7 +22,7 @@ from src.results_job import (
     scan_split,
     summarize,
 )
-from tests.test_grading import FIVE_BOOK_SPREADS, closing_game
+from tests.test_grading import FIVE_BOOK_SPREADS, alternate_game, closing_game
 from tests.test_pick_logger import make_pick
 
 CONFIG = {"odds_api": {"bookmakers": ["fanduel", "draftkings", "betmgm", "williamhill_us", "fanatics"]}}
@@ -47,14 +47,26 @@ GEORGIA_FINAL = final_score("evt_georgia_auburn", "Georgia Bulldogs", "Auburn Ti
 IOWA_FINAL = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 17, 27)
 
 
+# Closing alternate lines for Auburn @ Georgia: Auburn +10.5 (the default
+# pick's line; the main line closed +9.5) at four books
+GEORGIA_ALTS = alternate_game(spreads={
+    "fanduel": [(9.5, -110), (10.5, -125), (11.5, -140)],
+    "draftkings": [(10.5, -122)],
+    "betmgm": [(10.5, -128)],
+    "fanatics": [(10.5, -125)],
+})
+
+
 class FakeClient:
     """Stands in for OddsClient; records the calls made."""
 
-    def __init__(self, scores=None, closing_games=None, scores_error=None, closing_error=None):
+    def __init__(self, scores=None, closing_games=None, scores_error=None, closing_error=None,
+                 alt_games=None, alt_error=None):
         self.scores = scores or []
         self.closing_games = closing_games if closing_games is not None else [closing_game(FIVE_BOOK_SPREADS)]
-        self.scores_error, self.closing_error = scores_error, closing_error
-        self.score_calls, self.historical_calls = 0, []
+        self.alt_games = alt_games if alt_games is not None else {"evt_georgia_auburn": GEORGIA_ALTS}
+        self.scores_error, self.closing_error, self.alt_error = scores_error, closing_error, alt_error
+        self.score_calls, self.historical_calls, self.event_calls = 0, [], []
 
     def fetch_scores(self, sport_alias, days_from=3):
         self.score_calls += 1
@@ -69,6 +81,14 @@ class FakeClient:
         return {"timestamp": (when - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "games": [g for g in self.closing_games if g["id"] in (event_ids or [])]}
 
+    def fetch_historical_event_odds(self, sport_alias, event_id, when, markets, bookmakers=None,
+                                    save_snapshot=True):
+        self.event_calls.append({"event_id": event_id, "when": when, "markets": markets})
+        if self.alt_error:
+            raise OddsAPIError(self.alt_error)
+        return {"timestamp": (when - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "game": self.alt_games.get(event_id)}
+
 
 @pytest.fixture
 def env(tmp_path):
@@ -82,7 +102,8 @@ def env(tmp_path):
 
     def run(client, now, **kw):
         return run_results_job("ncaaf", 2026, client, CONFIG, now=now, db_path=db,
-                               results_dir=tmp_path / "results", backup_dir=tmp_path / "backups", **kw)
+                               results_dir=tmp_path / "results", backup_dir=tmp_path / "backups",
+                               closing_dir=tmp_path / "closing", **kw)
 
     return type("Env", (), {"db": db, "log": staticmethod(log), "run": staticmethod(run),
                             "results": tmp_path / "results", "backups": tmp_path / "backups",
@@ -211,8 +232,9 @@ class TestWhenTheEmailGoesOut:
         assert subject == "[CFB] Results — Week 5, 2026: 1-0-0, +0.91u"
         assert "WIN  +0.91u — Auburn Tigers +10.5 (-110) at FanDuel" in text
         assert "Final: Auburn Tigers 24, Georgia Bulldogs 31" in text
-        assert "Close at FanDuel: +9.5 (-110)   CLV +1 pts" in text
-        assert "Consensus close (median of books): +9.5 (-110)   CLV +1 pts" in text
+        assert ("CLV %: +6.1% (FanDuel closed -125 at this line); "
+                "consensus +6.1% (median -125, 4 books)") in text
+        assert "Line move: FanDuel closed +9.5 (-110) (+1 pts); median of books +9.5 (-110) (+1 pts)" in text
         assert "NEEDS ATTENTION" not in text
 
     def test_final_run_sends_with_the_ungraded_game_and_reason(self, env):
@@ -314,8 +336,8 @@ def test_summarize_separates_points_and_moneyline_clv():
 
 class TestScanSplit:
     PICKS = [
-        make_pick(scan_flagged=True, result="win", pnl_units=0.9091, clv_consensus=1.0),
-        make_pick(scan_flagged=True, result="loss", pnl_units=-1.0, clv_consensus=0.5),
+        make_pick(scan_flagged=True, result="win", pnl_units=0.9091, clv_consensus=1.0, clv_pct_consensus=0.06),
+        make_pick(scan_flagged=True, result="loss", pnl_units=-1.0, clv_consensus=0.5, clv_pct_consensus=0.02),
         make_pick(scan_flagged=False, result="win", pnl_units=0.9091, unit_size=1.0, clv_consensus=-0.5),
         make_pick(scan_flagged=None, result="push", pnl_units=0.0),
     ]
@@ -330,7 +352,8 @@ class TestScanSplit:
     def test_split_shows_pick_rate_results_and_clv_for_each_group(self):
         flagged, not_flagged, unlabelled = scan_split(self.PICKS, self.GAMES)
         assert flagged == ("Scan-flagged games: 2 deep dive(s), 1 produced a pick; 2 pick(s), record 1-1-0, "
-                           "-0.09u on 2u risked, ROI -4.5%; avg consensus CLV +0.75 pts (spreads/totals)")
+                           "-0.09u on 2u risked, ROI -4.5%; avg consensus CLV % +4.0%; "
+                           "avg consensus line move +0.75 pts (spreads/totals)")
         assert not_flagged.startswith("Games the scan did not flag: 3 deep dive(s), 1 produced a pick; "
                                       "1 pick(s), record 1-0-0, +0.91u on 1u risked")
         assert unlabelled.startswith("No scan label (interactive runs, or the scan failed): 1 pick(s), record 0-0-1")
@@ -352,3 +375,109 @@ class TestScanSplit:
         assert "Scan-flagged games: 1 deep dive(s), 1 produced a pick; 1 pick(s), record 1-0-0, +0.91u" in text
         assert "Games the scan did not flag: 1 deep dive(s), 0 produced a pick; 0 pick(s)" in text
         assert "Scan-flagged vs. not flagged, season to date:" in text
+
+
+def test_summarize_weights_clv_pct_by_units_across_bet_types():
+    picks = [
+        make_pick(unit_size=1.0, clv_pct_same_book=0.10, clv_pct_consensus=0.08),
+        make_pick(bet_type="moneyline", line=None, unit_size=0.25,
+                  clv_pct_same_book=-0.04, clv_pct_consensus=-0.02),
+        make_pick(unit_size=0.5),   # no CLV % yet: left out of the average
+    ]
+    summary = summarize(picks)
+    # (1.0 x 10% + 0.25 x -4%) / 1.25 = 7.2%;  (1.0 x 8% + 0.25 x -2%) / 1.25 = 6.0%
+    assert summary["clv_pct_same_book"] == 0.072
+    assert summary["clv_pct_consensus"] == 0.06
+    assert summarize([make_pick()])["clv_pct_consensus"] is None
+
+
+class TestClvPercent:
+    def test_recorded_from_the_closing_alternate_lines_when_the_line_moved(self, env):
+        env.log()   # Auburn +10.5 -110 at FanDuel; the main line closed +9.5
+        client = FakeClient(scores=[GEORGIA_FINAL])
+        report = env.run(client, SATURDAY_NIGHT)
+
+        assert client.event_calls == [{"event_id": "evt_georgia_auburn", "when": KICKOFF,
+                                       "markets": ["alternate_spreads"]}]
+        assert len(client.historical_calls) == 1    # the main snapshot is reused, not pulled again
+        pick = env.picks()[0]
+        assert pick.closing_price_at_line == -125
+        assert pick.clv_pct_same_book == pytest.approx(0.0606, abs=1e-4)   # 1.909 / 1.800 - 1
+        assert pick.consensus_price_at_line == -125.0
+        assert pick.clv_pct_books == 4
+        assert pick.clv_pct_checked_at == SATURDAY_NIGHT
+        assert report.weeks[0].email is not None and report.weeks[0].flags == []
+
+    def test_no_alternate_call_when_every_book_closed_on_the_pick_line(self, env):
+        env.log()
+        everyone_on_our_line = {k: (-10.5, -110, -110) for k in CONFIG["odds_api"]["bookmakers"]}
+        client = FakeClient(scores=[GEORGIA_FINAL], closing_games=[closing_game(everyone_on_our_line)])
+        env.run(client, SATURDAY_NIGHT)
+
+        assert client.event_calls == []
+        pick = env.picks()[0]
+        assert pick.clv_pct_same_book == 0.0 and pick.clv_pct_books == 5
+
+    def test_moneyline_needs_no_alternate_call(self, env):
+        env.log(bet_type="moneyline", selection="Auburn Tigers ML", selection_side="away", line=None, odds=310)
+        client = FakeClient(scores=[GEORGIA_FINAL],
+                            closing_games=[closing_game({}, moneylines={"fanduel": (-380, 280)})])
+        env.run(client, SATURDAY_NIGHT)
+
+        assert client.event_calls == []
+        assert env.picks()[0].clv_pct_same_book == pytest.approx(0.0789, abs=1e-4)
+
+    def test_one_alternate_call_per_game_covering_both_markets(self, env):
+        env.log()
+        env.log(bet_type="total", selection="Over 47.5", selection_side="over", line=47.5)
+        main = closing_game(FIVE_BOOK_SPREADS, totals={"fanduel": (48.5, -110, -110)})
+        alts = alternate_game(spreads={"fanduel": [(10.5, -125)]}, totals={"fanduel": [(47.5, -125)]})
+        client = FakeClient(scores=[GEORGIA_FINAL], closing_games=[main], alt_games={"evt_georgia_auburn": alts})
+        env.run(client, SATURDAY_NIGHT)
+
+        assert len(client.event_calls) == 1
+        assert client.event_calls[0]["markets"] == ["alternate_spreads", "alternate_totals"]
+        assert all(p.closing_price_at_line == -125 for p in env.picks())
+
+    def test_alternate_lines_failure_is_flagged_and_retried(self, env):
+        env.log()
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL], alt_error="HTTP 500"), SATURDAY_NIGHT)
+        assert env.picks()[0].clv_pct_checked_at is None
+        assert any("NO CLV %" in f and "HTTP 500" in f for f in report.weeks[0].flags)
+        assert report.weeks[0].email is None        # waits for CLV %, like the closing lines
+
+        client = FakeClient(scores=[GEORGIA_FINAL])
+        report = env.run(client, SUNDAY_NIGHT)
+        assert client.score_calls == 0 and len(client.event_calls) == 1
+        assert env.picks()[0].closing_price_at_line == -125
+        assert report.weeks[0].email is not None
+
+    def test_filled_in_later_for_picks_closed_before_this_feature(self, env, tmp_path):
+        """Week 5 was graded before CLV % existed: the saved snapshot is reused."""
+        import json
+        pick = env.log()
+        update_pick_post_mortem(pick.pick_id, db_path=env.db, result="win", pnl_units=0.9091,
+                                home_score=31, away_score=24, closing_line=9.5, closing_odds=-110,
+                                closing_snapshot_time=KICKOFF - timedelta(minutes=3))
+        mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.results)
+        saved = tmp_path / "closing" / "ncaaf_closing_20261003_1930_20261004_060009.json"
+        saved.parent.mkdir()
+        saved.write_text(json.dumps({"games": [closing_game(FIVE_BOOK_SPREADS)]}))
+
+        client = FakeClient()
+        report = env.run(client, SUNDAY_NIGHT, only_week=5, resend=True)
+
+        assert client.score_calls == 0 and client.historical_calls == []   # nothing pulled again
+        assert len(client.event_calls) == 1                                # just the alternate lines
+        assert env.picks()[0].closing_price_at_line == -125
+        assert env.picks()[0].result == "win"                              # untouched
+        assert "CLV %: +6.1%" in report.weeks[0].email[1]
+
+    def test_book_without_the_line_is_flagged_and_few_books_noted(self, env):
+        env.log()
+        alts = alternate_game(spreads={"draftkings": [(10.5, -122)]})
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL], alt_games={"evt_georgia_auburn": alts}),
+                         SATURDAY_NIGHT)
+        flag = next(f for f in report.weeks[0].flags if "SAME-BOOK CLV % BLANK" in f)
+        assert "FanDuel had no closing price at the pick's line" in flag
+        assert "1 book — few books, treat with care" in report.weeks[0].email[1]
