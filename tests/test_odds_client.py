@@ -96,3 +96,49 @@ class TestSuccessfulFetch:
             games = client.fetch_odds("ncaaf", save_snapshot=False)
         assert [b["key"] for b in games[0]["bookmakers"]] == ["fanduel"]
         assert client.get_remaining_credits() == 19987
+
+
+class TestHistoricalGameOdds:
+    def test_per_game_endpoint_with_requested_markets_and_time(self):
+        from datetime import datetime, timezone
+        client = OddsClient(CONFIG)
+        response = MagicMock()
+        response.headers = {"x-requests-used": "10", "x-requests-remaining": "19634"}
+        response.json.return_value = {
+            "timestamp": "2026-10-03T23:25:36Z",
+            "data": {
+                "id": "evt1",
+                "home_team": "USC Trojans",
+                "away_team": "Washington Huskies",
+                "bookmakers": [
+                    {"key": "draftkings", "markets": [{"key": "alternate_spreads", "outcomes": []}]},
+                    {"key": "bovada", "markets": []},
+                ],
+            },
+        }
+        kickoff = datetime(2026, 10, 3, 23, 30, tzinfo=timezone.utc)
+        with patch("src.odds_client.requests.get", return_value=response) as get:
+            result = client.fetch_historical_event_odds(
+                "ncaaf", "evt1", kickoff, ["alternate_spreads"], save_snapshot=False
+            )
+
+        url, params = get.call_args.args[0], get.call_args.kwargs["params"]
+        assert url.endswith("/historical/sports/americanfootball_ncaaf/events/evt1/odds")
+        assert params["markets"] == "alternate_spreads"
+        assert params["date"] == "2026-10-03T23:30:00Z"
+        assert result["timestamp"] == "2026-10-03T23:25:36Z"
+        assert [b["key"] for b in result["game"]["bookmakers"]] == ["draftkings"]
+        assert client.get_remaining_credits() == 19634
+
+    def test_no_data_gives_no_game(self):
+        from datetime import datetime, timezone
+        client = OddsClient(CONFIG)
+        response = MagicMock()
+        response.headers = {}
+        response.json.return_value = {"timestamp": "2026-10-03T23:25:36Z", "data": None}
+        with patch("src.odds_client.requests.get", return_value=response):
+            result = client.fetch_historical_event_odds(
+                "ncaaf", "evt1", datetime(2026, 10, 3, tzinfo=timezone.utc), ["alternate_totals"],
+                save_snapshot=False,
+            )
+        assert result["game"] is None

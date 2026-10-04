@@ -239,6 +239,79 @@ class OddsClient:
             )
         return result
 
+    def fetch_historical_event_odds(
+        self,
+        sport_alias: str,
+        event_id: str,
+        when: datetime,
+        markets: list[str],
+        bookmakers: list[str] | None = None,
+        save_snapshot: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Fetch one game's odds as they stood at a past moment, for any market.
+
+        This per-game endpoint is the only way to get alternate lines
+        (alternate_spreads, alternate_totals) from the historical data. Like
+        the all-games version it returns the last snapshot at or before
+        `when`. Paid plans only; costs 10 credits per market per region.
+
+        Args:
+            sport_alias: Short sport name ('ncaaf', ...).
+            event_id: The-Odds-API game ID.
+            when: The moment to look up (normally kickoff).
+            markets: Markets to fetch, e.g. ['alternate_spreads'].
+            bookmakers: Bookmaker keys to keep. Defaults to config value.
+            save_snapshot: Whether to save the response to data/odds_snapshots/closing/.
+
+        Returns:
+            {"requested", "timestamp", "game"} — game is the game's dict
+            (bookmakers filtered to the configured ones), or None if the
+            response had no data for it.
+        """
+        sport_key = get_sport_key(self.config, sport_alias)
+        target_bookmakers = set(bookmakers or get_bookmakers(self.config))
+        when_text = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        url = f"{self.base_url}/historical/sports/{sport_key}/events/{event_id}/odds"
+        params = {
+            "apiKey": self.api_key,
+            "regions": self.region,
+            "markets": ",".join(markets),
+            "oddsFormat": self.odds_format,
+            "date": when_text,
+        }
+        logger.info(
+            "Fetching historical game odds: event=%s, at=%s, markets=%s",
+            event_id, when_text, ",".join(markets),
+        )
+        response = self._get(url, params, what=f"historical {','.join(markets)} for game {event_id} at {when_text}")
+        self._update_credits(response.headers)
+
+        body = response.json()
+        data = body.get("data") or None
+        game = self._filter_bookmakers([data], target_bookmakers)[0] if data else None
+        result = {
+            "sport": sport_alias,
+            "event_id": event_id,
+            "requested": when_text,
+            "markets": markets,
+            "timestamp": body.get("timestamp"),
+            "game": game,
+        }
+        logger.info(
+            "Historical game snapshot %s: %d bookmaker(s) (credits remaining: %s)",
+            result["timestamp"], len((game or {}).get("bookmakers", [])), self.credits_remaining,
+        )
+
+        if save_snapshot:
+            self._save_json(
+                CLOSING_SNAPSHOTS_DIR,
+                f"{sport_alias}_closing-alt_{event_id}_{when.astimezone(timezone.utc).strftime('%Y%m%d_%H%M')}",
+                result,
+            )
+        return result
+
     def _save_json(self, directory: Path, name: str, payload: dict) -> Path:
         """Save a raw API response as a timestamped JSON file."""
         directory.mkdir(parents=True, exist_ok=True)
