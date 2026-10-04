@@ -50,6 +50,7 @@ See `PROJECT_SPEC.md` for the full specification. Key points:
 
 - **The pick decision is append-only, with no exceptions:** the game, the side, the line, the price and book, the units and confidence, and when the pick was made. Never change these on a logged pick, by any means.
 - **Post-mortem fields** (result, score, closing lines, CLV) are filled in afterwards, only by `post_mortem.py` and `grade_pick.py`.
+- **Analyzed-game context** (rankings, ratings, conferences, market, fair line) is recorded once when the game is analyzed and never edited; only its closing lines and final score are filled in later, by the results job.
 - **Metadata corrections are allowed only for a known bug, and only through the audited command.** Metadata means fields that describe how a pick was produced, not what was picked — currently `model_version` and `scan_flagged`. Use `scripts/correct_pick_metadata.py`, which refuses every other field, requires a reason, and records the old value, new value, reason and time in the `pick_corrections` table, in `data/archive/corrections_log.md`, and in the JSON pick log. Get the operator's OK first, and never edit the database directly.
 - **Archiving** (`scripts/archive_picks.py`) moves picks out of the live log without deleting them; do it only when the operator asks.
 
@@ -71,8 +72,9 @@ python scripts/correct_pick_metadata.py --field model_version --value claude-opu
 - SP+ ratings: `data/ratings/` (dated copies); name table in `config/sp_plus_team_names.json`
 - Deep-dive transcripts: `data/deep_dives/`
 - Database backups: `data/backups/` (last 8 dated copies, made by the results job)
-- Archive: `data/archive/` (picks and files moved out of the live log, plus a database copy from before each archive; `corrections_log.md` lists every metadata correction)
-- SQLite DB: `data/cfb_agent.db`
+- Archive: `data/archive/` (picks and files moved out of the live log, plus a database copy from before each archive; `corrections_log.md` lists every metadata correction; `backfill_log.md` lists rows added after the fact to tables that didn't exist when a week ran)
+- CSV exports: `data/exports/{sport}_{season}_picks.csv` and `_games.csv` (rewritten from the database after every weekly and results run)
+- SQLite DB: `data/cfb_agent.db` (tables: `picks`, `games_analyzed`, plus `*_archive` and `pick_corrections`)
 
 ## Commands
 
@@ -147,8 +149,14 @@ python scripts/weekly_job.py
 # Rehearsal on a temporary copy of the database, email printed instead of sent
 python scripts/weekly_job.py --dry-run --max-deep-dives 2
 
-# Season report: record, P/L, CLV, week by week, scan-flagged vs. not flagged (no API calls)
+# Rehearse a Thursday run on another day (dry runs only)
+python scripts/weekly_job.py --dry-run --max-deep-dives 2 --as-of 2026-10-08T20:00-04:00
+
+# Season report: record, P/L, CLV % by category, fair lines vs. market, outliers (no API calls)
 python scripts/season_report.py --season 2026
+
+# Rewrite the season's CSV exports by hand (the jobs already do this)
+python scripts/export_data.py --season 2026
 
 # Scheduled jobs (launchd): show / install / check / remove
 python scripts/install_schedules.py --show
@@ -158,6 +166,10 @@ python scripts/install_schedules.py --uninstall
 ```
 
 The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
+
+**Every analyzed game is recorded, passes included** (`games_analyzed` table, `src/game_log.py`): rankings and poll at the time, SP+ ratings and implied spread, conferences/tier and neutral site (ESPN), the market when analyzed, the deep dive's fair line (spread, total, win %), its decision per bet type, the deep-dive prompt version, and — filled in by the results job — the closing spread/total/moneylines and final score. Picks join to it on `game_id` + `pull_timing`. Rows are written once and never changed except those closing/result fields. Interactive runs (`deep_dive_run.py`) record them only after the operator OKs logging. Week 5, 2026 was backfilled from that week's saved inputs (no fair lines). The category labels used by the season report and CSVs are defined once, in `src/exports.py`.
+
+**The deep dive states a fair line** (FAIR_LINE block) after the evidence and before published picks. A missing or inconsistent fair line, or a pick on the wrong side of its own fair line, is noted in the picks email and never blocks a pick. Changing the deep-dive prompt changes its version tag (`cfb-deep-dive-<hash>`), so results from different prompt versions can be compared rather than mixed.
 
 **The scan is a label, not a gate.** The weekly job deep-dives every in-scope game. Whether the scan flagged a game is recorded on each pick (`scan_flagged`) and pass, and the post-mortem and season reports compare flagged with not-flagged games. Deep dives are not told what the scan flagged or what was picked in other games, and the pick standard is the same however many games are analyzed — more games must not mean more picks.
 

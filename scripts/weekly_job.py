@@ -34,6 +34,7 @@ import os
 import shutil
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 # Add project root to path
@@ -68,7 +69,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-deep-dives", type=int, default=None,
                         help="Safety cap on deep dives (default: analysis.deep_dive_cap in config.yaml, or 25)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
-    return parser.parse_args()
+    parser.add_argument("--as-of", default="",
+                        help="Dry runs only: act as if it were this time, e.g. 2026-10-08T20:00-04:00 "
+                             "(to rehearse a Thursday run on another day)")
+    args = parser.parse_args()
+    if args.as_of and not args.dry_run:
+        parser.error("--as-of can only be used with --dry-run")
+    return args
 
 
 def load_env_file(path: Path = ENV_FILE) -> None:
@@ -163,9 +170,13 @@ def main() -> int:
     try:
         if not claude_path:
             raise WeeklyJobError("Could not find the `claude` program. Is Claude Code installed?")
+        as_of = datetime.fromisoformat(args.as_of) if args.as_of else None
+        if as_of is not None:
+            print(f"  Acting as if it were {as_of.isoformat()} (rehearsal).")
         report = run_weekly_job(
             config,
             client,
+            now=as_of,
             week=args.week,
             season=args.season,
             model=args.model,

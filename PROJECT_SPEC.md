@@ -418,6 +418,12 @@ The agent assigns unit sizes based on confidence:
 
 ---
 
+## Analyzed Games and Categories (built, October 2026)
+
+Every deep-dived game — pick or pass — gets one row in the `games_analyzed` table with its context at the time of analysis: AP/CFP rank of each team, SP+ ratings and implied spread, conference and tier (Power 4 / Group of 5 / FCS) and neutral site from ESPN, the median market spread/total/moneylines, the deep dive's own fair line (spread, total, win probability), its decision per bet type, the scan label, and the deep-dive prompt version. The results job adds the closing numbers and final score.
+
+Picks are labelled by category (favorite/underdog, home/road/neutral, spread size, game total, price band, confidence, scan flag, ranked matchup, tier, conference game, kickoff slot, and edges vs. SP+ and the fair line). The weekly results email shows CLV % per pick and the unit-weighted week; the season report breaks CLV % down by every category, compares fair lines with the market and the close, and lists outliers. Two CSVs (picks, games) are rewritten after every run for ad-hoc analysis.
+
 ## Closing Line Value (CLV) Tracking
 
 CLV measures whether the agent is getting better numbers than the market's final assessment.
