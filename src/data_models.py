@@ -194,3 +194,78 @@ class WeeklyReport(BaseModel):
         description="Average closing line value for the week",
     )
     picks: list[Pick] = Field(default_factory=list)
+
+
+class AnalyzedGame(BaseModel):
+    """
+    One game that got a deep dive, with its context at the time of analysis.
+
+    One row per game per analysis run (weekly or on-demand), whether or not
+    it produced a pick — passes are data too. Picks link to it by game_id
+    and pull_timing. The context fields are recorded when the game is
+    analyzed and never changed; the closing and result fields are filled
+    in later by the results job.
+    """
+
+    game_id: str = Field(description="Game ID from The-Odds-API")
+    sport: str = Field(description="Sport key, e.g. 'ncaaf'")
+    season: int
+    week: int
+    pull_timing: str = Field(default="standard", description="'standard' (weekly job) or 'on_demand'")
+    home_team: str
+    away_team: str
+    commence_time: Optional[datetime] = None
+    analyzed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    model_version: str = Field(default="unknown", description="Claude model that ran the deep dive")
+    prompt_version: str = Field(default="", description="Which version of the deep-dive prompt was used")
+
+    # --- Rankings when analyzed ---
+    poll: str = Field(default="", description="'AP' or 'CFP' — the poll in use when analyzed")
+    poll_date: str = Field(default="", description="The poll's date, as ESPN gives it")
+    home_rank: Optional[int] = Field(default=None, description="Blank if unranked")
+    away_rank: Optional[int] = None
+
+    # --- Power ratings (SP+) when analyzed ---
+    ratings_date: Optional[datetime] = Field(default=None, description="When the SP+ page was last updated")
+    home_sp_rating: Optional[float] = None
+    away_sp_rating: Optional[float] = None
+    home_sp_rank: Optional[int] = None
+    away_sp_rank: Optional[int] = None
+    sp_implied_home_spread: Optional[float] = Field(
+        default=None, description="Home team's spread implied by SP+ (as shown to the deep dive)"
+    )
+
+    # --- Teams and venue (ESPN) ---
+    home_conference: str = ""
+    away_conference: str = ""
+    home_tier: str = Field(default="", description="'Power 4', 'Group of 5', or 'FCS'")
+    away_tier: str = ""
+    conference_game: Optional[bool] = None
+    neutral_site: Optional[bool] = None
+
+    # --- Market when analyzed (median across the configured books) ---
+    market_snapshot_time: Optional[datetime] = None
+    market_home_spread: Optional[float] = None
+    market_total: Optional[float] = None
+    market_home_ml: Optional[float] = None
+    market_away_ml: Optional[float] = None
+
+    # --- The deep dive's own fair line (blank for games analyzed before it existed) ---
+    fair_home_spread: Optional[float] = None
+    fair_total: Optional[float] = None
+    fair_home_win_pct: Optional[float] = Field(default=None, description="0-100")
+
+    # --- What the deep dive decided ---
+    scan_flagged: Optional[bool] = None
+    spread_decision: str = Field(default="", description="'pick: <selection>', 'pass', or '' if not stated")
+    total_decision: str = ""
+    moneyline_decision: str = ""
+
+    # --- Filled in by the results job ---
+    closing_snapshot_time: Optional[datetime] = None
+    closing_home_spread: Optional[float] = None
+    closing_total: Optional[float] = None
+    closing_home_ml: Optional[float] = None
+    closing_away_ml: Optional[float] = None
+    home_score: Optional[int] = None
+    away_score: Optional[int] = None

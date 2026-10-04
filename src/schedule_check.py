@@ -84,9 +84,10 @@ def fetch_espn_games(now: datetime | None = None) -> list[dict[str, Any]]:
         now: Current time (tests pass a fixed value).
 
     Returns:
-        List of {"home": {...}, "away": {...}, "kickoff": datetime}, where
-        each team is a dict with 'name', 'location', and 'mascot' in the
-        same form as the rankings entries.
+        List of {"home": {...}, "away": {...}, "kickoff": datetime,
+        "neutral_site": bool|None, "conference_game": bool|None}, where each
+        team is a dict with 'name', 'location', and 'mascot' in the same
+        form as the rankings entries, plus ESPN's 'conference_id'.
 
     Raises:
         requests.exceptions.RequestException or ValueError if ESPN can't be read.
@@ -106,7 +107,8 @@ def fetch_espn_games(now: datetime | None = None) -> list[dict[str, Any]]:
         response.raise_for_status()
         for event in response.json().get("events", []):
             teams = {}
-            for competitor in (event.get("competitions") or [{}])[0].get("competitors", []):
+            competition = (event.get("competitions") or [{}])[0]
+            for competitor in competition.get("competitors", []):
                 team = competitor.get("team", {})
                 location = team.get("location", "")
                 location = ESPN_LOCATION_ALIASES.get(location, location)
@@ -114,10 +116,17 @@ def fetch_espn_games(now: datetime | None = None) -> list[dict[str, Any]]:
                     "name": f"{location} {team.get('name', '')}".strip(),
                     "location": location,
                     "mascot": team.get("name", ""),
+                    "conference_id": str(team.get("conferenceId", "") or ""),
                 }
             kickoff = _parse_time(event.get("date", ""))
             if "home" in teams and "away" in teams and kickoff is not None:
-                games.append({"home": teams["home"], "away": teams["away"], "kickoff": kickoff})
+                games.append({
+                    "home": teams["home"],
+                    "away": teams["away"],
+                    "kickoff": kickoff,
+                    "neutral_site": competition.get("neutralSite"),
+                    "conference_game": competition.get("conferenceCompetition"),
+                })
         day += timedelta(days=1)
     return games
 
@@ -207,23 +216,44 @@ def check_ranked_schedule(
     return statuses
 
 
+def load_espn_games(now: datetime | None = None) -> tuple[Optional[list[dict[str, Any]]], str]:
+    """
+    Fetch this week's ESPN schedule. Never raises.
+
+    Returns:
+        (games, warning): games is None if ESPN couldn't be read, and
+        warning then says why; otherwise warning is "".
+    """
+    try:
+        return fetch_espn_games(now), ""
+    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+        warning = f"WARNING: ESPN's schedule could not be read ({type(e).__name__}: {e})."
+        logger.warning(warning)
+        return None, warning
+
+
 def run_schedule_check(
     rankings: list[Any],
     odds_games: list[dict[str, Any]],
     now: datetime | None = None,
+    espn: tuple[Optional[list[dict[str, Any]]], str] | None = None,
 ) -> tuple[list[TeamStatus], str]:
     """
     Fetch ESPN's schedule and check every ranked team. Never raises.
+
+    Args:
+        rankings: Ranked team entries.
+        odds_games: Every game in the odds pull.
+        now: Current time.
+        espn: The result of load_espn_games(), if already fetched.
 
     Returns:
         (statuses, warning). If ESPN can't be read, every team's status is
         UNKNOWN and `warning` explains why; otherwise `warning` is "".
     """
-    try:
-        espn_games = fetch_espn_games(now)
-    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
-        warning = f"WARNING: the schedule check could not read ESPN ({type(e).__name__}: {e})."
-        logger.warning(warning)
+    espn_games, warning = espn if espn is not None else load_espn_games(now)
+    if espn_games is None:
+        warning = warning.replace("ESPN's schedule could not be read", "the schedule check could not read ESPN")
         statuses = [
             TeamStatus(
                 entry if isinstance(entry, str) else entry.get("name", "?"),

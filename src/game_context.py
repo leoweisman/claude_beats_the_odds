@@ -1,0 +1,296 @@
+"""
+Game context: what a game looked like when it was analyzed.
+
+Builds the AnalyzedGame record for each deep-dived game from things the
+weekly job already has in hand — the rankings, the SP+ ratings, ESPN's
+schedule (conferences, neutral site), and the odds snapshot — plus the
+deep dive's own fair line and decisions. Nothing here calls an API.
+
+Also works out the "market" numbers for a game (the median spread, total,
+and moneylines across the configured books), used both for the line when
+analyzed and, later, for the closing line.
+"""
+
+import hashlib
+import json
+import logging
+import statistics
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from src.analysis_prompts import CFB_DEEP_DIVE
+from src.data_models import AnalyzedGame, Pick
+from src.game_filter import RANKINGS_FILE, find_rank, team_matches
+from src.grading import american_to_probability, probability_to_american
+from src.ratings import Ratings
+
+logger = logging.getLogger(__name__)
+
+# ESPN conference IDs for FBS conferences (from ESPN's scoreboard feed).
+# Any other ID belongs to an FCS conference.
+ESPN_CONFERENCES = {
+    "1": "ACC",
+    "4": "Big 12",
+    "5": "Big Ten",
+    "8": "SEC",
+    "9": "Pac-12",
+    "12": "Conference USA",
+    "15": "MAC",
+    "17": "Mountain West",
+    "18": "FBS Independents",
+    "37": "Sun Belt",
+    "151": "American",
+}
+POWER_4 = {"ACC", "Big 12", "Big Ten", "SEC"}
+# Independents counted as Power 4
+POWER_4_INDEPENDENTS = {"Notre Dame Fighting Irish"}
+
+
+def deep_dive_prompt_version() -> str:
+    """
+    A short tag that changes whenever the deep-dive prompt's wording changes.
+
+    Recorded on every analyzed game so results from different prompt
+    versions can be compared fairly rather than mixed together.
+    """
+    return "cfb-deep-dive-" + hashlib.sha256(CFB_DEEP_DIVE.encode()).hexdigest()[:8]
+
+
+# ---------------------------------------------------------------------------
+# Rankings
+# ---------------------------------------------------------------------------
+
+def load_rankings_file(path: Path | None = None) -> dict[str, Any]:
+    """
+    Read a rankings file with its details.
+
+    Returns:
+        {"teams": [...], "poll": "AP"|"CFP"|"", "as_of": "..."} — empty
+        values if the file is missing or unreadable.
+    """
+    try:
+        with open(path or RANKINGS_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"teams": [], "poll": "", "as_of": ""}
+    return {"teams": data.get("teams", []), "poll": data.get("poll", ""), "as_of": data.get("as_of", "")}
+
+
+def rank_number(team: str, rankings: list[Any]) -> Optional[int]:
+    """A team's ranking as a number (None if unranked or ranked without a number)."""
+    label = find_rank(team, rankings) or ""
+    digits = label.lstrip("#").split(" ")[0]
+    return int(digits) if digits.isdigit() else None
+
+
+def ranked_label(team: str, rankings: list[Any]) -> str:
+    """'#12 Miami Hurricanes' or just 'Clemson Tigers' if unranked."""
+    rank = rank_number(team, rankings)
+    return f"#{rank} {team}" if rank else team
+
+
+# ---------------------------------------------------------------------------
+# ESPN: conferences and neutral site
+# ---------------------------------------------------------------------------
+
+def conference_name(conference_id: str) -> str:
+    """ESPN conference ID -> name ('FCS' for any non-FBS conference, '' if unknown)."""
+    if not conference_id:
+        return ""
+    return ESPN_CONFERENCES.get(conference_id, "FCS")
+
+
+def tier(conference: str, team: str) -> str:
+    """'Power 4', 'Group of 5', 'FCS', or '' if the conference is unknown."""
+    if not conference:
+        return ""
+    if conference in POWER_4 or team in POWER_4_INDEPENDENTS:
+        return "Power 4"
+    if conference == "FCS":
+        return "FCS"
+    return "Group of 5"
+
+
+def find_espn_game(game: dict[str, Any], espn_games: list[dict[str, Any]]) -> Optional[tuple[dict, bool]]:
+    """
+    Find an odds game in ESPN's schedule.
+
+    Returns:
+        (espn_game, swapped) — swapped is True if ESPN lists the teams the
+        other way round (it happens at neutral sites) — or None if not found.
+    """
+    home, away = game.get("home_team", ""), game.get("away_team", "")
+    for espn_game in espn_games:
+        if team_matches(espn_game["home"], home) and team_matches(espn_game["away"], away):
+            return espn_game, False
+    for espn_game in espn_games:
+        if team_matches(espn_game["home"], away) and team_matches(espn_game["away"], home):
+            return espn_game, True
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Market numbers (median across books)
+# ---------------------------------------------------------------------------
+
+def market_consensus(game: Optional[dict[str, Any]], bookmaker_keys: list[str] | None = None) -> dict[str, Optional[float]]:
+    """
+    The median main-market numbers for a game across the books in the data.
+
+    Args:
+        game: A game dict from an odds snapshot (current or historical).
+        bookmaker_keys: Books to use (default: every book in the data).
+
+    Returns:
+        {"home_spread", "total", "home_ml", "away_ml"} — None where no book
+        had that market. Moneylines are the median implied probability
+        turned back into American odds.
+    """
+    result: dict[str, Optional[float]] = {"home_spread": None, "total": None, "home_ml": None, "away_ml": None}
+    if not game:
+        return result
+    home, away = game.get("home_team", ""), game.get("away_team", "")
+    spreads, totals, home_ml, away_ml = [], [], [], []
+    for bookmaker in game.get("bookmakers", []):
+        if bookmaker_keys is not None and bookmaker.get("key") not in bookmaker_keys:
+            continue
+        for market in bookmaker.get("markets", []):
+            for outcome in market.get("outcomes", []):
+                name, point, price = outcome.get("name"), outcome.get("point"), outcome.get("price")
+                if market.get("key") == "spreads" and name == home and point is not None:
+                    spreads.append(float(point))
+                elif market.get("key") == "totals" and name == "Over" and point is not None:
+                    totals.append(float(point))
+                elif market.get("key") == "h2h" and price:
+                    (home_ml if name == home else away_ml if name == away else []).append(price)
+    if spreads:
+        result["home_spread"] = statistics.median(spreads)
+    if totals:
+        result["total"] = statistics.median(totals)
+    for key, prices in (("home_ml", home_ml), ("away_ml", away_ml)):
+        if prices:
+            probability = statistics.median(american_to_probability(p) for p in prices)
+            result[key] = round(probability_to_american(probability), 1)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# The record
+# ---------------------------------------------------------------------------
+
+def _decision(bet_type: str, picks: list[Pick], passes: list[dict]) -> str:
+    """'pick: Iowa Hawkeyes +14.5', 'pass', or '' if the deep dive said nothing."""
+    for pick in picks:
+        if pick.bet_type == bet_type:
+            return f"pick: {pick.selection}"
+    for item in passes:
+        if str(item.get("bet_type", "")).strip().lower() == bet_type:
+            return "pass"
+    return ""
+
+
+def build_analyzed_game(
+    game: dict[str, Any],
+    sport: str,
+    season: int,
+    week: int,
+    rankings_info: dict[str, Any],
+    ratings: Optional[Ratings],
+    espn_games: Optional[list[dict[str, Any]]],
+    pull_timing: str = "standard",
+    snapshot_time: Optional[datetime] = None,
+    bookmaker_keys: list[str] | None = None,
+    fair_line: Any = None,
+    picks: list[Pick] | None = None,
+    passes: list[dict] | None = None,
+    scan_flagged: Optional[bool] = None,
+    model_version: str = "unknown",
+    prompt_version: str = "",
+    analyzed_at: Optional[datetime] = None,
+) -> AnalyzedGame:
+    """
+    Build one game's record. Missing inputs (no ratings, ESPN down, no
+    fair line) leave the matching fields blank rather than failing.
+
+    Args:
+        game: The game's dict from the odds snapshot used for the analysis.
+        sport, season, week: Which slate this is.
+        rankings_info: From load_rankings_file().
+        ratings: SP+ ratings, or None.
+        espn_games: ESPN's schedule for the week, or None if it couldn't be read.
+        pull_timing: 'standard' or 'on_demand'.
+        snapshot_time: When the odds snapshot was pulled.
+        bookmaker_keys: The configured books, for the market medians.
+        fair_line: The deep dive's FairLine (or None).
+        picks, passes: What the deep dive decided for this game.
+        scan_flagged: The scan's label for this game.
+        model_version: The model that ran the deep dive.
+        prompt_version: From deep_dive_prompt_version().
+        analyzed_at: When the analysis ran.
+    """
+    home, away = game.get("home_team", ""), game.get("away_team", "")
+    teams = rankings_info.get("teams", [])
+    picks, passes = picks or [], passes or []
+    try:
+        kickoff = datetime.fromisoformat(game.get("commence_time", "").replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        kickoff = None
+
+    record = AnalyzedGame(
+        game_id=game.get("id", ""),
+        sport=sport,
+        season=season,
+        week=week,
+        pull_timing=pull_timing,
+        home_team=home,
+        away_team=away,
+        commence_time=kickoff,
+        analyzed_at=analyzed_at or datetime.now(timezone.utc),
+        model_version=model_version,
+        prompt_version=prompt_version,
+        poll=rankings_info.get("poll", "") if teams else "",
+        poll_date=rankings_info.get("as_of", "") if teams else "",
+        home_rank=rank_number(home, teams),
+        away_rank=rank_number(away, teams),
+        market_snapshot_time=snapshot_time,
+        scan_flagged=scan_flagged,
+        spread_decision=_decision("spread", picks, passes),
+        total_decision=_decision("total", picks, passes),
+        moneyline_decision=_decision("moneyline", picks, passes),
+    )
+
+    if ratings is not None and ratings.available:
+        record.ratings_date = ratings.page_updated
+        for side, team in (("home", home), ("away", away)):
+            rating = ratings.get(team)
+            if rating:
+                setattr(record, f"{side}_sp_rating", rating.rating)
+                setattr(record, f"{side}_sp_rank", rating.rank)
+        record.sp_implied_home_spread = ratings.implied_home_spread(home, away)
+
+    if espn_games:
+        found = find_espn_game(game, espn_games)
+        if found:
+            espn_game, swapped = found
+            espn_home, espn_away = (espn_game["away"], espn_game["home"]) if swapped else (espn_game["home"], espn_game["away"])
+            record.home_conference = conference_name(espn_home.get("conference_id", ""))
+            record.away_conference = conference_name(espn_away.get("conference_id", ""))
+            record.home_tier = tier(record.home_conference, home)
+            record.away_tier = tier(record.away_conference, away)
+            record.conference_game = espn_game.get("conference_game")
+            record.neutral_site = espn_game.get("neutral_site")
+        else:
+            logger.info("No ESPN schedule entry matched %s at %s; conference fields left blank.", away, home)
+
+    market = market_consensus(game, bookmaker_keys)
+    record.market_home_spread = market["home_spread"]
+    record.market_total = market["total"]
+    record.market_home_ml = market["home_ml"]
+    record.market_away_ml = market["away_ml"]
+
+    if fair_line is not None:
+        record.fair_home_spread = fair_line.home_spread
+        record.fair_total = fair_line.total
+        record.fair_home_win_pct = fair_line.home_win_pct
+    return record
