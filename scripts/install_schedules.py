@@ -6,10 +6,15 @@ Sets up the three scheduled jobs on this Mac using launchd (macOS's
 built-in scheduler):
 
   Weekly analysis   Thursday 8:00 PM      scripts/weekly_job.py
-  Results           Fri, Sat, Sun 11 PM   scripts/post_mortem.py
-  Results (final)   Monday 11:00 PM       scripts/post_mortem.py --final
+  Results           Sunday 2:00 AM        scripts/post_mortem.py
+  Results (final)   Monday 2:00 AM        scripts/post_mortem.py --final
 
-Times are this Mac's local time. A job only runs while you are logged
+The Sunday run grades everything (late West Coast games included) and
+sends the week's one results email if every pick is graded. The Monday
+run does nothing if that email has gone out; otherwise it finishes the
+week and sends it, listing anything still ungraded.
+
+Times are this Mac's local time (Eastern). A job only runs while you are logged
 in. If the Mac is asleep at the scheduled time, the job runs when it
 next wakes; if it is switched off, that run is skipped.
 
@@ -65,18 +70,18 @@ JOBS = [
     },
     {
         "label": "com.cfbagent.results",
-        "description": "Results — Friday, Saturday, Sunday 11:00 PM",
+        "description": "Results — Sunday 2:00 AM",
         "script": "post_mortem.py",
         "args": [],
-        "when": [{"Weekday": day, "Hour": 23, "Minute": 0} for day in (5, 6, 0)],
+        "when": [{"Weekday": 0, "Hour": 2, "Minute": 0}],
         "log": "results_job.log",
     },
     {
         "label": "com.cfbagent.results-final",
-        "description": "Results (final run of the week) — Monday 11:00 PM",
+        "description": "Results (final run of the week, only if needed) — Monday 2:00 AM",
         "script": "post_mortem.py",
         "args": ["--final"],
-        "when": [{"Weekday": 1, "Hour": 23, "Minute": 0}],
+        "when": [{"Weekday": 1, "Hour": 2, "Minute": 0}],
         "log": "results_job.log",
     },
 ]

@@ -583,3 +583,29 @@ class TestAnalyzedGames:
         self.analyzed(env, away_rank=19)
         report = env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
         assert "Final: #19 Auburn Tigers 24, #2 Georgia Bulldogs 31" in report.weeks[0].email[1]
+
+
+def test_run_after_the_email_went_out_touches_nothing(env):
+    """The Monday run, when Sunday's run already sent the week's email."""
+    env.log()
+    env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+    mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.results)
+    backups_before = sorted(env.backups.glob("*"))
+
+    client = FakeClient()
+    report = env.run(client, SUNDAY_NIGHT, final=True)
+    assert report.weeks == [] and "already been sent" in report.message
+    assert report.backup_path is None and sorted(env.backups.glob("*")) == backups_before
+    assert client.score_calls == 0 and client.historical_calls == [] and client.event_calls == []
+
+
+def test_sunday_run_sends_nothing_while_a_pick_is_ungraded_and_monday_sends_once(env):
+    env.log()
+    env.log(**IOWA, commence_time=KICKOFF + timedelta(hours=7))
+    late_not_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 3, 7, completed=False)
+    sunday = env.run(FakeClient(scores=[GEORGIA_FINAL, late_not_final]), SATURDAY_NIGHT)
+    assert sunday.weeks[0].email is None
+
+    iowa_final = final_score("evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", 14, 31)
+    monday = env.run(FakeClient(scores=[iowa_final]), SUNDAY_NIGHT, final=True)
+    assert monday.weeks[0].email is not None and "not graded" not in monday.weeks[0].email[0]

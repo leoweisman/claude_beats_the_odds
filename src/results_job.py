@@ -6,7 +6,8 @@ command (scripts/grade_pick.py) both run the functions in this file, so a
 pick is graded and its CLV computed the same way however the final score
 was obtained.
 
-What a nightly run does, for each week whose post-mortem hasn't gone out:
+What a run does, for each week whose post-mortem hasn't gone out (if
+every week's has, it stops straight away — no backup, no API calls):
   1. Back up the picks database.
   2. If no pick's game has kicked off yet, stop — no API calls are made.
   3. Pull final scores from The-Odds-API (the only results source) and
@@ -962,7 +963,6 @@ def run_results_job(
     """
     now = now or datetime.now(timezone.utc)
     report = JobReport()
-    report.backup_path = backup_database(db_path, backup_dir)
 
     season_picks = get_picks(sport=sport, season=season, db_path=db_path)
     season_games = get_analyzed_games(sport, season, db_path=db_path)
@@ -973,8 +973,11 @@ def run_results_job(
         weeks = [w for w in weeks if w == only_week]
     pending = [w for w in weeks if resend or not post_mortem_sent(sport, w, season, results_dir)]
     if not pending:
+        # e.g. the Monday run after Sunday's run sent the email: stop here, touching nothing
         report.message = "Nothing to do: every week's post-mortem has already been sent."
         return report
+
+    report.backup_path = backup_database(db_path, backup_dir)
 
     def week_picks(week: int) -> list[Pick]:
         return get_picks(sport=sport, season=season, week=week, db_path=db_path)

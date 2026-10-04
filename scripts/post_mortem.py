@@ -3,8 +3,9 @@
 Post-Mortem (Results Job) — CFB Betting Analysis Agent
 
 Grades finished picks, records closing lines and CLV, and emails the
-post-mortem. Scheduled to run nightly Friday through Monday; safe to run
-by hand at any time.
+post-mortem. Scheduled Sunday 2 AM ET (main run) and Monday 2 AM ET
+(--final, only does anything if the week's email hasn't gone out); safe to
+run by hand at any time.
 
 Each run:
   - backs up the picks database (keeps the last 8 dated copies)
@@ -13,12 +14,12 @@ Each run:
   - sends the post-mortem email once every pick for the week is graded
     and has its closing lines, or on the --final run regardless
 
-The Monday scheduled run uses --final. Anything still ungraded then is
+There is one results email per week. The Monday scheduled run uses --final. Anything still ungraded then is
 listed in the email with the game and the reason; grade it by hand with
 scripts/grade_pick.py.
 
 Usage:
-  # Normal nightly run
+  # Normal run
   python scripts/post_mortem.py
 
   # Last run of the week: send the email even if something is ungraded

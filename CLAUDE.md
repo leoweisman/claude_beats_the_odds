@@ -120,13 +120,14 @@ python scripts/deep_dive_run.py --week 5 --season 2026 --teams "Colorado" "Houst
 
 # --- Results job: grade finished picks, closing lines + CLV, post-mortem email ---
 
-# Normal run (scheduled nightly Fri-Mon; makes no API calls if nothing has kicked off)
+# Normal run (scheduled Sunday 2 AM ET; sends the week's one email only once every pick is graded)
 python scripts/post_mortem.py
 
 # Preview on a temporary copy of the database, no email
 python scripts/post_mortem.py --dry-run
 
-# Last run of the week: email goes out even if something is ungraded
+# Last run of the week (scheduled Monday 2 AM ET): stops at once if the email already went out;
+# otherwise finishes the week and sends it, listing anything still ungraded
 python scripts/post_mortem.py --final
 
 # Grade a flagged game by hand (same grading and CLV code as the job), then re-send
