@@ -316,3 +316,34 @@ def ratings_note_for_game(ratings: Ratings, home_team: str, away_team: str) -> s
         lines.append(f"- Ratings-implied spread: {home_team} {spread:+.1f}")
     lines.append(ratings.update_note())
     return "\n".join(lines)
+
+
+def load_saved_ratings(path: Path, name_map: dict[str, str] | None = None) -> Ratings:
+    """
+    Load a dated copy of the ratings table saved by an earlier run (data/ratings/).
+
+    Used to record what a past week's games looked like with the ratings
+    that week actually used. Never raises; returns available=False if the
+    file can't be read.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, ValueError) as e:
+        return Ratings(available=False, message=f"Saved ratings {path} could not be read ({e}).")
+
+    def parse_time(value: Optional[str]) -> Optional[datetime]:
+        try:
+            return datetime.fromisoformat(value) if value else None
+        except ValueError:
+            return None
+
+    ratings = Ratings(
+        available=True,
+        page_updated=parse_time(payload.get("page_updated")),
+        fetched_at=parse_time(payload.get("fetched_at")),
+    )
+    for name, row in payload.get("teams", {}).items():
+        ratings.teams[name] = TeamRating(**row)
+    ratings.message = f"SP+ ratings loaded for {len(ratings.teams)} teams from the saved copy {path.name}."
+    return ratings

@@ -181,3 +181,18 @@ def test_committed_name_table_is_well_formed():
     assert names["App State"] == "Appalachian State Mountaineers"
     # No two page names may point at the same odds-API team
     assert len(set(names.values())) == len(names)
+
+
+def test_saved_copy_loads_back(tmp_path):
+    import json
+    from src.ratings import load_saved_ratings
+    path = tmp_path / "sp_plus_2026-10-02.json"
+    path.write_text(json.dumps({
+        "fetched_at": "2026-10-02T07:34:00+00:00", "page_updated": "2026-09-30T12:00:00+00:00",
+        "teams": {"Georgia Bulldogs": {"sp_name": "Georgia", "rank": 3, "rating": 24.1, "offense": 38.0,
+                                       "offense_rank": 10, "defense": 13.9, "defense_rank": 4, "record": "4-0"}},
+    }))
+    ratings = load_saved_ratings(path)
+    assert ratings.available and ratings.get("Georgia Bulldogs").rating == 24.1
+    assert ratings.page_updated.day == 30
+    assert load_saved_ratings(tmp_path / "missing.json").available is False
