@@ -3,8 +3,10 @@
 Season Report — CFB Betting Analysis Agent
 
 Season-to-date performance: record, profit/loss, ROI, closing line value,
-a week-by-week table, and the scan-flagged vs. not-flagged comparison
-(does the weekly scan's flag actually point to value?).
+a week-by-week table, the scan-flagged vs. not-flagged comparison (does
+the weekly scan's flag actually point to value?), CLV broken down by
+category, how the deep dives' fair lines compare with the market, and the
+biggest outliers against the close.
 
 Reads the picks database only — no API calls.
 
@@ -23,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.config_loader import load_config
 from src.pick_logger import get_deep_dive_games, get_picks
+from src.breakdown import breakdown_lines, fair_line_lines, outlier_lines
+from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, scan_split, summarize
 
@@ -82,9 +86,15 @@ def build_report(sport: str, season: int) -> str:
             f"{_clv_summary(week_summary, 'consensus')} |"
         )
 
+    analyzed = get_analyzed_games(sport, season)
+    lines += ["", "## CLV by category", ""] + breakdown_lines(picks, analyzed)
+    lines += ["## Fair lines vs. the market", ""] + fair_line_lines(picks, analyzed)
+    lines += ["", "## Outliers", ""] + outlier_lines(picks)
     lines += [
         "",
         " ".join(CLV_EXPLANATION),
+        "",
+        "For your own combinations, the full data is in data/exports/ (one CSV of picks, one of games).",
         "",
     ]
     return "\n".join(lines)
