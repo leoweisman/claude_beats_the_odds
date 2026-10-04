@@ -97,6 +97,8 @@ def send_picks_email(
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
     games: list[AnalyzedGame] | None = None,
+    deferrals: list[dict] | None = None,
+    subject_suffix: str = "",
 ) -> str:
     """
     Send an email summarizing this session's picks.
@@ -113,6 +115,8 @@ def send_picks_email(
         games: The analyzed-game records for this week. When given, each
             pick's heading shows the rankings at the time of analysis, and a
             line compares the market, the deep dive's fair line, and SP+.
+        deferrals: Decisions the Tuesday run put off to Thursday's follow-up.
+        subject_suffix: Added to the subject, e.g. " — Thursday follow-up".
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number.
         season: Season year.
@@ -127,12 +131,12 @@ def send_picks_email(
     rejected = rejected or []
     sport_label = SPORT_NAMES.get(sport, sport.upper())
     week_label = round_name if round_name else f"Week {week}"
-    subject = f"[{sport_label}] Agent Picks — {week_label}, {season}"
+    subject = f"[{sport_label}] Agent Picks — {week_label}, {season}{subject_suffix}"
     if rejected:
         subject += f" ({len(rejected)} rejected)"
 
-    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games)
-    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games)
+    html_body = _build_html_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games, deferrals)
+    text_body = _build_text_body(picks, passes, sport_label, week_label, season, rejected, notes, sections, games, deferrals)
 
     if dry_run:
         print(f"\n{'='*60}")
@@ -163,6 +167,7 @@ class _GameBlock:
     numbers: str = ""
     picks: list[Pick] = field(default_factory=list)
     passes: list[dict] = field(default_factory=list)
+    deferrals: list[dict] = field(default_factory=list)
 
 
 SUMMARY_COLUMNS = ["Kickoff", "Matchup", "Pick", "Book", "Odds", "Play to", "Units"]
@@ -196,7 +201,8 @@ def _kickoff_sort_key(item: Any) -> str:
     return kickoff.isoformat() if kickoff else "9999"
 
 
-def _game_blocks(picks: list[Pick], passes: list[dict], games: list[AnalyzedGame] | None) -> list[_GameBlock]:
+def _game_blocks(picks: list[Pick], passes: list[dict], games: list[AnalyzedGame] | None,
+                 deferrals: list[dict] | None = None) -> list[_GameBlock]:
     """Every analyzed game with its picks and passes, earliest kickoff first."""
     blocks: dict[str, _GameBlock] = {}
     names: dict[str, str] = {}   # 'Away at Home' -> block key, for passes without a game ID
@@ -216,11 +222,12 @@ def _game_blocks(picks: list[Pick], passes: list[dict], games: list[AnalyzedGame
         blocks[key].picks.append(pick)
         blocks[key].kickoff = blocks[key].kickoff or pick.commence_time
 
-    for item in passes:
-        key = item.get("game_id") or names.get(item.get("game", ""), item.get("game", "") or "?")
-        if key not in blocks:
-            blocks[key] = _GameBlock(heading=item.get("game", "Unknown game"))
-        blocks[key].passes.append(item)
+    for kind, items in (("passes", passes), ("deferrals", deferrals or [])):
+        for item in items:
+            key = item.get("game_id") or names.get(item.get("game", ""), item.get("game", "") or "?")
+            if key not in blocks:
+                blocks[key] = _GameBlock(heading=item.get("game", "Unknown game"))
+            getattr(blocks[key], kind).append(item)
 
     return sorted(blocks.values(), key=lambda b: (_kickoff_sort_key(b), b.heading))
 
@@ -229,6 +236,32 @@ def _split_notes(notes: list[str] | None) -> tuple[list[str], list[str]]:
     """(warnings for the top of the email, other run notes for the bottom)."""
     warnings = [n for n in notes or [] if n.upper().startswith("WARNING")]
     return warnings, [n for n in notes or [] if n not in warnings]
+
+
+def _deferral_line(item: dict) -> str:
+    """'Total: reason Waiting for: ... Would bet: ...' for a deferral."""
+    bet_type = (item.get("bet_type") or "bet").strip().capitalize()
+    parts = [f"{bet_type}{_scan_tag(item.get('scan_flagged'))}: {item.get('reason', '')}"]
+    if item.get("waiting_for"):
+        parts.append(f"Waiting for: {item['waiting_for']}")
+    if item.get("pick_if"):
+        parts.append(f"Would bet: {item['pick_if']}")
+    return " ".join(p if p.endswith((".", "?", "!")) else p + "." for p in parts)
+
+
+def _deferral_rows(deferrals: list[dict], games: list[AnalyzedGame] | None) -> list[list[str]]:
+    """[matchup, bet type, waiting for, would bet] for the 'deferred to Thursday' list."""
+    rows = []
+    for item in deferrals:
+        record = next((g for g in games or [] if g.game_id == item.get("game_id")), None)
+        if record:
+            matchup = short_matchup(record.away_team, record.home_team, record.away_rank,
+                                    record.home_rank, record.neutral_site)
+        else:
+            matchup = item.get("game", "?")
+        rows.append([matchup, (item.get("bet_type") or "").capitalize(),
+                     item.get("waiting_for") or item.get("reason", ""), item.get("pick_if", "")])
+    return rows
 
 
 def _pass_line(item: dict) -> str:
@@ -259,15 +292,19 @@ def _build_text_body(
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
     games: list[AnalyzedGame] | None = None,
+    deferrals: list[dict] | None = None,
 ) -> str:
     """Build a clean plain-text email body."""
     rejected = rejected or []
+    deferrals = deferrals or []
     warnings, run_notes = _split_notes(notes)
     lines = [f"{sport_label} Agent Picks — {week_label}, {season}", "=" * 50, ""]
 
-    counts = (f"Games analyzed: {_count_games(picks, passes)} | Picks: {len(picks)} | Passes: {len(passes)} | "
+    counts = (f"Games analyzed: {_count_games(picks, passes, deferrals)} | Picks: {len(picks)} | Passes: {len(passes)} | "
               f"Total units: {sum(p.unit_size for p in picks):.2f}u | "
               f"Very-high/max picks: {_count_big_picks(picks)}")
+    if deferrals:
+        counts += f" | Deferred to Thursday: {len(deferrals)}"
     if rejected:
         counts += f" | Rejected (NOT logged): {len(rejected)}"
     lines.append(counts)
@@ -286,8 +323,15 @@ def _build_text_body(
         lines += [f"  - {message}" for message in rejected]
         lines.append("")
 
+    if deferrals:
+        lines += ["-" * 50, "DEFERRED TO THURSDAY", "-" * 50,
+                  "  Decided on Thursday night once this news is in:"]
+        for matchup, bet, waiting, would in _deferral_rows(deferrals, games):
+            lines.append(f"  - {matchup} ({bet}) — waiting for: {waiting}. Would bet: {would}")
+        lines.append("")
+
     lines += ["-" * 50, "GAME BY GAME", "-" * 50]
-    for block in _game_blocks(picks, passes, games):
+    for block in _game_blocks(picks, passes, games, deferrals):
         lines += ["", f"  {block.heading}", f"  {kickoff_label(block.kickoff)}"]
         if block.numbers:
             lines.append(f"  {block.numbers}")
@@ -303,8 +347,9 @@ def _build_text_body(
             if brief:
                 lines.append(f"    {brief}")
             lines += [f"      - {factor}" for factor in pick.key_factors[:5]]
-        if block.passes:
+        if block.passes or block.deferrals:
             lines.append("")
+            lines += [f"    Deferred — {_deferral_line(item)}" for item in block.deferrals]
             lines += [f"    Pass — {_pass_line(item)}" for item in block.passes]
 
     if run_notes:
@@ -333,15 +378,34 @@ def _build_html_body(
     notes: list[str] | None = None,
     sections: list[tuple[str, list[str]]] | None = None,
     games: list[AnalyzedGame] | None = None,
+    deferrals: list[dict] | None = None,
 ) -> str:
     """Build an HTML email body that reads well on mobile."""
     rejected = rejected or []
+    deferrals = deferrals or []
     warnings, run_notes = _split_notes(notes)
 
     warnings_html = "".join(
         f"<div style='margin-top:6px;font-size:13px;color:#a12626;'>{_esc(w)}</div>" for w in warnings
     )
     rejected_count_html = f" &nbsp;|&nbsp; <strong>Rejected:</strong> {len(rejected)}" if rejected else ""
+    if deferrals:
+        rejected_count_html = f" &nbsp;|&nbsp; <strong>Deferred to Thursday:</strong> {len(deferrals)}" + rejected_count_html
+
+    deferred_html = ""
+    if deferrals:
+        items = "".join(
+            f"<li style='margin:4px 0;'><strong>{_esc(m)}</strong> ({_esc(b)}) — waiting for: {_esc(w)}. "
+            f"Would bet: {_esc(p)}</li>"
+            for m, b, w, p in _deferral_rows(deferrals, games)
+        )
+        deferred_html = f"""
+        <div style="border:1px solid #e6c46a;border-radius:8px;padding:14px;margin:16px 0;background:#fff8e6;">
+            <div style="font-size:15px;font-weight:bold;color:#8a6100;">Deferred to Thursday ({len(deferrals)})</div>
+            <div style="margin-top:4px;font-size:13px;color:#555;">Decided on Thursday night once this news is in:</div>
+            <ul style="margin:6px 0 0 0;padding-left:20px;font-size:14px;color:#333;">{items}</ul>
+        </div>
+        """
 
     # Summary table
     rows = _summary_rows(picks, games)
@@ -384,7 +448,7 @@ def _build_html_body(
                    "very_high": "#FF9800", "max": "#f44336"}
 
     games_html = ""
-    for block in _game_blocks(picks, passes, games):
+    for block in _game_blocks(picks, passes, games, deferrals):
         picks_html = ""
         for pick in block.picks:
             color = conf_colors.get(pick.confidence, "#333333")
@@ -406,6 +470,9 @@ def _build_html_body(
             </div>
             """
         passes_html = "".join(
+            f"<div style='margin-top:6px;font-size:13px;color:#8a6100;'>Deferred — {_esc(_deferral_line(item))}</div>"
+            for item in block.deferrals
+        ) + "".join(
             f"<div style='margin-top:6px;font-size:13px;color:#777;'>Pass — {_esc(_pass_line(item))}</div>"
             for item in block.passes
         )
@@ -444,7 +511,7 @@ def _build_html_body(
     <p style="margin:0 0 16px 0;color:#777;font-size:14px;">{week_label}, {season}</p>
 
     <div style="background:#f0f4f8;border-radius:8px;padding:12px;margin-bottom:16px;font-size:14px;">
-        <strong>Games analyzed:</strong> {_count_games(picks, passes)} &nbsp;|&nbsp;
+        <strong>Games analyzed:</strong> {_count_games(picks, passes, deferrals)} &nbsp;|&nbsp;
         <strong>Picks:</strong> {len(picks)} &nbsp;|&nbsp;
         <strong>Passes:</strong> {len(passes)} &nbsp;|&nbsp;
         <strong>Total units:</strong> {sum(p.unit_size for p in picks):.2f}u &nbsp;|&nbsp;
@@ -455,6 +522,7 @@ def _build_html_body(
     <h3 style="margin:0 0 8px 0;">Picks at a glance</h3>
     {summary_html}
     {rejected_html}
+    {deferred_html}
 
     <h3 style="margin:20px 0 8px 0;">Game by game</h3>
     {games_html}
@@ -493,7 +561,7 @@ def _game_key(pick: Pick) -> str:
     return f"{pick.away_team}@{pick.home_team}"
 
 
-def _count_games(picks: list[Pick], passes: list[dict]) -> int:
+def _count_games(picks: list[Pick], passes: list[dict], deferrals: list[dict] | None = None) -> int:
     """
     Count the distinct games covered by picks and passes.
 
@@ -502,6 +570,7 @@ def _count_games(picks: list[Pick], passes: list[dict]) -> int:
     """
     games = {p.game_id or _game_key(p) for p in picks}
     games |= {p.get("game_id") or p.get("game", "") for p in passes}
+    games |= {d.get("game_id") or d.get("game", "") for d in deferrals or []}
     return len(games)
 
 

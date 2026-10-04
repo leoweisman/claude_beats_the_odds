@@ -244,3 +244,27 @@ class TestSummaryTable:
         body = _build_text_body([], [{"game": "A at B", "bet_type": "spread", "reason": "No edge."}],
                                 "CFB", "Week 6", 2026)
         assert "No picks this week." in body and "Pass — Spread: No edge." in body
+
+
+class TestDeferralsInEmail:
+    DEFERRAL = {"game": "Auburn Tigers at Georgia Bulldogs", "game_id": "evt_georgia_auburn", "bet_type": "total",
+                "reason": "Is Georgia's QB playing?", "waiting_for": "Wednesday's practice report",
+                "pick_if": "If he sits: Under 47.5, play to -115; otherwise pass"}
+
+    def test_text_shows_count_list_and_line_under_the_game(self):
+        body = _build_text_body([make_pick()], [], "CFB", "Week 6", 2026, deferrals=[self.DEFERRAL])
+        assert "Deferred to Thursday: 1" in body
+        assert body.index("PICKS AT A GLANCE") < body.index("DEFERRED TO THURSDAY") < body.index("GAME BY GAME")
+        assert ("Auburn Tigers at Georgia Bulldogs (Total) — waiting for: Wednesday's practice report. "
+                "Would bet: If he sits: Under 47.5, play to -115; otherwise pass") in body
+        assert "    Deferred — Total: Is Georgia's QB playing? Waiting for: Wednesday's practice report." in body
+        assert "Games analyzed: 1" in body
+
+    def test_html_has_the_deferred_box(self):
+        html = _build_html_body([], [], "CFB", "Week 6", 2026, deferrals=[self.DEFERRAL])
+        assert "Deferred to Thursday (1)" in html and "Deferred — Total" in html
+
+    def test_followup_subject(self, capsys):
+        send_picks_email([make_pick()], [], sport="ncaaf", week=6, season=2026, dry_run=True,
+                         subject_suffix=" — Thursday follow-up")
+        assert "Subject: [CFB] Agent Picks — Week 6, 2026 — Thursday follow-up" in capsys.readouterr().out

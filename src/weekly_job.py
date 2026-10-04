@@ -17,7 +17,9 @@ Runs the whole college football workflow with nobody at the keyboard:
      independently: it is not told what the scan flagged or what was
      picked in other games. Batches only limit how many run at once.
   6. Log the picks (no confirmation — this is the unattended job), record
-     passes, rejections and run notes, and send the picks email.
+     passes, deferrals, rejections and run notes, and send the picks email.
+     A deep dive may defer a bet type to Thursday's follow-up
+     (src/followup_job.py), but only for player availability or weather.
   7. Record every deep-dived game's context in the analyzed-games table:
      rankings, SP+, conferences (ESPN), the market, and the deep dive's
      fair line and decisions — passes included.
@@ -95,6 +97,7 @@ class WeeklyReport:
     logged: list[Pick] = field(default_factory=list)       # picks actually logged
     analyzed: list[AnalyzedGame] = field(default_factory=list)  # one record per deep-dived game
     passes: list[dict] = field(default_factory=list)
+    deferrals: list[dict] = field(default_factory=list)    # decisions put off to Thursday
     rejected: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)         # short notes for the top of the email
     sections: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -270,8 +273,12 @@ def run_weekly_job(
     rankings = load_rankings()
     if not rankings:
         raise WeeklyJobError(f"No rankings are available, so no games are in scope. {rankings_status.message}")
-    # Always shown: which poll decided what's in scope (or the stale-rankings warning)
-    report.notes.append(rankings_status.message)
+    # Always shown: which poll decided what's in scope. A warning (stale or
+    # last week's poll) goes in its own note so the email puts it at the top.
+    base, _, warning = rankings_status.message.partition(" WARNING: ")
+    report.notes.append(base)
+    if warning:
+        report.notes.append(f"WARNING: {warning}")
 
     ratings = load_ratings()
     report.notes.append(ratings.update_note() if ratings.available else ratings.message)
@@ -378,6 +385,7 @@ def run_weekly_job(
             save_dir=transcripts,
             now=fixed_now,
             scan_flagged=label_for(game),
+            allow_defer=True,   # the main (Tuesday) run may defer to Thursday's follow-up
         )
 
     for start in range(0, len(to_dive), size):
@@ -400,6 +408,7 @@ def run_weekly_job(
             results.append(result)
             report.picks.extend(result.picks)
             report.passes.extend(result.passes)
+            report.deferrals.extend(result.deferrals)
             report.rejected.extend(result.rejected)
             report.total_turns += result.run.num_turns
             report.total_cost_usd += result.run.cost_usd
@@ -409,6 +418,7 @@ def run_weekly_job(
                 "scan_flagged": result.scan_flagged,
                 "picks": len(result.picks),
                 "passes": len(result.passes),
+                "deferrals": len(result.deferrals),
             })
     report.deep_dived = [result.label for result in results]
 
@@ -427,6 +437,7 @@ def run_weekly_job(
             fair_line=result.fair_line,
             picks=result.picks,
             passes=result.passes,
+            deferrals=result.deferrals,
             scan_flagged=result.scan_flagged,
             model_version=result.run.model or model,
             prompt_version=prompt_version,
@@ -442,6 +453,11 @@ def run_weekly_job(
             f"{skipped_duplicates} pick(s) were already logged for this week and were not logged again."
         )
 
+    if report.deferrals:
+        report.notes.append(
+            f"{len(report.deferrals)} decision(s) deferred to Thursday night's follow-up "
+            f"(player availability or weather news expected by then)."
+        )
     report.notes.append(
         f"{len(in_scope)} games in scope; {len(results)} got a deep dive. "
         + (f"The scan flagged {len(report.flagged)} of them (a label only — every game is deep-dived)."
@@ -474,6 +490,7 @@ def run_weekly_job(
         line = (
             f"{result.label} [{tag(result.scan_flagged)}]: {result.research_summary}; "
             f"{len(result.picks)} pick(s), {len(result.passes)} pass(es)"
+            + (f", {len(result.deferrals)} deferred" if result.deferrals else "")
         )
         if result.run.ok and result.run.research_calls == 0:
             line += " — NO WEB RESEARCH, picks discarded"
@@ -491,5 +508,6 @@ def run_weekly_job(
     report.sections.append(schedule)
 
     log_session(SPORT, week, season, report.passes, report.rejected, picks_dir,
-                notes=report.notes, sections=report.sections, games=report.games)
+                notes=report.notes, sections=report.sections, games=report.games,
+                deferrals=report.deferrals, stage="main")
     return report

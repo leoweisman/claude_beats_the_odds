@@ -17,6 +17,9 @@ Usage:
 
   # Use sample data for testing the email format
   python scripts/send_picks_email.py --sample --dry-run
+
+  # The Thursday follow-up email for a week
+  python scripts/send_picks_email.py --week 6 --season 2026 --sport ncaaf --followup
 """
 
 import argparse
@@ -47,6 +50,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--week", type=int, default=0, help="Week number")
     parser.add_argument("--season", type=int, default=2026, help="Season year")
+    parser.add_argument("--followup", action="store_true",
+                        help="Send the Thursday follow-up email (default: the main weekly email)")
     parser.add_argument(
         "--sport",
         type=str,
@@ -150,6 +155,7 @@ def main():
     notes: list[str] = []
     sections: list[tuple[str, list[str]]] = []
     games = []
+    deferrals: list[dict] = []
 
     if args.sample:
         picks, passes = _build_sample_picks()
@@ -163,15 +169,19 @@ def main():
         season = args.season
         round_name = args.round
 
-        picks = get_picks(sport=sport, season=season, week=week)
+        stage = "followup" if args.followup else "main"
+        timing = "followup" if args.followup else "standard"
+        picks = [p for p in get_picks(sport=sport, season=season, week=week)
+                 if (p.pull_timing == "followup") == args.followup]
 
-        # Passes and rejected picks come from the latest recorded session
-        session = get_latest_session(sport, week, season)
+        # Passes and rejected picks come from the latest recorded session of that kind
+        session = get_latest_session(sport, week, season, stage=stage)
         passes = session["passes"]
         rejected = session["rejected"]
         notes = session["notes"]
         sections = session["sections"]
-        games = get_analyzed_games(sport, season, week)
+        games = [g for g in get_analyzed_games(sport, season, week) if g.pull_timing == timing]
+        deferrals = session["deferrals"]
 
         if not picks and not passes and not rejected:
             print(f"\nNothing found for {sport}, week {week}, season {season}.")
@@ -201,6 +211,8 @@ def main():
         notes=notes,
         sections=sections,
         games=games,
+        deferrals=deferrals,
+        subject_suffix=" — Thursday follow-up" if args.followup else "",
     )
 
 

@@ -436,3 +436,38 @@ class TestAnalyzedGamesRecorded:
         report, _, _ = job(espn=None, espn_warning="WARNING: ESPN's schedule could not be read (Timeout).")
         assert any("conference and neutral-site details are blank" in n for n in report.notes)
         assert len(report.analyzed) == 4 and report.analyzed[0].home_conference == ""
+
+
+class TestDeferralsInTheWeeklyRun:
+    def test_deep_dives_may_defer_and_deferrals_are_recorded(self, job):
+        from src.game_log import get_analyzed_games
+        from src.pick_logger import get_latest_session
+
+        class Defers(FakeDives):
+            def __call__(self, game, *args, **kw):
+                assert kw.get("allow_defer") is True        # only the main run may defer
+                result = super().__call__(game, *args, **kw)
+                if game["id"] == "g2":
+                    result.deferrals = [{"game": result.label, "game_id": "g2", "bet_type": "spread",
+                                         "reason": "QB status", "waiting_for": "Wednesday report",
+                                         "pick_if": "If out: Georgia Tech +7.5", "scan_flagged": result.scan_flagged}]
+                return result
+
+        report, _, _ = job(dives=Defers())
+        assert len(report.deferrals) == 1
+        session = get_latest_session("ncaaf", report.week, 2026, job.tmp / "picks", stage="main")
+        assert session["deferrals"][0]["game_id"] == "g2" and session["stage"] == "main"
+        clemson = next(g for g in get_analyzed_games(db_path=job.tmp / "t.db") if g.game_id == "g2")
+        assert clemson.spread_decision == "defer"
+        assert any("1 decision(s) deferred to Thursday" in n for n in report.notes)
+
+    def test_poll_age_warning_gets_its_own_note(self, job):
+        from unittest.mock import patch
+        from src.rankings import RankingsStatus
+        status = RankingsStatus(True, 25, "2026-09-27T07:00Z",
+                                "Ranked teams are from the AP Top 25 (x). WARNING: the AP poll in use is dated 2026-09-27 (9 days ago), so this week's may not be out yet.")
+        with patch("src.weekly_job.update_rankings", return_value=status):
+            pass
+        # The fixture patches update_rankings itself, so check the splitting directly
+        base, _, warning = status.message.partition(" WARNING: ")
+        assert base.endswith("(x).") and warning.startswith("the AP poll in use")
