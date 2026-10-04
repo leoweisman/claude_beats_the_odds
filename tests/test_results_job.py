@@ -634,3 +634,10 @@ class TestResultsEmailLayout:
         assert "This week (Week 5)" in html and "Season to date (2026)" in html
         assert "color:#2e7d32;font-weight:700;'>WIN</td>" in html          # wins in green
         assert html.index("Results</h3>") < html.index("Did the scan predict value?")
+
+
+def test_message_when_everything_is_already_done(env):
+    env.log()
+    env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
+    report = env.run(FakeClient(), SUNDAY_NIGHT, resend=True)
+    assert report.message.startswith("Nothing new to fetch")

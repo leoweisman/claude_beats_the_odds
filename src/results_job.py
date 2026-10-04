@@ -1165,7 +1165,10 @@ def run_results_job(
         report.weeks.append(week_report)
 
     if not report.api_calls_made:
-        report.message = "Nothing to grade yet: no pick's game has kicked off. No API calls were made."
+        if started:
+            report.message = "Nothing new to fetch: every started pick is already graded with closing lines. No API calls were made."
+        else:
+            report.message = "Nothing to grade yet: no pick's game has kicked off. No API calls were made."
     return report
 
 
