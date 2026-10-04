@@ -18,6 +18,10 @@ Checks applied to every deep dive:
   - Picks are checked against the odds snapshot (see pick_parser).
   - Picks may only be on the game that was asked about.
   - The game must not have kicked off by the time the analysis is done.
+
+The deep dive also states its own fair line (spread, total, win chance).
+A missing or inconsistent fair line, or a pick that disagrees with it, is
+noted for the picks email but never blocks a pick.
 """
 
 import logging
@@ -40,7 +44,7 @@ from src.config_loader import PROJECT_ROOT
 from src.data_models import Pick
 from src.game_filter import find_rank
 from src.odds_formatter import format_odds_table
-from src.pick_parser import parse_analysis
+from src.pick_parser import FairLine, fair_line_conflicts, parse_analysis, parse_fair_line
 from src.ratings import Ratings, ratings_note_for_game
 
 logger = logging.getLogger(__name__)
@@ -71,6 +75,10 @@ class DeepDiveResult:
     attempts: int = 1
     # Whether the weekly scan flagged this game (None if there was no scan)
     scan_flagged: Optional[bool] = None
+    # The deep dive's own fair line (None if it gave none or the run failed)
+    fair_line: Optional[FairLine] = None
+    # Fair-line problems for the email (missing, unreadable, or a pick that disagrees with it)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def label(self) -> str:
@@ -244,6 +252,14 @@ def run_deep_dive(
         item["scan_flagged"] = scan_flagged
     result.passes = parsed.passes
     result.rejected.extend(parsed.errors)
+
+    # The fair line: recorded for every game; problems are noted, never fatal
+    result.fair_line = parse_fair_line(run.text, game.get("home_team", ""), game.get("away_team", ""))
+    if result.fair_line is None:
+        result.notes.append(f"{label}: no FAIR_LINE block, so no fair line was recorded.")
+    else:
+        result.notes += [f"{label}: fair line — {problem}." for problem in result.fair_line.problems]
+        result.notes += [f"{label}: {conflict}." for conflict in fair_line_conflicts(result.fair_line, parsed.picks)]
 
     if not parsed.picks and not parsed.passes and not parsed.errors:
         result.rejected.append(

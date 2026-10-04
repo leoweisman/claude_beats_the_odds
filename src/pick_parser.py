@@ -510,3 +510,134 @@ def _parse_game_teams(game_str: str) -> tuple[str, str]:
 
     # Fallback — return as-is
     return game_str, game_str
+
+
+# ---------------------------------------------------------------------------
+# The deep dive's fair line
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FairLine:
+    """The deep dive's own numbers for a game, all from the home team's side."""
+
+    home_spread: Optional[float] = None
+    total: Optional[float] = None
+    home_win_pct: Optional[float] = None       # 0-100
+    # Anything missing, unreadable, or inconsistent (shown in the picks email)
+    problems: list[str] = field(default_factory=list)
+
+
+_NUMBER = r"([+-]?\d+(?:\.\d+)?)"
+
+
+def parse_fair_line(text: str, home_team: str, away_team: str) -> Optional[FairLine]:
+    """
+    Read the FAIR_LINE block from a deep dive's output.
+
+    Expected format (each team named in full, any team may be used):
+
+        FAIR_LINE
+        FAIR_SPREAD: Clemson Tigers +14.5
+        FAIR_TOTAL: 51.5
+        FAIR_WIN_PROB: Clemson Tigers 18%
+        END_FAIR_LINE
+
+    Args:
+        text: The deep dive's full output.
+        home_team: Home team's full name.
+        away_team: Away team's full name.
+
+    Returns:
+        FairLine with values turned to the home team's side and any problems
+        listed, or None if there is no FAIR_LINE block at all.
+    """
+    block = re.search(r"^\s*\**FAIR_LINE\**\s*$(.*?)(?:^\s*\**END_FAIR_LINE\**\s*$|\Z)",
+                      text, flags=re.MULTILINE | re.DOTALL)
+    if not block:
+        return None
+    body = block.group(1)
+    fair = FairLine()
+
+    def field_text(name: str) -> str:
+        match = re.search(rf"^\s*{name}:\s*(.+?)\s*$", body, flags=re.MULTILINE)
+        return match.group(1).strip().strip("*").strip() if match else ""
+
+    # Spread: "<team> -3.5" (or "PK" / "pick'em" for zero)
+    spread_text = field_text("FAIR_SPREAD")
+    match = re.match(rf"^(.*?)\s*(?:{_NUMBER}|(pk|pick'?em|even))$", spread_text, flags=re.IGNORECASE)
+    if not spread_text:
+        fair.problems.append("no FAIR_SPREAD")
+    elif not match:
+        fair.problems.append(f"FAIR_SPREAD '{spread_text}' is not a team and a number")
+    else:
+        number = 0.0 if match.group(3) else float(match.group(2))
+        side = pick_side(match.group(1), home_team, away_team) if match.group(1) else None
+        if number == 0.0:
+            fair.home_spread = 0.0
+        elif side is None:
+            fair.problems.append(f"FAIR_SPREAD '{spread_text}' doesn't name one of the two teams")
+        else:
+            fair.home_spread = number if side == "home" else -number
+
+    total_text = field_text("FAIR_TOTAL")
+    match = re.search(_NUMBER, total_text)
+    if not total_text:
+        fair.problems.append("no FAIR_TOTAL")
+    elif not match or float(match.group(1)) <= 0:
+        fair.problems.append(f"FAIR_TOTAL '{total_text}' is not a number")
+    else:
+        fair.total = float(match.group(1))
+
+    # Win probability: "<team> 62%"
+    prob_text = field_text("FAIR_WIN_PROB")
+    match = re.match(r"^(.*?)\s*(\d+(?:\.\d+)?)\s*%?$", prob_text)
+    if not prob_text:
+        fair.problems.append("no FAIR_WIN_PROB")
+    elif not match or not 0 <= float(match.group(2)) <= 100:
+        fair.problems.append(f"FAIR_WIN_PROB '{prob_text}' is not a team and a percentage")
+    else:
+        side = pick_side(match.group(1), home_team, away_team)
+        if side is None:
+            fair.problems.append(f"FAIR_WIN_PROB '{prob_text}' doesn't name one of the two teams")
+        else:
+            pct = float(match.group(2))
+            fair.home_win_pct = pct if side == "home" else 100.0 - pct
+
+    # The favourite by spread should also be the favourite to win
+    if fair.home_spread is not None and fair.home_win_pct is not None and fair.home_spread != 0:
+        home_favoured = fair.home_spread < 0
+        if (home_favoured and fair.home_win_pct < 50) or (not home_favoured and fair.home_win_pct > 50):
+            fair.problems.append(
+                f"fair spread (home {fair.home_spread:+g}) and win probability "
+                f"(home {fair.home_win_pct:g}%) point to different favourites"
+            )
+    return fair
+
+
+def fair_line_conflicts(fair: FairLine, picks: list[Pick]) -> list[str]:
+    """
+    Picks that disagree with the deep dive's own fair line.
+
+    Taking the home team at -3 when your fair line is home -1 means you
+    think the line is too high, yet you bet it. These are flagged in the
+    email, never rejected.
+    """
+    conflicts = []
+    for pick in picks:
+        if pick.line is None:
+            continue
+        if pick.bet_type == "spread" and fair.home_spread is not None and pick.selection_side in ("home", "away"):
+            fair_for_side = fair.home_spread if pick.selection_side == "home" else -fair.home_spread
+            # The side's fair spread should be more favourable (lower) than the line taken
+            if fair_for_side > pick.line:
+                conflicts.append(
+                    f"{pick.selection}: the deep dive's fair line for this side is {fair_for_side:+g}, "
+                    f"worse than the {pick.line:+g} it took"
+                )
+        elif pick.bet_type == "total" and fair.total is not None:
+            if (pick.selection_side == "over" and fair.total < pick.line) or \
+               (pick.selection_side == "under" and fair.total > pick.line):
+                conflicts.append(
+                    f"{pick.selection}: the deep dive's fair total is {fair.total:g}, on the other side of {pick.line:g}"
+                )
+    return conflicts

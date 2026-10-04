@@ -10,7 +10,7 @@ build_*_prompt() helper functions at the bottom of this file.
 
 College football uses two phases:
   1. CFB_SCAN — look across every in-scope game and flag 3-8 for a deep dive
-  2. CFB_DEEP_DIVE — research one flagged game and produce picks or passes
+  2. CFB_DEEP_DIVE — research one game, state a fair line, and produce picks or passes
 
 March Madness uses a single deep-dive prompt per game.
 """
@@ -256,7 +256,11 @@ Work in this order:
 1. **Evidence first.** Build your assessment from power ratings, the matchup, \
 injuries, and line movement. Decide which side (if any) has value, and roughly \
 how much, from that evidence alone.
-2. **Published picks last.** Only after you have your own view, look at published \
+2. **Set your own fair line.** From that evidence, write down what you think the \
+spread, the total, and each team's chance of winning should be. These are your \
+own estimates and do not need to match any book's number. Your fair line is \
+recorded for every game, including games you pass on.
+3. **Published picks last.** Only after you have your own view, look at published \
 picks and model projections (CBS/SportsLine, Bleacher Report, Action Network, and \
 similar) as a final check. If they disagree with you, look for something you \
 missed — an injury, a suspension, a weather change.
@@ -267,7 +271,16 @@ without one, PASS.
 
 ## Output Format
 
-For EACH bet type you have an opinion on (spread, total, moneyline), provide a \
+First, give your fair line once, in this exact structure (name teams in full; \
+use whichever team is easier to state):
+
+FAIR_LINE
+FAIR_SPREAD: [a team and its fair spread, e.g. "{home_team} -3.5"]
+FAIR_TOTAL: [your fair total, e.g. 51.5]
+FAIR_WIN_PROB: [a team and its chance of winning, e.g. "{home_team} 62%"]
+END_FAIR_LINE
+
+Then, for EACH bet type you have an opinion on (spread, total, moneyline), provide a \
 PICK or PASS. You may make multiple picks on the same game, or PASS on everything.
 
 Format each pick in this exact structure so it can be logged:

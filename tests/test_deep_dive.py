@@ -144,3 +144,33 @@ def test_prompt_says_nothing_about_other_picks_or_weekly_limits(tmp_path):
     # The per-pick sizing scale and the 2.0-unit cap are still there
     assert "low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u" in prompt
     assert "max = 2.0u" in prompt
+
+
+FAIR = ("\nFAIR_LINE\nFAIR_SPREAD: Georgia Bulldogs -8.5\nFAIR_TOTAL: 46.5\n"
+        "FAIR_WIN_PROB: Georgia Bulldogs 74%\nEND_FAIR_LINE\n")
+
+
+class TestFairLine:
+    def test_fair_line_is_recorded(self, tmp_path):
+        result, _ = dive(claude(FAIR + _block() + PASS_BLOCK), tmp_path=tmp_path)
+        assert (result.fair_line.home_spread, result.fair_line.total) == (-8.5, 46.5)
+        assert result.notes == [] and result.rejected == []
+
+    def test_missing_fair_line_is_noted_but_picks_stand(self, tmp_path):
+        result, _ = dive(claude(_block() + PASS_BLOCK), tmp_path=tmp_path)
+        assert result.fair_line is None
+        assert len(result.picks) == 1
+        assert "no FAIR_LINE block" in result.notes[0]
+
+    def test_pick_disagreeing_with_its_fair_line_is_noted_not_rejected(self, tmp_path):
+        # Fair line Georgia -12.5 means Auburn's fair spread is +12.5, worse than the +10.5 taken
+        text = FAIR.replace("-8.5", "-12.5") + _block()
+        result, _ = dive(claude(text), tmp_path=tmp_path)
+        assert len(result.picks) == 1
+        assert any("worse than the +10.5 it took" in n for n in result.notes)
+
+    def test_prompt_asks_for_the_fair_line_after_the_evidence(self, tmp_path):
+        _, mocked = dive(claude(PASS_BLOCK), tmp_path=tmp_path)
+        prompt = mocked.call_args.args[0]
+        assert "FAIR_LINE" in prompt and "END_FAIR_LINE" in prompt
+        assert prompt.index("Evidence first") < prompt.index("Set your own fair line") < prompt.index("Published picks last")
