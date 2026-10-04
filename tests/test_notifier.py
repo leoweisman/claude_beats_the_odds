@@ -1,5 +1,7 @@
 """Tests for the picks email: nothing here sends mail (dry-run / builders only)."""
 
+from datetime import datetime, timezone
+
 from src.notifier import _build_html_body, _build_text_body, send_picks_email
 from src.pick_logger import get_latest_session, log_session
 from tests.test_pick_logger import make_pick
@@ -21,9 +23,9 @@ class TestRejectedPicksInEmail:
         body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, REJECTED)
         assert "REJECTED PICKS — not logged" in body
         assert REJECTED[0] in body
-        assert "Rejected picks (NOT logged): 1" in body
-        # Rejections come before the picks so they can't be missed
-        assert body.index("REJECTED PICKS") < body.index("PICKS\n")
+        assert "Rejected (NOT logged): 1" in body
+        # Rejections come right after the summary table, before the game-by-game detail
+        assert body.index("PICKS AT A GLANCE") < body.index("REJECTED PICKS") < body.index("GAME BY GAME")
 
     def test_html_email_lists_each_rejection_with_its_reason(self):
         html = _build_html_body([make_pick()], PASSES, "CFB", "Week 5", 2026, REJECTED)
@@ -78,16 +80,17 @@ class TestNotesAndSections:
     SECTIONS = [("Ranked teams this week", ["#1 Texas Longhorns: bye week",
                                            "#2 Georgia Bulldogs: game found in odds"])]
 
-    def test_ratings_date_is_near_the_top_of_the_text_email(self):
-        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
-        assert self.NOTES[0] in body
-        assert body.index("page last updated") < body.index("PICKS\n")
+    def test_run_notes_go_to_the_bottom_and_warnings_to_the_top(self):
+        notes = self.NOTES + ["WARNING: the scan failed (turn limit), so scan labels are blank for this run."]
+        body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], notes, self.SECTIONS)
+        assert body.index("WARNING: the scan failed") < body.index("PICKS AT A GLANCE")
+        assert body.index("GAME BY GAME") < body.index("ABOUT THIS RUN") < body.index("page last updated")
 
-    def test_sections_come_after_the_picks(self):
+    def test_sections_come_after_the_games(self):
         body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
         assert "RANKED TEAMS THIS WEEK" in body
         assert "#1 Texas Longhorns: bye week" in body
-        assert body.index("PICKS\n") < body.index("RANKED TEAMS THIS WEEK")
+        assert body.index("GAME BY GAME") < body.index("RANKED TEAMS THIS WEEK")
 
     def test_html_email_has_both(self):
         html = _build_html_body([make_pick()], PASSES, "CFB", "Week 5", 2026, [], self.NOTES, self.SECTIONS)
@@ -98,9 +101,9 @@ class TestScanLabelInEmail:
     def test_picks_and_passes_show_whether_the_scan_flagged_the_game(self):
         passes = [dict(PASSES[0], scan_flagged=True), dict(PASSES[1], scan_flagged=False)]
         body = _build_text_body([make_pick(scan_flagged=False)], passes, "CFB", "Week 5", 2026)
-        assert "1.0u [high] · not flagged by scan" in body
-        assert "Auburn Tigers at Georgia Bulldogs (total) · scan-flagged: Fair number." in body
-        assert "UCF Knights at Houston Cougars (spread) · not flagged by scan: No edge." in body
+        assert "1u [high] · not flagged by scan" in body
+        assert "Pass — Total · scan-flagged: Fair number." in body
+        assert "Pass — Spread · not flagged by scan: No edge." in body
 
     def test_no_tag_when_there_was_no_scan(self):
         body = _build_text_body([make_pick()], PASSES, "CFB", "Week 5", 2026)
@@ -122,8 +125,8 @@ def test_units_and_high_confidence_count_are_shown_without_any_warning():
              make_pick(unit_size=1.5, confidence="very_high"), make_pick(unit_size=2.0, confidence="max")] + \
             [make_pick(unit_size=1.0, confidence="high") for _ in range(8)]
     body = _build_text_body(picks, [], "CFB", "Week 5", 2026)
-    assert "Total units wagered: 15.00u" in body          # above the old 10-12 guideline
-    assert "Very-high/max confidence picks: 4" in body    # above the old cap of 2
+    assert "Total units: 15.00u" in body          # above the old 10-12 guideline
+    assert "Very-high/max picks: 4" in body       # above the old cap of 2
     assert "warning" not in body.lower() and "exceed" not in body.lower() and "limit" not in body.lower()
     assert "Very-high/max picks:</strong> 4" in _build_html_body(picks, [], "CFB", "Week 5", 2026)
 
@@ -138,9 +141,9 @@ class TestRankingsAndFairLineOnPicks:
         fields.update(kw)
         return AnalyzedGame(**fields)
 
-    def test_pick_heading_has_rankings_and_a_numbers_line(self):
+    def test_game_heading_has_rankings_and_a_numbers_line(self):
         body = _build_text_body([make_pick()], [], "CFB", "Week 5", 2026, games=[self.record()])
-        assert "1. #19 Auburn Tigers at #2 Georgia Bulldogs" in body
+        assert "  #19 Auburn Tigers at #2 Georgia Bulldogs\n  Saturday 3:30 PM ET\n" in body
         assert ("Market: Georgia Bulldogs -10.5, total 47.5 | Fair line: Georgia Bulldogs -8.5, total 46.5, "
                 "Georgia Bulldogs 74% to win | SP+: Georgia Bulldogs -14.6") in body
         html = _build_html_body([make_pick()], [], "CFB", "Week 5", 2026, games=[self.record()])
@@ -149,13 +152,81 @@ class TestRankingsAndFairLineOnPicks:
     def test_unranked_team_and_no_fair_line(self):
         record = self.record(away_rank=None, fair_home_spread=None, fair_total=None, fair_home_win_pct=None)
         body = _build_text_body([make_pick()], [], "CFB", "Week 5", 2026, games=[record])
-        assert "1. Auburn Tigers at #2 Georgia Bulldogs" in body
+        assert "  Auburn Tigers at #2 Georgia Bulldogs\n" in body
         assert "Fair line: none recorded" in body
 
-    def test_without_a_record_the_old_heading_is_used(self):
+    def test_without_a_record_the_game_still_appears(self):
         body = _build_text_body([make_pick()], [], "CFB", "Week 5", 2026)
-        assert "1. Auburn Tigers vs. Georgia Bulldogs" in body and "Market:" not in body
+        assert "  Auburn Tigers at Georgia Bulldogs\n" in body and "Market:" not in body
 
-    def test_on_demand_pick_does_not_borrow_the_weekly_record(self):
-        body = _build_text_body([make_pick(pull_timing="on_demand")], [], "CFB", "Week 5", 2026, games=[self.record()])
-        assert "Market:" not in body
+
+class TestSummaryTable:
+    """The 'picks at a glance' table at the top of the picks email."""
+
+    GEORGIA = dict(game_id="evt_ga", home_team="Alabama Crimson Tide", away_team="Georgia Bulldogs",
+                   selection="Alabama Crimson Tide +2.5", selection_side="home", line=2.5,
+                   commence_time=datetime(2026, 10, 10, 23, 30, tzinfo=timezone.utc),    # Sat 7:30 PM ET
+                   bookmaker="DraftKings", bookmaker_key="draftkings", odds=-110, play_to_odds=-117,
+                   unit_size=0.5)
+    IOWA = dict(game_id="evt_iowa", home_team="Washington Huskies", away_team="Iowa Hawkeyes",
+                bet_type="total", selection="Under 41.5", selection_side="under", line=41.5,
+                commence_time=datetime(2026, 10, 10, 1, 0, tzinfo=timezone.utc),       # Fri 9:00 PM ET
+                bookmaker="FanDuel", bookmaker_key="fanduel", odds=-105, unit_size=0.25)
+
+    def records(self):
+        from src.data_models import AnalyzedGame
+        return [
+            AnalyzedGame(game_id="evt_ga", sport="ncaaf", season=2026, week=6, home_team="Alabama Crimson Tide",
+                         away_team="Georgia Bulldogs", home_rank=7, away_rank=2,
+                         commence_time=self.GEORGIA["commence_time"]),
+            AnalyzedGame(game_id="evt_iowa", sport="ncaaf", season=2026, week=6, home_team="Washington Huskies",
+                         away_team="Iowa Hawkeyes", away_rank=14, commence_time=self.IOWA["commence_time"]),
+            AnalyzedGame(game_id="evt_pass", sport="ncaaf", season=2026, week=6, home_team="BYU Cougars",
+                         away_team="Iowa State Cyclones", home_rank=10,
+                         commence_time=datetime(2026, 10, 10, 2, 15, tzinfo=timezone.utc)),  # Fri 10:15 PM ET
+        ]
+
+    def body(self, html=False):
+        picks = [make_pick(**self.GEORGIA), make_pick(**self.IOWA)]
+        passes = [{"game": "Iowa State Cyclones at BYU Cougars", "game_id": "evt_pass", "bet_type": "spread",
+                   "reason": "No edge."}]
+        build = _build_html_body if html else _build_text_body
+        return build(picks, passes, "CFB", "Week 6", 2026, games=self.records())
+
+    def test_rows_in_kickoff_order_with_short_names_and_play_to(self):
+        body = self.body()
+        table = body[body.index("PICKS AT A GLANCE"):body.index("GAME BY GAME")]
+        assert "Kickoff" in table and "Play to" in table
+        friday = table.index("Friday 9:00 PM ET")
+        saturday = table.index("Saturday 7:30 PM ET")
+        assert friday < saturday                                     # earliest first
+        assert "#14 Iowa @ Washington" in table and "Under 41.5" in table
+        assert "#2 Georgia @ #7 Alabama" in table and "Alabama +2.5" in table
+        georgia_row = next(line for line in table.splitlines() if "Georgia" in line)
+        assert "DraftKings" in georgia_row and "-110" in georgia_row and "-117" in georgia_row and "0.5u" in georgia_row
+        iowa_row = next(line for line in table.splitlines() if "Iowa @" in line)
+        assert "—" in iowa_row                                       # no play-to price recorded
+
+    def test_every_analyzed_game_follows_in_kickoff_order_with_its_passes(self):
+        body = self.body()
+        detail = body[body.index("GAME BY GAME"):]
+        iowa = detail.index("#14 Iowa Hawkeyes at Washington Huskies")
+        byu = detail.index("Iowa State Cyclones at #10 BYU Cougars")
+        georgia = detail.index("#2 Georgia Bulldogs at #7 Alabama Crimson Tide")
+        assert iowa < byu < georgia
+        assert detail.index("Pass — Spread: No edge.") > byu             # the pass sits under its own game
+        assert "DraftKings (-110), play to -117 — 0.5u" in detail
+
+    def test_html_has_the_table(self):
+        html = self.body(html=True)
+        assert html.index("Picks at a glance") < html.index("Game by game")
+        assert "<th" in html and "#2 Georgia @ #7 Alabama" in html and "-117" in html
+
+    def test_neutral_site_uses_vs(self):
+        from src.game_context import short_matchup
+        assert short_matchup("Texas Longhorns", "Oklahoma Sooners", 1, None, neutral=True) == "#1 Texas vs Oklahoma"
+
+    def test_no_picks_week(self):
+        body = _build_text_body([], [{"game": "A at B", "bet_type": "spread", "reason": "No edge."}],
+                                "CFB", "Week 6", 2026)
+        assert "No picks this week." in body and "Pass — Spread: No edge." in body

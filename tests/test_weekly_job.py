@@ -290,7 +290,7 @@ class TestUnmatchedFlags:
         report, _, _ = job()
         assert [title for title, _ in report.sections] == [
             "Scan flags that matched no in-scope game", "Games the scan flagged",
-            "Deep dives and research", "Market, fair line and SP+ by game", "Ranked teams this week"]
+            "Deep dives and research", "Ranked teams this week"]
 
 
 class TestBatchesAndCap:
@@ -425,8 +425,9 @@ class TestAnalyzedGamesRecorded:
         georgia = next(g for g in get_analyzed_games(db_path=job.tmp / "t.db") if g.game_id == "g1")
         assert (georgia.fair_home_spread, georgia.fair_total, georgia.fair_home_win_pct) == (-8.5, 46.5, 74.0)
         sections = dict(report.sections)
-        line = next(l for l in sections["Market, fair line and SP+ by game"] if "Georgia" in l)
-        assert line.startswith("Auburn Tigers at #2 Georgia Bulldogs — Market: ")
+        from src.game_context import game_heading, game_numbers
+        assert game_heading(georgia) == "Auburn Tigers at #2 Georgia Bulldogs"
+        line = game_numbers(georgia)
         assert "Fair line: Georgia Bulldogs -8.5, total 46.5, Georgia Bulldogs 74% to win" in line
         assert line.endswith("SP+: Georgia Bulldogs -21.3")
         assert len(sections["Fair line notes"]) == 3

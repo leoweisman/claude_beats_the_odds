@@ -48,8 +48,6 @@ from src.deep_dive import (
 from src.game_context import (
     build_analyzed_game,
     deep_dive_prompt_version,
-    game_heading,
-    game_numbers,
     load_rankings_file,
 )
 from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings
@@ -487,11 +485,6 @@ def run_weekly_job(
         f"at API list prices (not billed on a subscription)."
     )
     report.sections.append(("Deep dives and research", research_lines))
-    if report.analyzed:
-        report.sections.append((
-            "Market, fair line and SP+ by game",
-            [f"{game_heading(g)} — {game_numbers(g)}" for g in report.analyzed],
-        ))
     fair_line_notes = [note for result in results for note in result.notes]
     if fair_line_notes:
         report.sections.append(("Fair line notes", fair_line_notes))

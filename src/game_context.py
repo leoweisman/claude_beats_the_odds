@@ -16,16 +16,20 @@ import json
 import logging
 import statistics
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from src.analysis_prompts import CFB_DEEP_DIVE
 from src.data_models import AnalyzedGame, Pick
 from src.game_filter import RANKINGS_FILE, find_rank, team_matches
 from src.grading import american_to_probability, probability_to_american
-from src.ratings import Ratings
+from src.ratings import Ratings, load_name_map
 
 logger = logging.getLogger(__name__)
+
+EASTERN = ZoneInfo("America/New_York")
 
 # ESPN conference IDs for FBS conferences (from ESPN's scoreboard feed).
 # Any other ID belongs to an FCS conference.
@@ -345,3 +349,66 @@ def game_numbers(game: AnalyzedGame) -> str:
     if game.sp_implied_home_spread is not None:
         parts.append(f"SP+: {_spread_text(game, game.sp_implied_home_spread)}")
     return " | ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Short names and kickoff labels (picks email summary table)
+# ---------------------------------------------------------------------------
+
+# Where the SP+ page's school name isn't the one people use
+SHORT_NAME_OVERRIDES = {"Hawai'i": "Hawaii", "Massachusetts": "UMass"}
+
+# First words of two-word mascots, for teams not in the school-name table
+_TWO_WORD_MASCOT_STARTS = {
+    "Crimson", "Fighting", "Scarlet", "Horned", "Tar", "Yellow", "Golden", "Nittany",
+    "Mean", "Rainbow", "Demon", "Ragin'", "Thundering", "Runnin'",
+}
+
+
+@lru_cache(maxsize=1)
+def _school_names() -> dict[str, str]:
+    """The-Odds-API team name -> school name, from the SP+ name table."""
+    try:
+        table = load_name_map()
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {api: SHORT_NAME_OVERRIDES.get(school, school) for school, api in table.items()}
+
+
+def short_team_name(team: str) -> str:
+    """'Georgia Bulldogs' -> 'Georgia'; 'Alabama Crimson Tide' -> 'Alabama'."""
+    known = _school_names().get(team)
+    if known:
+        return known
+    words = team.split()
+    if len(words) <= 1:
+        return team
+    words = words[:-1]
+    if len(words) > 1 and words[-1] in _TWO_WORD_MASCOT_STARTS:
+        words = words[:-1]
+    return " ".join(words)
+
+
+def short_selection(pick: Pick) -> str:
+    """'Alabama Crimson Tide +2.5' -> 'Alabama +2.5'; totals are left as they are."""
+    text = pick.selection
+    for team in sorted((pick.home_team, pick.away_team), key=len, reverse=True):
+        if team and team in text:
+            return text.replace(team, short_team_name(team), 1)
+    return text
+
+
+def short_matchup(away: str, home: str, away_rank: Optional[int] = None,
+                  home_rank: Optional[int] = None, neutral: Optional[bool] = None) -> str:
+    """'#2 Georgia @ #7 Alabama' ('vs' instead of '@' at a neutral site)."""
+    away_text = f"#{away_rank} {short_team_name(away)}" if away_rank else short_team_name(away)
+    home_text = f"#{home_rank} {short_team_name(home)}" if home_rank else short_team_name(home)
+    return f"{away_text} {'vs' if neutral else '@'} {home_text}"
+
+
+def kickoff_label(kickoff: Optional[datetime]) -> str:
+    """'Friday 9:00 PM ET' (Eastern time), or 'Time TBD'."""
+    if kickoff is None:
+        return "Time TBD"
+    local = kickoff.astimezone(EASTERN)
+    return f"{local.strftime('%A')} {local.strftime('%I:%M %p').lstrip('0')} ET"

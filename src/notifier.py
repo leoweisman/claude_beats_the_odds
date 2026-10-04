@@ -9,10 +9,12 @@ import logging
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Optional
 
 from src.data_models import AnalyzedGame, Pick
-from src.game_context import game_heading, game_numbers
+from src.game_context import game_heading, game_numbers, kickoff_label, short_matchup, short_selection
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +151,103 @@ def send_picks_email(
 
 
 # ---------------------------------------------------------------------------
+# Layout shared by both versions: a summary table, then each game in order
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _GameBlock:
+    """One analyzed game in the email: its heading, numbers, picks, and passes."""
+
+    heading: str
+    kickoff: Optional[datetime] = None
+    numbers: str = ""
+    picks: list[Pick] = field(default_factory=list)
+    passes: list[dict] = field(default_factory=list)
+
+
+SUMMARY_COLUMNS = ["Kickoff", "Matchup", "Pick", "Book", "Odds", "Play to", "Units"]
+
+
+def _summary_rows(picks: list[Pick], games: list[AnalyzedGame] | None) -> list[list[str]]:
+    """One row per pick, earliest kickoff first."""
+    rows = []
+    for pick in sorted(picks, key=_kickoff_sort_key):
+        record = _game_for(pick, games)
+        matchup = short_matchup(
+            pick.away_team, pick.home_team,
+            record.away_rank if record else None, record.home_rank if record else None,
+            record.neutral_site if record else None,
+        )
+        rows.append([
+            kickoff_label(pick.commence_time),
+            matchup,
+            short_selection(pick),
+            pick.bookmaker or "—",
+            f"{pick.odds:+d}",
+            f"{pick.play_to_odds:+d}" if pick.play_to_odds is not None else "—",
+            f"{pick.unit_size:g}u",
+        ])
+    return rows
+
+
+def _kickoff_sort_key(item: Any) -> str:
+    """Sort key putting the earliest kickoff first (unknown times last)."""
+    kickoff = getattr(item, "commence_time", None) if not isinstance(item, _GameBlock) else item.kickoff
+    return kickoff.isoformat() if kickoff else "9999"
+
+
+def _game_blocks(picks: list[Pick], passes: list[dict], games: list[AnalyzedGame] | None) -> list[_GameBlock]:
+    """Every analyzed game with its picks and passes, earliest kickoff first."""
+    blocks: dict[str, _GameBlock] = {}
+    names: dict[str, str] = {}   # 'Away at Home' -> block key, for passes without a game ID
+
+    for record in games or []:
+        key = record.game_id
+        blocks[key] = _GameBlock(
+            heading=game_heading(record), kickoff=record.commence_time, numbers=game_numbers(record)
+        )
+        names[f"{record.away_team} at {record.home_team}"] = key
+
+    for pick in picks:
+        key = pick.game_id or _game_key(pick)
+        if key not in blocks:
+            blocks[key] = _GameBlock(heading=f"{pick.away_team} at {pick.home_team}", kickoff=pick.commence_time)
+            names[f"{pick.away_team} at {pick.home_team}"] = key
+        blocks[key].picks.append(pick)
+        blocks[key].kickoff = blocks[key].kickoff or pick.commence_time
+
+    for item in passes:
+        key = item.get("game_id") or names.get(item.get("game", ""), item.get("game", "") or "?")
+        if key not in blocks:
+            blocks[key] = _GameBlock(heading=item.get("game", "Unknown game"))
+        blocks[key].passes.append(item)
+
+    return sorted(blocks.values(), key=lambda b: (_kickoff_sort_key(b), b.heading))
+
+
+def _split_notes(notes: list[str] | None) -> tuple[list[str], list[str]]:
+    """(warnings for the top of the email, other run notes for the bottom)."""
+    warnings = [n for n in notes or [] if n.upper().startswith("WARNING")]
+    return warnings, [n for n in notes or [] if n not in warnings]
+
+
+def _pass_line(item: dict) -> str:
+    """'Spread: reason' for a pass, with the scan tag."""
+    bet_type = (item.get("bet_type") or "bet").strip().capitalize()
+    return f"{bet_type}{_scan_tag(item.get('scan_flagged'))}: {item.get('reason', 'No edge found.')}"
+
+
+# ---------------------------------------------------------------------------
 # Plain-text body
 # ---------------------------------------------------------------------------
+
+def _text_table(header: list[str], rows: list[list[str]]) -> list[str]:
+    """A fixed-width table."""
+    widths = [max(len(str(r[i])) for r in [header] + rows) for i in range(len(header))]
+    def line(cells):
+        return "  " + "  ".join(str(c).ljust(w) for c, w in zip(cells, widths)).rstrip()
+    return [line(header), "  " + "  ".join("-" * w for w in widths)] + [line(r) for r in rows]
+
 
 def _build_text_body(
     picks: list[Pick],
@@ -165,87 +262,60 @@ def _build_text_body(
 ) -> str:
     """Build a clean plain-text email body."""
     rejected = rejected or []
-    lines = []
-    lines.append(f"{sport_label} Agent Picks — {week_label}, {season}")
-    lines.append("=" * 50)
+    warnings, run_notes = _split_notes(notes)
+    lines = [f"{sport_label} Agent Picks — {week_label}, {season}", "=" * 50, ""]
+
+    counts = (f"Games analyzed: {_count_games(picks, passes)} | Picks: {len(picks)} | Passes: {len(passes)} | "
+              f"Total units: {sum(p.unit_size for p in picks):.2f}u | "
+              f"Very-high/max picks: {_count_big_picks(picks)}")
+    if rejected:
+        counts += f" | Rejected (NOT logged): {len(rejected)}"
+    lines.append(counts)
+    lines += warnings
     lines.append("")
 
-    total_games = _count_games(picks, passes)
-    total_units = sum(p.unit_size for p in picks)
-
-    lines.append(f"Games analyzed: {total_games}")
-    lines.append(f"Picks made: {len(picks)}")
-    lines.append(f"Passes: {len(passes)}")
-    if rejected:
-        lines.append(f"Rejected picks (NOT logged): {len(rejected)}")
-    lines.append(f"Total units wagered: {total_units:.2f}u")
-    lines.append(f"Very-high/max confidence picks: {_count_big_picks(picks)}")
-    for note in notes or []:
-        lines.append(note)
+    lines += ["-" * 50, "PICKS AT A GLANCE", "-" * 50]
+    rows = _summary_rows(picks, games)
+    lines += _text_table(SUMMARY_COLUMNS, rows) if rows else ["  No picks this week."]
     lines.append("")
 
-    # Rejected picks go first so they can't be missed
+    # Rejected picks come straight after the summary so they can't be missed
     if rejected:
-        lines.append("-" * 50)
-        lines.append("REJECTED PICKS — not logged")
-        lines.append("-" * 50)
-        lines.append("  These picks failed a check and were left out of the log:")
-        for message in rejected:
-            lines.append(f"  - {message}")
+        lines += ["-" * 50, "REJECTED PICKS — not logged", "-" * 50,
+                  "  These picks failed a check and were left out of the log:"]
+        lines += [f"  - {message}" for message in rejected]
         lines.append("")
 
-    # Picks
-    if picks:
-        lines.append("-" * 50)
-        lines.append("PICKS")
-        lines.append("-" * 50)
-
-        for i, pick in enumerate(picks, 1):
-            lines.append("")
-            record = _game_for(pick, games)
-            lines.append(f"  {i}. {game_heading(record) if record else f'{pick.away_team} vs. {pick.home_team}'}")
-            lines.append(f"     {pick.bet_type.upper()}: {pick.selection}")
-            lines.append(
-                f"     {pick.bookmaker or 'Best available'} ({pick.odds:+d}) — "
-                f"{pick.unit_size}u [{pick.confidence}]{_scan_tag(pick.scan_flagged)}"
-            )
-            if record:
-                lines.append(f"     {game_numbers(record)}")
-
-            # Brief reasoning (first 2-3 sentences)
+    lines += ["-" * 50, "GAME BY GAME", "-" * 50]
+    for block in _game_blocks(picks, passes, games):
+        lines += ["", f"  {block.heading}", f"  {kickoff_label(block.kickoff)}"]
+        if block.numbers:
+            lines.append(f"  {block.numbers}")
+        for pick in block.picks:
+            lines += [
+                "",
+                f"    PICK — {pick.bet_type.upper()}: {pick.selection}",
+                f"    {pick.bookmaker or 'Best available'} ({pick.odds:+d})"
+                + (f", play to {pick.play_to_odds:+d}" if pick.play_to_odds is not None else "")
+                + f" — {pick.unit_size:g}u [{pick.confidence}]{_scan_tag(pick.scan_flagged)}",
+            ]
             brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
             if brief:
-                lines.append(f"     {brief}")
+                lines.append(f"    {brief}")
+            lines += [f"      - {factor}" for factor in pick.key_factors[:5]]
+        if block.passes:
+            lines.append("")
+            lines += [f"    Pass — {_pass_line(item)}" for item in block.passes]
 
-            if pick.key_factors:
-                for factor in pick.key_factors[:5]:
-                    lines.append(f"       - {factor}")
-
-    # Passes
-    if passes:
-        lines.append("")
-        lines.append("-" * 50)
-        lines.append("PASSES")
-        lines.append("-" * 50)
-
-        for p in passes:
-            lines.append(
-                f"  {p.get('game', '???')} ({p.get('bet_type') or 'bet'})"
-                f"{_scan_tag(p.get('scan_flagged'))}: {p.get('reason', 'No edge found.')}"
-            )
+    if run_notes:
+        lines += ["", "-" * 50, "ABOUT THIS RUN", "-" * 50]
+        lines += [f"  {note}" for note in run_notes]
 
     for title, section_lines in sections or []:
-        lines.append("")
-        lines.append("-" * 50)
-        lines.append(title.upper())
-        lines.append("-" * 50)
-        for line in section_lines:
-            lines.append(f"  {line}")
+        lines += ["", "-" * 50, title.upper(), "-" * 50]
+        lines += [f"  {line}" for line in section_lines]
 
-    lines.append("")
-    lines.append("— CFB Betting Analysis Agent")
-    lines.append("")
-
+    lines += ["", "— CFB Betting Analysis Agent", ""]
     return "\n".join(lines)
 
 
@@ -266,28 +336,40 @@ def _build_html_body(
 ) -> str:
     """Build an HTML email body that reads well on mobile."""
     rejected = rejected or []
+    warnings, run_notes = _split_notes(notes)
 
-    notes_html = "".join(
-        f"<div style='margin-top:6px;font-size:13px;color:#555;'>{_esc(note)}</div>"
-        for note in notes or []
+    warnings_html = "".join(
+        f"<div style='margin-top:6px;font-size:13px;color:#a12626;'>{_esc(w)}</div>" for w in warnings
     )
-    sections_html = ""
-    for title, section_lines in sections or []:
-        items = "".join(
-            f"<div style='padding:3px 0;font-size:13px;color:#555;'>{_esc(line)}</div>"
-            for line in section_lines
-        )
-        sections_html += f"<h3 style='color:#888;margin-top:20px;'>{_esc(title)}</h3>{items}"
-    total_games = _count_games(picks, passes)
-    total_units = sum(p.unit_size for p in picks)
+    rejected_count_html = f" &nbsp;|&nbsp; <strong>Rejected:</strong> {len(rejected)}" if rejected else ""
 
-    # Rejected picks go first so they can't be missed
+    # Summary table
+    rows = _summary_rows(picks, games)
+    cell = "padding:6px 8px;border-bottom:1px solid #e5e5e5;vertical-align:top;"
+    if rows:
+        header = "".join(
+            f"<th style='{cell}text-align:left;font-size:12px;color:#666;font-weight:600;'>{c}</th>"
+            for c in SUMMARY_COLUMNS
+        )
+        body = "".join(
+            "<tr>" + "".join(
+                f"<td style='{cell}{'white-space:nowrap;' if i >= 3 else ''}'>{_esc(v)}</td>"
+                for i, v in enumerate(row)
+            ) + "</tr>"
+            for row in rows
+        )
+        summary_html = (
+            "<div style='overflow-x:auto;'><table style='border-collapse:collapse;width:100%;font-size:13px;'>"
+            f"<thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>"
+        )
+    else:
+        summary_html = "<p style='color:#777;font-size:14px;'>No picks this week.</p>"
+
     rejected_html = ""
-    rejected_count_html = ""
     if rejected:
         items = "".join(f"<li style='margin:4px 0;'>{_esc(m)}</li>" for m in rejected)
         rejected_html = f"""
-        <div style="border:1px solid #e0a8a8;border-radius:8px;padding:14px;margin-bottom:16px;background:#fdf3f3;">
+        <div style="border:1px solid #e0a8a8;border-radius:8px;padding:14px;margin:16px 0;background:#fdf3f3;">
             <div style="font-size:15px;font-weight:bold;color:#a12626;">
                 Rejected picks — not logged ({len(rejected)})
             </div>
@@ -297,101 +379,91 @@ def _build_html_body(
             <ul style="margin:6px 0 0 0;padding-left:20px;font-size:14px;color:#333;">{items}</ul>
         </div>
         """
-        rejected_count_html = f" &nbsp;|&nbsp; <strong>Rejected:</strong> {len(rejected)}"
 
-    # Confidence → color mapping
-    conf_colors = {
-        "low": "#888888",
-        "medium": "#2196F3",
-        "high": "#4CAF50",
-        "very_high": "#FF9800",
-        "max": "#f44336",
-    }
+    conf_colors = {"low": "#888888", "medium": "#2196F3", "high": "#4CAF50",
+                   "very_high": "#FF9800", "max": "#f44336"}
 
-    picks_html = ""
-    for pick in picks:
-        color = conf_colors.get(pick.confidence, "#333333")
-
-        factors_html = ""
-        if pick.key_factors:
-            factors_html = "<ul style='margin:4px 0 0 0;padding-left:20px;'>"
-            for f in pick.key_factors[:5]:
-                factors_html += f"<li style='margin:2px 0;'>{_esc(f)}</li>"
-            factors_html += "</ul>"
-
-        brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
-        reasoning_html = f"<p style='margin:6px 0 0 0;color:#555;font-size:14px;'>{_esc(brief)}</p>" if brief else ""
-        record = _game_for(pick, games)
-        heading = game_heading(record) if record else f"{pick.away_team} vs. {pick.home_team}"
-        numbers_html = (
-            f"<div style='margin-top:4px;font-size:13px;color:#666;'>{_esc(game_numbers(record))}</div>"
-            if record else ""
-        )
-
-        picks_html += f"""
-        <div style="border:1px solid #ddd;border-radius:8px;padding:14px;margin-bottom:12px;background:#fafafa;">
-            <div style="font-size:15px;font-weight:bold;color:#333;">
-                {_esc(heading)}
-            </div>
-            <div style="margin-top:6px;">
+    games_html = ""
+    for block in _game_blocks(picks, passes, games):
+        picks_html = ""
+        for pick in block.picks:
+            color = conf_colors.get(pick.confidence, "#333333")
+            brief = _truncate_reasoning(pick.reasoning, max_sentences=3)
+            factors = "".join(f"<li style='margin:2px 0;'>{_esc(f)}</li>" for f in pick.key_factors[:5])
+            play_to = f", play to {pick.play_to_odds:+d}" if pick.play_to_odds is not None else ""
+            picks_html += f"""
+            <div style="margin-top:10px;padding:10px;border-left:3px solid {color};background:#ffffff;">
                 <span style="background:{color};color:white;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:bold;">
                     {pick.confidence.upper()}
                 </span>
-                <span style="margin-left:8px;font-size:15px;font-weight:bold;">
-                    {_esc(pick.selection)}
-                </span>
+                <span style="margin-left:8px;font-size:15px;font-weight:bold;">{_esc(pick.selection)}</span>
+                <div style="margin-top:4px;font-size:14px;color:#555;">
+                    {pick.bet_type.upper()} — {_esc(pick.bookmaker) or 'Best available'} ({pick.odds:+d}){play_to}
+                    — {pick.unit_size:g}u{_esc(_scan_tag(pick.scan_flagged))}
+                </div>
+                {f"<p style='margin:6px 0 0 0;color:#555;font-size:14px;'>{_esc(brief)}</p>" if brief else ""}
+                {f"<ul style='margin:4px 0 0 0;padding-left:20px;font-size:14px;'>{factors}</ul>" if factors else ""}
             </div>
-            <div style="margin-top:4px;font-size:14px;color:#555;">
-                {pick.bet_type.upper()} — {_esc(pick.bookmaker) or 'Best available'}
-                ({pick.odds:+d}) — {pick.unit_size}u{_esc(_scan_tag(pick.scan_flagged))}
-            </div>
+            """
+        passes_html = "".join(
+            f"<div style='margin-top:6px;font-size:13px;color:#777;'>Pass — {_esc(_pass_line(item))}</div>"
+            for item in block.passes
+        )
+        numbers_html = (
+            f"<div style='margin-top:4px;font-size:13px;color:#666;'>{_esc(block.numbers)}</div>"
+            if block.numbers else ""
+        )
+        games_html += f"""
+        <div style="border:1px solid #ddd;border-radius:8px;padding:14px;margin-bottom:12px;background:#fafafa;">
+            <div style="font-size:15px;font-weight:bold;color:#333;">{_esc(block.heading)}</div>
+            <div style="font-size:13px;color:#777;">{_esc(kickoff_label(block.kickoff))}</div>
             {numbers_html}
-            {reasoning_html}
-            {factors_html}
+            {picks_html}
+            {passes_html}
         </div>
         """
 
-    passes_html = ""
-    if passes:
-        passes_html = "<h3 style='color:#888;margin-top:20px;'>Passes</h3>"
-        for p in passes:
-            passes_html += f"""
-            <div style="padding:8px 0;border-bottom:1px solid #eee;color:#777;font-size:14px;">
-                <strong>{_esc(p.get('game', '???'))}</strong> ({_esc(p.get('bet_type') or 'bet')}){_esc(_scan_tag(p.get('scan_flagged')))}: {_esc(p.get('reason', 'No edge found.'))}
-            </div>
-            """
+    about_html = ""
+    if run_notes:
+        about_html = "<h3 style='color:#888;margin-top:20px;'>About this run</h3>" + "".join(
+            f"<div style='padding:3px 0;font-size:13px;color:#555;'>{_esc(n)}</div>" for n in run_notes
+        )
+    sections_html = ""
+    for title, section_lines in sections or []:
+        items = "".join(
+            f"<div style='padding:3px 0;font-size:13px;color:#555;'>{_esc(line)}</div>" for line in section_lines
+        )
+        sections_html += f"<h3 style='color:#888;margin-top:20px;'>{_esc(title)}</h3>{items}"
 
-    html = f"""\
+    return f"""\
 <!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:600px;margin:0 auto;padding:16px;color:#333;">
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:640px;margin:0 auto;padding:16px;color:#333;">
     <h2 style="margin:0 0 4px 0;">{sport_label} Agent Picks</h2>
-    <p style="margin:0 0 16px 0;color:#777;font-size:14px;">
-        {week_label}, {season}
-    </p>
+    <p style="margin:0 0 16px 0;color:#777;font-size:14px;">{week_label}, {season}</p>
 
-    <div style="background:#f0f4f8;border-radius:8px;padding:12px;margin-bottom:20px;font-size:14px;">
-        <strong>Games analyzed:</strong> {total_games} &nbsp;|&nbsp;
+    <div style="background:#f0f4f8;border-radius:8px;padding:12px;margin-bottom:16px;font-size:14px;">
+        <strong>Games analyzed:</strong> {_count_games(picks, passes)} &nbsp;|&nbsp;
         <strong>Picks:</strong> {len(picks)} &nbsp;|&nbsp;
         <strong>Passes:</strong> {len(passes)} &nbsp;|&nbsp;
-        <strong>Total units:</strong> {total_units:.2f}u &nbsp;|&nbsp;
+        <strong>Total units:</strong> {sum(p.unit_size for p in picks):.2f}u &nbsp;|&nbsp;
         <strong>Very-high/max picks:</strong> {_count_big_picks(picks)}{rejected_count_html}
-        {notes_html}
+        {warnings_html}
     </div>
 
+    <h3 style="margin:0 0 8px 0;">Picks at a glance</h3>
+    {summary_html}
     {rejected_html}
-    {picks_html}
-    {passes_html}
+
+    <h3 style="margin:20px 0 8px 0;">Game by game</h3>
+    {games_html}
+    {about_html}
     {sections_html}
 
-    <p style="margin-top:24px;color:#aaa;font-size:12px;">
-        — CFB Betting Analysis Agent
-    </p>
+    <p style="margin-top:24px;color:#aaa;font-size:12px;">— CFB Betting Analysis Agent</p>
 </body>
 </html>"""
-
-    return html
 
 
 # ---------------------------------------------------------------------------
@@ -399,11 +471,9 @@ def _build_html_body(
 # ---------------------------------------------------------------------------
 
 def _game_for(pick: Pick, games: list[AnalyzedGame] | None) -> Optional[AnalyzedGame]:
-    """The analyzed-game record a pick belongs to (same game and run type), if any."""
-    for game in games or []:
-        if game.game_id == pick.game_id and game.pull_timing == pick.pull_timing:
-            return game
-    return None
+    """The analyzed-game record for a pick's game (same run type preferred), for display."""
+    same_game = [g for g in games or [] if g.game_id == pick.game_id]
+    return next((g for g in same_game if g.pull_timing == pick.pull_timing), same_game[0] if same_game else None)
 
 
 def _count_big_picks(picks: list[Pick]) -> int:
