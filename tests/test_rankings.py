@@ -131,3 +131,23 @@ def test_espn_names_that_differ_from_the_odds_api_are_translated(tmp_path):
     assert teams[24]["name"] == "Appalachian State Mountaineers"
     assert find_rank("Appalachian State Mountaineers", teams) == "#25"
     assert find_rank("West Virginia Mountaineers", teams) is None
+
+
+class TestPollAge:
+    def test_this_weeks_poll_is_fine(self):
+        from datetime import datetime, timezone
+        from src.rankings import poll_age_warning
+        tuesday = datetime(2026, 10, 6, 23, 0, tzinfo=timezone.utc)
+        assert poll_age_warning("2026-10-04T07:00Z", "AP", tuesday) == ""            # Sunday's AP poll
+        assert poll_age_warning("2026-11-03T07:00Z", "CFP", datetime(2026, 11, 4, 4, 0, tzinfo=timezone.utc)) == ""
+
+    def test_last_weeks_poll_is_flagged(self):
+        from datetime import datetime, timezone
+        from src.rankings import poll_age_warning
+        # The CFP rankings come out Tuesday evening; if the feed still has last Tuesday's, say so
+        warning = poll_age_warning("2026-10-27T07:00Z", "CFP", datetime(2026, 11, 4, 4, 0, tzinfo=timezone.utc))
+        assert warning.startswith("WARNING: the CFP rankings in use are dated 2026-10-27 (7 days ago)")
+
+    def test_unreadable_date_gives_no_warning(self):
+        from src.rankings import poll_age_warning
+        assert poll_age_warning("", "AP") == ""

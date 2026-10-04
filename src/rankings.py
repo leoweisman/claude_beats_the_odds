@@ -143,9 +143,38 @@ def _teams_from_poll(poll: dict[str, Any], label: str) -> list[dict[str, Any]]:
     return teams
 
 
+# A poll older than this when the weekly job runs is probably last week's
+# (the AP poll comes out Sunday, the CFP rankings Tuesday evening)
+STALE_POLL_DAYS = 6
+
+
+def poll_age_warning(as_of: str, poll: str, now: datetime | None = None) -> str:
+    """
+    A warning if the poll looks like last week's, else "".
+
+    Args:
+        as_of: The poll's date as ESPN gives it (e.g. "2026-09-27T07:00Z").
+        poll: "AP" or "CFP".
+        now: Current time (tests pass a fixed value).
+    """
+    try:
+        dated = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return ""
+    if dated.tzinfo is None:
+        dated = dated.replace(tzinfo=timezone.utc)
+    age = ((now or datetime.now(timezone.utc)) - dated).days
+    if age <= STALE_POLL_DAYS:
+        return ""
+    name = "CFP rankings in use are" if poll == "CFP" else "AP poll in use is"
+    return (f"WARNING: the {name} dated {as_of[:10]} ({age} days ago), so this week's "
+            f"may not be out yet (or ESPN's feed hasn't caught up).")
+
+
 def update_rankings(
     rankings_file: Path | None = None,
     archive_dir: Path | None = None,
+    now: datetime | None = None,
 ) -> RankingsStatus:
     """
     Refresh the rankings file from ESPN, falling back to the existing file.
@@ -153,6 +182,7 @@ def update_rankings(
     Args:
         rankings_file: Optional override for the rankings file path.
         archive_dir: Optional override for the dated-copies folder.
+        now: Current time, for the poll-age check (tests pass a fixed value).
 
     Returns:
         RankingsStatus describing whether the rankings are fresh or stale.
@@ -184,6 +214,9 @@ def update_rankings(
     )
     if rankings["note"]:
         message += f" WARNING: {rankings['note']}"
+    age_warning = poll_age_warning(rankings["as_of"], rankings["poll"], now)
+    if age_warning:
+        message += f" {age_warning}"
     logger.info(message)
     return RankingsStatus(
         fresh=True,
