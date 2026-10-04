@@ -95,3 +95,40 @@ def test_pick_that_is_already_right_is_not_recorded_as_a_change(env):
 def test_scan_label_can_be_corrected(env):
     env.correct([env.wrong.pick_id], field="scan_flagged", value=1)
     assert get_picks(db_path=env.db)[0].scan_flagged is True
+
+
+class TestGameMetadata:
+    def setup(self, tmp_path):
+        from src.game_log import log_analyzed_games
+        from tests.test_exports import game
+        db = tmp_path / "t.db"
+        log_analyzed_games([game(), game(game_id="other"), game(game_id="wk6", week=6)], db)
+        return db
+
+    def test_fills_in_a_weeks_games_with_an_audit_trail(self, tmp_path):
+        import sqlite3
+        from src.corrections import correct_game_metadata
+        from src.game_log import get_analyzed_games
+        db, log = self.setup(tmp_path), tmp_path / "log.md"
+        done = correct_game_metadata("ncaaf", 2026, 5, "effort_level", "default", "added after the fact", db_path=db, log_path=log)
+        assert len(done) == 2 and all(c.changed for c in done)
+        levels = {g.game_id: g.effort_level for g in get_analyzed_games(db_path=db)}
+        assert levels == {"evt_georgia_auburn": "default", "other": "default", "wk6": ""}
+        rows = sqlite3.connect(db).execute("SELECT field, old_value, new_value, reason FROM game_corrections").fetchall()
+        assert rows[0] == ("effort_level", "", "default", "added after the fact")
+        assert "(game `evt_georgia_auburn`)" in log.read_text()
+
+    def test_only_effort_and_version_on_games(self, tmp_path):
+        import pytest
+        from src.corrections import CorrectionError, correct_game_metadata
+        db = self.setup(tmp_path)
+        with pytest.raises(CorrectionError, match="can't be changed on analyzed games"):
+            correct_game_metadata("ncaaf", 2026, 5, "fair_total", 40, "no", db_path=db)
+        with pytest.raises(CorrectionError, match="No analyzed games"):
+            correct_game_metadata("ncaaf", 2026, 9, "effort_level", "x", "why", db_path=db)
+
+
+def test_effort_and_version_are_correctable_pick_metadata():
+    from src.corrections import METADATA_FIELDS
+    assert {"effort_level", "claude_code_version"} <= set(METADATA_FIELDS)
+    assert "odds" not in METADATA_FIELDS and "play_to_odds" not in METADATA_FIELDS

@@ -32,7 +32,28 @@ logger = logging.getLogger(__name__)
 METADATA_FIELDS = {
     "model_version": "which Claude model produced the analysis",
     "scan_flagged": "whether the weekly scan flagged the game (a label)",
+    "effort_level": "the Claude effort level the deep dive ran at",
+    "claude_code_version": "the Claude Code version that ran the deep dive",
 }
+
+# Metadata on analyzed-game records that may be filled in or corrected the same way
+GAME_METADATA_FIELDS = {
+    "effort_level": "the Claude effort level the deep dive ran at",
+    "claude_code_version": "the Claude Code version that ran the deep dive",
+}
+
+CREATE_GAME_CORRECTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS game_corrections (
+    correction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT NOT NULL,
+    pull_timing TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    reason TEXT NOT NULL,
+    corrected_at TEXT NOT NULL
+);
+"""
 
 CORRECTIONS_LOG = PROJECT_ROOT / "data" / "archive" / "corrections_log.md"
 
@@ -180,4 +201,70 @@ def _append_to_log(corrections: list[Correction], reason: str, corrected_at: str
         f.write(f"\n## {corrected_at[:19].replace('T', ' ')} UTC\n\n")
         f.write(f"Reason: {reason}\n\n")
         for c in corrections:
-            f.write(f"- `{c.field}`: `{c.old_value}` → `{c.new_value}` on {c.description} (pick `{c.pick_id}`)\n")
+            kind = "game" if c.description.endswith("(analyzed game)") else "pick"
+            f.write(f"- `{c.field}`: `{c.old_value}` → `{c.new_value}` on {c.description} ({kind} `{c.pick_id}`)\n")
+
+
+def correct_game_metadata(
+    sport: str,
+    season: int,
+    week: int,
+    field: str,
+    new_value: Any,
+    reason: str,
+    pull_timing: str = "standard",
+    db_path: Path | None = None,
+    log_path: Path | None = None,
+) -> list[Correction]:
+    """
+    Fill in or correct one metadata field on a week's analyzed-game records, with an audit trail.
+
+    Only the fields in GAME_METADATA_FIELDS can be changed. Each change is
+    recorded in the `game_corrections` table and data/archive/corrections_log.md.
+
+    Raises:
+        CorrectionError: If the field isn't allowed, the reason is empty, or
+            the week has no analyzed games. Nothing is changed in that case.
+    """
+    from src.game_log import TABLE, _connect
+
+    if field not in GAME_METADATA_FIELDS:
+        raise CorrectionError(f"'{field}' can't be changed on analyzed games. Allowed: {', '.join(sorted(GAME_METADATA_FIELDS))}.")
+    if not reason.strip():
+        raise CorrectionError("A reason is required for every correction.")
+
+    corrected_at = datetime.now(timezone.utc).isoformat()
+    corrections: list[Correction] = []
+    conn = _connect(db_path)
+    try:
+        conn.execute(CREATE_GAME_CORRECTIONS_TABLE)
+        rows = conn.execute(
+            f"SELECT * FROM {TABLE} WHERE sport = ? AND season = ? AND week = ? AND pull_timing = ?",
+            (sport, season, week, pull_timing),
+        ).fetchall()
+        if not rows:
+            raise CorrectionError(f"No analyzed games for {sport} week {week}, {season} ({pull_timing}). Nothing was changed.")
+        with conn:
+            for row in rows:
+                old_value = row[field]
+                changed = old_value != new_value
+                description = f"{row['away_team']} at {row['home_team']} (analyzed game)"
+                if changed:
+                    conn.execute(
+                        f"UPDATE {TABLE} SET {field} = ? WHERE game_id = ? AND sport = ? AND season = ? AND pull_timing = ?",
+                        (new_value, row["game_id"], sport, season, pull_timing),
+                    )
+                    conn.execute(
+                        "INSERT INTO game_corrections (game_id, pull_timing, field, old_value, new_value, reason, corrected_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (row["game_id"], pull_timing, field, _text(old_value), _text(new_value), reason, corrected_at),
+                    )
+                corrections.append(Correction(row["game_id"], description, field, old_value, new_value, changed))
+    finally:
+        conn.close()
+
+    changed = [c for c in corrections if c.changed]
+    if changed:
+        _append_to_log(changed, reason, corrected_at, log_path or CORRECTIONS_LOG)
+        logger.info("Set %s on %d analyzed game(s): %s", field, len(changed), reason)
+    return corrections
