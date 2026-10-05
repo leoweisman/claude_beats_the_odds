@@ -100,6 +100,7 @@ def send_picks_email(
     deferrals: list[dict] | None = None,
     subject_suffix: str = "",
     no_picks_text: str = "No picks this week.",
+    arm_label: str = "",
 ) -> str:
     """
     Send an email summarizing this session's picks.
@@ -119,6 +120,8 @@ def send_picks_email(
         deferrals: Decisions the Tuesday run put off to Thursday's follow-up.
         subject_suffix: Added to the subject, e.g. " — Thursday follow-up".
         no_picks_text: What the summary table says when there are no picks.
+        arm_label: Which arm of the experiment ('Control' or 'Self-Improving'),
+            shown in the subject and heading, e.g. "[CFB Control] Agent Picks".
         sport: Sport alias ('ncaaf', 'ncaab', 'ncaaw').
         week: Week number.
         season: Season year.
@@ -132,6 +135,8 @@ def send_picks_email(
     passes = passes or []
     rejected = rejected or []
     sport_label = SPORT_NAMES.get(sport, sport.upper())
+    if arm_label:
+        sport_label = f"{sport_label} {arm_label}"
     week_label = round_name if round_name else f"Week {week}"
     subject = f"[{sport_label}] Agent Picks — {week_label}, {season}{subject_suffix}"
     if rejected:

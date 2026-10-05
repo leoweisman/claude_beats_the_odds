@@ -170,6 +170,8 @@ def run_deep_dive(
     allow_defer: bool = False,
     only_bet_types: set[str] | None = None,
     effort: str = DEFAULT_DEEP_DIVE_EFFORT,
+    prompt: str | None = None,
+    mcp_config: dict | None = None,
 ) -> DeepDiveResult:
     """
     Run a deep dive on one game and return its checked picks and passes.
@@ -204,12 +206,16 @@ def run_deep_dive(
             deferred; decisions on any other bet type are dropped.
         effort: Claude effort level for the session (default xhigh). It and
             the Claude Code version are recorded on every pick.
+        prompt: Self-Improving arm only: its own full prompt, used instead of
+            the Control prompt built here (rankings, ratings, extra_note and
+            allow_defer are then already part of it).
+        mcp_config: Self-Improving arm only: the CFBD lookup tool to attach.
 
     Returns:
         DeepDiveResult.
     """
     label = game_label(game)
-    prompt = build_prompt(game, week, season, rankings, ratings, extra_note, allow_defer)
+    prompt = prompt or build_prompt(game, week, season, rankings, ratings, extra_note, allow_defer)
     directory = save_dir or (DEEP_DIVES_DIR / f"{sport}_week_{week}_{season}")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
@@ -223,6 +229,7 @@ def run_deep_dive(
             claude_path=claude_path,
             save_stream_to=directory / f"{stamp}_{slug}_attempt{number}.jsonl",
             effort=effort,
+            mcp_config=mcp_config,
         )
 
     logger.info("Deep dive: %s", label)
