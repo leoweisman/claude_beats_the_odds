@@ -19,9 +19,12 @@ odds_api:
     - "betmgm"
     - "williamhill_us"   # This is the API key for Caesars Sportsbook
     - "fanatics"
+    - "betonlineag"      # BetOnline.ag
+    - "kalshi"           # Kalshi exchange; prices include its taker fee (src/exchange_fees.py)
   # NOTE: williamhill_us (Caesars) and fanatics require a paid The-Odds-API subscription.
   # They are NOT available on the free tier. The $30/month tier includes them.
-  bookmaker_regions: "us"   # Required API parameter — "us" covers all five books above
+  bookmaker_regions: "us"   # Only used if more than 10 books are listed; otherwise the books are named
+                            # in each request (same cost as one region, and it lets Kalshi's exchange region mix in)
   odds_format: "american"
 
 analysis:

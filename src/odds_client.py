@@ -14,6 +14,7 @@ from typing import Any, Optional
 import requests
 
 from src.config_loader import PROJECT_ROOT, get_bookmakers, get_markets, get_sport_key
+from src.exchange_fees import apply_exchange_fees
 
 logger = logging.getLogger(__name__)
 
@@ -90,16 +91,16 @@ class OddsClient:
         url = f"{self.base_url}/sports/{sport_key}/odds"
         params = {
             "apiKey": self.api_key,
-            "regions": self.region,
             "markets": ",".join(markets),
             "oddsFormat": self.odds_format,
         }
+        params.update(self._book_params(target_bookmakers))
 
         logger.info(
-            "Fetching odds: sport=%s, markets=%s, region=%s",
+            "Fetching odds: sport=%s, markets=%s, books=%s",
             sport_key,
             ",".join(markets),
-            self.region,
+            params.get("bookmakers") or params.get("regions"),
         )
 
         response = self._get(url, params, what=f"odds for {sport_key}")
@@ -205,11 +206,11 @@ class OddsClient:
         url = f"{self.base_url}/historical/sports/{sport_key}/odds"
         params = {
             "apiKey": self.api_key,
-            "regions": self.region,
             "markets": ",".join(markets),
             "oddsFormat": self.odds_format,
             "date": when_text,
         }
+        params.update(self._book_params(target_bookmakers))
         if event_ids:
             params["eventIds"] = ",".join(event_ids)
 
@@ -279,11 +280,11 @@ class OddsClient:
         url = f"{self.base_url}/historical/sports/{sport_key}/events/{event_id}/odds"
         params = {
             "apiKey": self.api_key,
-            "regions": self.region,
             "markets": ",".join(markets),
             "oddsFormat": self.odds_format,
             "date": when_text,
         }
+        params.update(self._book_params(target_bookmakers))
         logger.info(
             "Fetching historical game odds: event=%s, at=%s, markets=%s",
             event_id, when_text, ",".join(markets),
@@ -390,11 +391,23 @@ class OddsClient:
         if remaining is not None:
             self.credits_remaining = int(remaining)
 
+    def _book_params(self, target_bookmakers: set[str]) -> dict[str, str]:
+        """
+        Which books to ask the API for. Naming the books (up to 10) costs the
+        same as one region and lets us mix regions — Kalshi is in the
+        exchange region, the sportsbooks in the US one. More than 10 named
+        books would cost extra, so then fall back to the configured region.
+        """
+        if 0 < len(target_bookmakers) <= 10:
+            return {"bookmakers": ",".join(sorted(target_bookmakers))}
+        return {"regions": self.region}
+
     def _filter_bookmakers(
         self, games: list[dict], target_bookmakers: set[str]
     ) -> list[dict]:
         """
-        Filter each game's bookmakers to only include our configured set.
+        Filter each game's bookmakers to only include our configured set,
+        with exchange fees added to exchange prices.
 
         Args:
             games: Raw game list from the API.
@@ -410,8 +423,9 @@ class OddsClient:
         for game in games:
             game_copy = dict(game)
             if "bookmakers" in game_copy:
+                # Exchange prices get their fees added here (see src/exchange_fees.py)
                 game_copy["bookmakers"] = [
-                    bm
+                    apply_exchange_fees(bm)
                     for bm in game_copy["bookmakers"]
                     if bm.get("key") in target_bookmakers
                 ]

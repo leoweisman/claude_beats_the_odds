@@ -142,3 +142,42 @@ class TestHistoricalGameOdds:
                 save_snapshot=False,
             )
         assert result["game"] is None
+
+
+class TestBookSelection:
+    def test_books_are_named_in_the_request_not_a_region(self):
+        client = OddsClient(CONFIG)
+        response = MagicMock()
+        response.headers = {}
+        response.json.return_value = []
+        with patch("src.odds_client.requests.get", return_value=response) as get:
+            client.fetch_odds("ncaaf", save_snapshot=False)
+        params = get.call_args.kwargs["params"]
+        assert params["bookmakers"] == "draftkings,fanduel"
+        assert "regions" not in params
+
+    def test_more_than_ten_books_fall_back_to_the_region(self):
+        client = OddsClient(CONFIG)
+        assert client._book_params({f"book{i}" for i in range(11)}) == {"regions": "us"}
+
+    def test_kalshi_prices_come_back_after_fee(self):
+        config = {"odds_api": dict(CONFIG["odds_api"], bookmakers=["fanduel", "kalshi"])}
+        client = OddsClient(config)
+        response = MagicMock()
+        response.headers = {}
+        response.json.return_value = [{
+            "id": "evt1", "home_team": "Alabama Crimson Tide", "away_team": "Georgia Bulldogs",
+            "bookmakers": [
+                {"key": "fanduel", "title": "FanDuel", "markets": [
+                    {"key": "spreads", "outcomes": [{"name": "Georgia Bulldogs", "price": -115, "point": 1.5}]}]},
+                {"key": "kalshi", "title": "Kalshi", "markets": [
+                    {"key": "spreads", "outcomes": [{"name": "Georgia Bulldogs", "price": -104, "point": 1.5}]}]},
+            ],
+        }]
+        with patch("src.odds_client.requests.get", return_value=response):
+            games = client.fetch_odds("ncaaf", save_snapshot=False)
+        fanduel, kalshi = games[0]["bookmakers"]
+        assert fanduel["markets"][0]["outcomes"][0]["price"] == -115
+        outcome = kalshi["markets"][0]["outcomes"][0]
+        assert outcome["price"] == -112 and outcome["quoted_price"] == -104
+        assert kalshi["fee_adjusted"]
