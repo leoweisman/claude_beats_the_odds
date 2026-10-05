@@ -1,0 +1,409 @@
+"""
+Lessons and case cards for the Self-Improving deep dives.
+
+What the deep dives may learn from (agreed with the operator, October 2026):
+  - the reviews of the Control's Week 5, 2026 picks (the seed: the lessons
+    list and case cards the operator approved), and
+  - every review of the Self-Improving arm's OWN earlier picks.
+Never the Control's reviews from Week 6 on, and the Control never sees any
+of this.
+
+Storage (data/self_improving/lessons/):
+  - cards.json: one case card per reviewed pick, written once and then kept
+    word for word ({pick_id: {"week", "source", "card"}}).
+  - ncaaf_2026_week_N.json: the lessons list the Week N deep dives see, with
+    the card ids in use, how it was built, and a version tag.
+
+The weekly rebuild (Monday noon, after the Sunday and Monday reviews) adds
+cards for newly reviewed picks and rewrites the lessons list from all the
+cards, with counts. It uses one headless Claude session with no data beyond
+the cards and reviews. If that fails twice, simple cards are made straight
+from the reviews and last week's lessons list is kept, with a note.
+"""
+
+import hashlib
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from src.arms import SELF_IMPROVING, SI_LESSONS_DIR
+from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, run_claude
+from src.data_models import Pick, PickReview
+from src.grading import format_clv_pct
+from src.pick_logger import get_picks
+from src.review_log import get_reviews
+from src.team_names import match_strength
+
+logger = logging.getLogger(__name__)
+
+SPORT = "ncaaf"
+SEED_SOURCE = "control-week-5"     # the operator-approved Week 5 cards
+OWN_SOURCE = "self-improving"
+
+CARDS_INTRO = (
+    "One card per reviewed pick. \"Verdict\" is the reviewer's judgment of the decision, not the outcome. "
+    "CLV is the pick's price against the closing price at the same line (at its book / median across books)."
+)
+LESSONS_TAIL = (
+    "They are patterns to check your reasoning against, not rules, and they come from a small sample. "
+    "A lesson tells you where reasoning has gone wrong before; it never tells you which side to take in this game."
+)
+
+
+@dataclass
+class LessonSet:
+    """What one week's deep dives see."""
+
+    week: int
+    season: int
+    lessons: str            # the full lessons section body (intro + numbered lessons)
+    cards: str              # the full case cards section body (intro + cards)
+    version: str
+    card_ids: list[str] = field(default_factory=list)
+    note: str = ""          # e.g. a fallback was used
+
+
+def _cards_path(directory: Path | None) -> Path:
+    return (directory or SI_LESSONS_DIR) / "cards.json"
+
+
+def _week_path(week: int, season: int, directory: Path | None) -> Path:
+    return (directory or SI_LESSONS_DIR) / f"{SPORT}_{season}_week_{week}.json"
+
+
+def load_cards(directory: Path | None = None) -> dict[str, dict]:
+    path = _cards_path(directory)
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def save_cards(cards: dict[str, dict], directory: Path | None = None) -> None:
+    path = _cards_path(directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cards, indent=2))
+
+
+def lessons_intro(cards: dict[str, dict], card_ids: list[str]) -> str:
+    seed = sum(1 for i in card_ids if cards.get(i, {}).get("source") == SEED_SOURCE)
+    own = len(card_ids) - seed
+    if own == 0:
+        where = f"by an earlier version of this process ({seed} picks so far)"
+    else:
+        where = f"({len(card_ids)} so far: {seed} by an earlier version of this process, {own} of your own earlier picks)"
+    return f"These come from reviews of past picks {where}. {LESSONS_TAIL}"
+
+
+def _version(lessons: str, cards_text: str) -> str:
+    return "lessons-" + hashlib.sha256((lessons + cards_text).encode()).hexdigest()[:8]
+
+
+def compose(week: int, season: int, numbered_lessons: str, cards: dict[str, dict], card_ids: list[str],
+            note: str = "") -> LessonSet:
+    lessons_text = lessons_intro(cards, card_ids) + "\n\n" + numbered_lessons.strip()
+    ordered = sorted(card_ids, key=lambda i: (cards[i].get("week", 0), card_ids.index(i)))
+    cards_text = CARDS_INTRO + "\n\n" + "\n\n".join(cards[i]["card"].strip() for i in ordered)
+    return LessonSet(week, season, lessons_text, cards_text, _version(lessons_text, cards_text), ordered, note)
+
+
+def save_week(lesson_set: LessonSet, numbered_lessons: str, method: str, sources: list[str],
+              directory: Path | None = None) -> Path:
+    path = _week_path(lesson_set.week, lesson_set.season, directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "week": lesson_set.week, "season": lesson_set.season, "version": lesson_set.version,
+        "built_at": datetime.now(timezone.utc).isoformat(), "method": method,
+        "numbered_lessons": numbered_lessons.strip(), "card_ids": lesson_set.card_ids,
+        "review_sources": sources, "note": lesson_set.note,
+    }, indent=2))
+    return path
+
+
+def load_lessons(week: int, season: int, directory: Path | None = None) -> Optional[LessonSet]:
+    """
+    The lessons for a week's deep dives. If that week's file is missing (the
+    Monday rebuild didn't run), the newest earlier week's is used, with a note.
+    """
+    directory = directory or SI_LESSONS_DIR
+    cards = load_cards(directory)
+    for wk in range(week, -1, -1):
+        path = _week_path(wk, season, directory)
+        if not path.exists():
+            continue
+        data = json.loads(path.read_text())
+        ids = [i for i in data.get("card_ids", []) if i in cards]
+        note = data.get("note", "")
+        if wk != week:
+            note = (note + " " if note else "") + f"No lessons were built for Week {week}; Week {wk}'s are in use."
+        lesson_set = compose(week, season, data.get("numbered_lessons", ""), cards, ids, note)
+        lesson_set.version = data.get("version", lesson_set.version) if wk == week else lesson_set.version
+        return lesson_set
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Seeding from the approved Week 5 draft
+# ---------------------------------------------------------------------------
+
+def _heading_matches(heading: str, pick: Pick) -> bool:
+    """Does a card heading ('### UCF at Houston — UCF +11.5 (Fanatics −110), ...') name this pick?"""
+    match = re.search(r"— (.+?) \(", heading.replace("−", "-"))
+    if not match:
+        return False
+    written = match.group(1).strip()
+    if pick.bet_type == "total":
+        return written.lower() == pick.selection.lower()
+    team, _, number = written.rpartition(" ")
+    pick_team, _, pick_number = pick.selection.rpartition(" ")
+    return number == pick_number and match_strength(team, pick_team) >= 2
+
+
+def seed_from_draft(draft_path: Path, picks: list[Pick], week: int, season: int,
+                    directory: Path | None = None) -> LessonSet:
+    """
+    Store the operator-approved Week 5 lessons and cards, word for word, as the
+    starting point (used once, for Week 6).
+
+    Each card is matched to its pick by the selection in its heading.
+    """
+    draft = draft_path.read_text()
+    lessons_part = draft.split("## Lessons from past reviews", 1)[1].split("## Case cards", 1)[0]
+    # Keep only the numbered lessons (the intro paragraph is generated, so it can name the sources)
+    start = re.search(r"^\*\*1\.", lessons_part, re.MULTILINE)
+    numbered = lessons_part[start.start():].strip().rstrip("-").strip() if start else lessons_part.strip()
+
+    cards_part = draft.split("## Case cards", 1)[1].split("## Notes for you", 1)[0].strip().rstrip("-").strip()
+    blocks = re.split(r"(?=^### )", cards_part, flags=re.MULTILINE)
+    cards = load_cards(directory)
+    card_ids = []
+    for block in blocks:
+        if not block.startswith("### "):
+            continue
+        heading = block.split("\n", 1)[0]
+        matches = [p for p in picks if _heading_matches(heading, p)]
+        if len(matches) != 1:
+            raise ValueError(f"Could not match this card to exactly one pick: {heading}")
+        pick = matches[0]
+        cards[pick.pick_id] = {"week": pick.week, "source": SEED_SOURCE, "card": block.strip()}
+        card_ids.append(pick.pick_id)
+    save_cards(cards, directory)
+    lesson_set = compose(week, season, numbered, cards, card_ids)
+    save_week(lesson_set, numbered, "seed (operator-approved Week 5 draft)",
+              [f"{SEED_SOURCE}:{i}" for i in card_ids], directory)
+    return lesson_set
+
+
+# ---------------------------------------------------------------------------
+# The weekly rebuild
+# ---------------------------------------------------------------------------
+
+BUILDER_PROMPT = """\
+You maintain the lessons list and case cards that a college football betting analyst reads before \
+making picks. They come from after-action reviews of earlier picks. Your output is shown to the \
+analyst word for word, so write plainly and precisely.
+
+## Task 1 — write a case card for each NEW reviewed pick below
+
+Use exactly the format of the existing cards. Do not mention the result (win, loss, push) or the \
+final score of that pick's game; the verdict and CLV carry the judgment. Facts about other games \
+(for example a team's earlier scores) are fine when the review relies on them. Reasoning: 3-4 \
+sentences. Review finding: the review's main point in 2-4 sentences.
+
+Format for each new card:
+
+CARD: <pick id>
+### <Away> at <Home> — <selection> (<book> <odds>), <units>u, <confidence>
+- **Key factors:** ...
+- **Reasoning:** ...
+- **Verdict:** <verdict> — <plain meaning> (<review confidence> confidence).
+- **Review finding:** ...
+- **What would have changed the decision:** ...
+- **CLV:** <book> / <median>
+END_CARD
+
+## Task 2 — rewrite the lessons list from ALL the cards (existing and new)
+
+Rewrite the list from scratch, keeping wording from last week's list where it is still right. \
+4 to 8 numbered lessons. Each lesson: a bold one-line title, then the count in the form \
+"({{n}} of {total})" where {total} is the number of cards, then 2-5 sentences naming the cards it \
+comes from by game. Lessons are patterns to check reasoning against, not rules; include what the \
+picks with closing-line support had in common, not only mistakes. Never tell the analyst which \
+side to take. Merge lessons that say the same thing; drop one that no card supports any more.
+
+Format:
+
+LESSONS
+**1. Title.** ({{n}} of {total})
+Text...
+
+**2. ...**
+END_LESSONS
+
+## Last week's lessons list
+
+{previous_lessons}
+
+## Existing case cards
+
+{existing_cards}
+
+## New reviewed picks (write a card for each)
+
+{new_material}
+"""
+
+VERDICT_MEANINGS = {
+    "variance": "sound bet", "bad_beat": "sound bet, outcome decided by a fluke",
+    "lucky_break": "questionable bet, outcome decided by a fluke", "news_after_pick": "news after the pick",
+    "missed_information": "missed information", "misjudged": "had the information, weighed it wrongly",
+    "poor_number": "reasonable read, poor number", "unclear": "the review could not reach a verdict",
+}
+
+
+def review_material(pick: Pick, review: PickReview) -> str:
+    """What the builder gets for one new reviewed pick."""
+    return "\n".join([
+        f"PICK ID: {pick.pick_id}",
+        f"Game: {pick.away_team} at {pick.home_team} (Week {pick.week})",
+        f"Pick: {pick.selection} ({pick.bet_type}) at {pick.bookmaker} {pick.odds:+d}, {pick.unit_size}u, {pick.confidence}",
+        "Key factors: " + " | ".join(pick.key_factors or []),
+        f"Reasoning: {pick.reasoning}",
+        f"Verdict: {review.verdict} ({review.confidence} confidence)",
+        "Key evidence: " + " | ".join(review.key_evidence or []),
+        f"What would have changed the decision: {review.would_have_changed}",
+        f"Review summary: {review.summary}",
+        f"CLV: {format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}",
+    ])
+
+
+def mechanical_card(pick: Pick, review: PickReview) -> str:
+    """A plain card made straight from the review (fallback when the builder fails)."""
+    sentences = re.split(r"(?<=[.!?])\s+", (pick.reasoning or "").strip())
+    return "\n".join([
+        f"### {pick.away_team} at {pick.home_team} — {pick.selection} ({pick.bookmaker} {pick.odds:+d}), "
+        f"{pick.unit_size:g}u, {pick.confidence}",
+        "- **Key factors:** " + "; ".join(pick.key_factors or []),
+        "- **Reasoning:** " + " ".join(sentences[:4]),
+        f"- **Verdict:** {review.verdict} — {VERDICT_MEANINGS.get(review.verdict, review.verdict)} "
+        f"({review.confidence or 'unknown'} confidence).",
+        "- **Review finding:** " + "; ".join(review.key_evidence or [review.summary]),
+        f"- **What would have changed the decision:** {review.would_have_changed or 'Nothing'}",
+        f"- **CLV:** {format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}",
+    ])
+
+
+def parse_builder_output(text: str, new_ids: list[str], total: int) -> tuple[dict[str, str], str, list[str]]:
+    """Read CARD and LESSONS blocks. Returns (cards by id, numbered lessons, problems)."""
+    problems = []
+    cards = {}
+    for match in re.finditer(r"^CARD:\s*(\S+)\s*$(.*?)^END_CARD\s*$", text, re.MULTILINE | re.DOTALL):
+        cards[match.group(1)] = match.group(2).strip()
+    missing = [i for i in new_ids if i not in cards or not cards[i].startswith("### ")]
+    if missing:
+        problems.append(f"no card for {len(missing)} new pick(s): {', '.join(m[:8] for m in missing)}")
+    lessons_match = re.search(r"^LESSONS\s*$(.*?)^END_LESSONS\s*$", text, re.MULTILINE | re.DOTALL)
+    lessons = lessons_match.group(1).strip() if lessons_match else ""
+    if not lessons:
+        problems.append("no LESSONS block")
+    else:
+        counts = re.findall(r"\((\d+) of (\d+)\)", lessons)
+        if not counts:
+            problems.append("the lessons have no counts")
+        elif any(int(of) != total or int(n) > total for n, of in counts):
+            problems.append(f"lesson counts must be out of {total}")
+    return {i: c for i, c in cards.items() if i in new_ids}, lessons, problems
+
+
+@dataclass
+class RebuildReport:
+    week: int
+    new_cards: int = 0
+    method: str = ""
+    message: str = ""
+    path: Optional[Path] = None
+    problems: list[str] = field(default_factory=list)
+
+
+def rebuild_lessons(
+    week: int, season: int, model: str = DEFAULT_MODEL, effort: str = DEFAULT_DEEP_DIVE_EFFORT,
+    claude_path: str = "", db_path: Path | None = None, directory: Path | None = None,
+    save_dir: Path | None = None,
+) -> RebuildReport:
+    """
+    Build the lessons for Week `week`'s deep dives from the seed cards plus every
+    review of the Self-Improving arm's own picks from earlier weeks.
+
+    Reads reviews from the Self-Improving database ONLY (never the Control's).
+    """
+    db_path = db_path or SELF_IMPROVING.db_path
+    report = RebuildReport(week=week)
+    cards = load_cards(directory)
+    previous = load_lessons(week - 1, season, directory)
+    if previous is None:
+        report.message = "No earlier lessons exist (the Week 6 seed is missing), so nothing was built."
+        report.problems.append(report.message)
+        return report
+
+    reviews = {pid: r for pid, r in get_reviews(SPORT, season, db_path=db_path).items() if r.week < week}
+    picks = {p.pick_id: p for p in get_picks(sport=SPORT, season=season, db_path=db_path)}
+    own_ids = [pid for pid in sorted(reviews, key=lambda i: (reviews[i].week, i)) if pid in picks]
+    new_ids = [pid for pid in own_ids if pid not in cards]
+    card_ids = [i for i in previous.card_ids if i in cards] + [i for i in own_ids if i in cards and i not in previous.card_ids]
+    previous_numbered = re.sub(r"^These come from reviews.*?\n\n", "", previous.lessons, count=1, flags=re.DOTALL)
+    sources = [f"{SEED_SOURCE}:{i}" if cards.get(i, {}).get("source") == SEED_SOURCE else f"{OWN_SOURCE}:{i}" for i in card_ids]
+
+    if not new_ids:
+        lesson_set = compose(week, season, previous_numbered, cards, card_ids)
+        report.path = save_week(lesson_set, previous_numbered, "carried over (no new reviews)", sources, directory)
+        report.method, report.message = "carried over", "No new reviews: last week's lessons and cards carried over."
+        return report
+
+    total = len(card_ids) + len(new_ids)
+    prompt = BUILDER_PROMPT.format(
+        total=total,
+        previous_lessons=previous_numbered,
+        existing_cards="\n\n".join(cards[i]["card"] for i in card_ids),
+        new_material="\n\n".join(review_material(picks[i], reviews[i]) for i in new_ids),
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    folder = save_dir or ((directory or SI_LESSONS_DIR) / "sessions")
+    new_cards: dict[str, str] = {}
+    numbered = ""
+    problems: list[str] = []
+    for attempt in (1, 2):
+        text = prompt if attempt == 1 else prompt + (
+            f"\n\nIMPORTANT: your previous answer could not be used: {'; '.join(problems)}. "
+            "Give the full answer again in exactly the required format.")
+        run = run_claude(text, model=model, max_turns=4, timeout_minutes=30, claude_path=claude_path,
+                         save_stream_to=folder / f"{stamp}_week_{week}_attempt{attempt}.jsonl", effort=effort)
+        if not run.ok:
+            problems = [f"the session failed ({run.error})"]
+            continue
+        new_cards, numbered, problems = parse_builder_output(run.text, new_ids, total)
+        if not problems:
+            break
+
+    if problems:
+        report.problems = problems
+        for i in new_ids:
+            cards[i] = {"week": picks[i].week, "source": OWN_SOURCE, "card": mechanical_card(picks[i], reviews[i])}
+        numbered = previous_numbered
+        note = (f"The lessons rebuild for Week {week} failed ({'; '.join(problems)}), so last week's lessons "
+                f"list was kept and the {len(new_ids)} new card(s) were made straight from the reviews.")
+        report.method = "fallback"
+    else:
+        for i in new_ids:
+            cards[i] = {"week": picks[i].week, "source": OWN_SOURCE, "card": new_cards[i]}
+        note = ""
+        report.method = "rebuilt"
+    save_cards(cards, directory)
+    all_ids = card_ids + new_ids
+    sources += [f"{OWN_SOURCE}:{i}" for i in new_ids]
+    lesson_set = compose(week, season, numbered, cards, all_ids, note)
+    report.path = save_week(lesson_set, numbered, report.method, sources, directory)
+    report.new_cards = len(new_ids)
+    report.message = (f"Week {week} lessons {report.method}: {len(new_ids)} new card(s), {len(all_ids)} in total."
+                      + (f" {note}" if note else ""))
+    return report

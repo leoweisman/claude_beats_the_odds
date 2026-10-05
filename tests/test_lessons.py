@@ -1,0 +1,126 @@
+"""Tests for the Self-Improving lessons and case cards. Claude is mocked."""
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from src.claude_runner import ClaudeRun
+from src.data_models import PickReview
+from src.pick_logger import log_pick
+from src.review_log import save_review
+from src.self_improving import lessons as L
+from tests.test_pick_logger import make_pick
+
+DRAFT = Path(__file__).resolve().parents[1] / "data" / "self_improving" / "drafts" / "week5_lessons_and_case_cards.md"
+
+SEED_CARD = "### Auburn at Georgia — Auburn +10.5 (FanDuel −110), 1u, high\n- **Verdict:** variance — sound bet."
+SEED_LESSONS = "**1. Seed lesson.** (1 of 1)\nText."
+
+
+@pytest.fixture
+def seeded(tmp_path):
+    """A lessons folder with one seed card and Week 6 lessons, plus an empty Self-Improving database."""
+    folder = tmp_path / "lessons"
+    seed = make_pick(pick_id="seed-pick")
+    L.save_cards({"seed-pick": {"week": 5, "source": L.SEED_SOURCE, "card": SEED_CARD}}, folder)
+    week6 = L.compose(6, 2026, SEED_LESSONS, L.load_cards(folder), ["seed-pick"])
+    L.save_week(week6, SEED_LESSONS, "seed", ["control-week-5:seed-pick"], folder)
+    return folder, tmp_path / "si.db", seed
+
+
+def own_pick(db, week=6, pick_id="own-1"):
+    pick = make_pick(pick_id=pick_id, week=week, game_id=f"g-{pick_id}", selection="Georgia Bulldogs -3.5",
+                     selection_side="home", line=-3.5, clv_pct_same_book=0.02, clv_pct_consensus=0.01)
+    log_pick(pick, db_path=db, picks_dir=db.parent / "picks")
+    save_review(PickReview(pick_id=pick_id, sport="ncaaf", season=2026, week=week, result="win",
+                           verdict="variance", confidence="high", summary="Sound."), db)
+    return pick
+
+
+def builder_answer(ids, total):
+    cards = "\n".join(f"CARD: {i}\n### A at B — Georgia -3.5 (FanDuel -110), 1u, high\n- **Verdict:** variance\nEND_CARD" for i in ids)
+    return cards + f"\nLESSONS\n**1. New lesson.** (2 of {total})\nText.\nEND_LESSONS\n"
+
+
+def test_week6_seed_matches_the_approved_draft(tmp_path):
+    if not DRAFT.exists():
+        pytest.skip("approved draft not present")
+    picks = [make_pick(pick_id=f"p{i}", selection=s, bet_type="total" if s.startswith(("Over", "Under")) else "spread")
+             for i, s in enumerate(["Under 55.5", "UCF Knights +11.5", "Under 51.0", "Under 54.5", "Iowa Hawkeyes +14.5",
+                                    "Miami Hurricanes -15.5", "Washington Huskies +9.5", "Under 62.5", "Over 56.5"])]
+    seeded = L.seed_from_draft(DRAFT, picks, 6, 2026, tmp_path)
+    assert len(seeded.card_ids) == 9
+    assert seeded.lessons.startswith("These come from reviews of past picks by an earlier version of this process (9 picks so far).")
+    assert "**1. A gap between one rating and the market is a question, not an edge.** (4 of 9)" in seeded.lessons
+    assert "## Notes for you" not in seeded.cards and "Notes for you" not in seeded.lessons
+
+
+def test_missing_week_falls_back_to_the_newest_earlier_week_with_a_note(seeded):
+    folder, _, _ = seeded
+    loaded = L.load_lessons(8, 2026, folder)
+    assert "Week 6's are in use" in loaded.note
+    assert SEED_CARD in loaded.cards
+
+
+def test_no_new_reviews_carries_last_week_over_without_claude(seeded):
+    folder, db, _ = seeded
+    with patch("src.self_improving.lessons.run_claude") as claude:
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder)
+    claude.assert_not_called()
+    assert report.method == "carried over"
+    assert L.load_lessons(7, 2026, folder).card_ids == ["seed-pick"]
+
+
+def test_new_review_gets_a_card_and_the_lessons_are_rewritten(seeded):
+    folder, db, _ = seeded
+    own_pick(db)
+    with patch("src.self_improving.lessons.run_claude",
+               return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))) as claude:
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    assert report.method == "rebuilt" and report.new_cards == 1
+    prompt = claude.call_args.args[0]
+    assert SEED_CARD in prompt and "PICK ID: own-1" in prompt and "({n} of 2)" in prompt
+    week7 = L.load_lessons(7, 2026, folder)
+    assert week7.card_ids == ["seed-pick", "own-1"]
+    assert "(9 picks so far" not in week7.lessons and "1 of your own earlier picks" in week7.lessons
+    assert "**1. New lesson.** (2 of 2)" in week7.lessons
+
+
+def test_reviews_from_the_week_being_built_or_later_are_not_used(seeded):
+    folder, db, _ = seeded
+    own_pick(db, week=7, pick_id="same-week")
+    with patch("src.self_improving.lessons.run_claude") as claude:
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder)
+    claude.assert_not_called()
+    assert report.method == "carried over"
+
+
+def test_two_bad_answers_fall_back_to_plain_cards_and_last_weeks_lessons(seeded):
+    folder, db, _ = seeded
+    own_pick(db)
+    bad = ClaudeRun(ok=True, text="LESSONS\n**1. No counts here.**\nEND_LESSONS")
+    with patch("src.self_improving.lessons.run_claude", side_effect=[bad, bad]) as claude:
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    assert claude.call_count == 2 and "IMPORTANT" in claude.call_args_list[1].args[0]
+    assert report.method == "fallback"
+    week7 = L.load_lessons(7, 2026, folder)
+    assert "**1. Seed lesson.**" in week7.lessons and "failed" in week7.note
+    assert "Georgia Bulldogs -3.5" in week7.cards        # the plain card made from the review
+
+
+def test_rebuild_reads_only_the_database_it_is_given(seeded):
+    """The Self-Improving database: the Control's reviews from Week 6 on must never be used."""
+    folder, db, _ = seeded
+    with patch("src.self_improving.lessons.get_reviews", return_value={}) as reviews, \
+         patch("src.self_improving.lessons.get_picks", return_value=[]) as picks:
+        L.rebuild_lessons(7, 2026, db_path=db, directory=folder)
+    assert reviews.call_args.kwargs["db_path"] == db
+    assert picks.call_args.kwargs["db_path"] == db
+
+
+def test_builder_output_checks():
+    cards, lessons, problems = L.parse_builder_output(builder_answer(["a"], 3), ["a", "b"], 3)
+    assert "a" in cards and any("no card" in p for p in problems)
+    _, _, problems = L.parse_builder_output(builder_answer(["a"], 5), ["a"], 3)
+    assert any("out of 3" in p for p in problems)
