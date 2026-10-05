@@ -66,6 +66,7 @@ class OddsClient:
         markets: list[str] | None = None,
         bookmakers: list[str] | None = None,
         save_snapshot: bool = True,
+        snapshot_dir: Path | None = None,
     ) -> list[dict[str, Any]]:
         """
         Fetch current odds for all available games in the given sport.
@@ -75,6 +76,8 @@ class OddsClient:
             markets: Markets to fetch. Defaults to config value (spreads, totals, h2h).
             bookmakers: Bookmaker keys to filter to. Defaults to config value.
             save_snapshot: Whether to save the raw response as a JSON snapshot.
+            snapshot_dir: Where to save it (default data/odds_snapshots/; the
+                Self-Improving arm keeps its own).
 
         Returns:
             List of game dicts with odds filtered to only the configured bookmakers.
@@ -116,7 +119,7 @@ class OddsClient:
 
         # Save snapshot
         if save_snapshot:
-            self.last_snapshot_path = self._save_snapshot(sport_alias, filtered_games)
+            self.last_snapshot_path = self._save_snapshot(sport_alias, filtered_games, snapshot_dir)
 
         return filtered_games
 
@@ -428,21 +431,23 @@ class OddsClient:
 
         return filtered
 
-    def _save_snapshot(self, sport_alias: str, games: list[dict]) -> Path:
+    def _save_snapshot(self, sport_alias: str, games: list[dict], directory: Path | None = None) -> Path:
         """
         Save raw API response data as a timestamped JSON file.
 
         Args:
             sport_alias: Short sport name for the filename.
             games: Filtered game data to save.
+            directory: Folder to save in (default data/odds_snapshots/).
 
         Returns:
             Path to the saved snapshot file.
         """
-        SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+        directory = directory or SNAPSHOTS_DIR
+        directory.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
         filename = f"{sport_alias}_{timestamp}.json"
-        filepath = SNAPSHOTS_DIR / filename
+        filepath = directory / filename
 
         snapshot = {
             "sport": sport_alias,
