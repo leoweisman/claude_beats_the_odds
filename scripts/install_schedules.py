@@ -297,8 +297,10 @@ def run_weekly_now() -> int:
     return 0 if code == "0" else 1
 
 
-def rehearse_weekly(job: dict = REHEARSAL_JOB) -> int:
+def rehearse_weekly(job: dict = REHEARSAL_JOB, as_of: str = "") -> int:
     """Run a weekly job as a dry run through launchd, using a temporary job."""
+    if as_of:   # act as if it were the scheduled time (e.g. rehearsing on a Sunday)
+        job = {**job, "args": [*job["args"], "--as-of", as_of]}
     LOGS_DIR.mkdir(exist_ok=True)
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
     unload(job)
@@ -396,6 +398,8 @@ def main() -> int:
                        help="Dry-run the weekly job through the scheduler (two deep dives, nothing logged)")
     group.add_argument("--rehearse-si-weekly", action="store_true",
                        help="Dry-run the Self-Improving weekly job through the scheduler")
+    parser.add_argument("--as-of", default="",
+                        help="With a rehearsal: act as if it were this time, e.g. 2026-10-06T23:00-04:00")
     args = parser.parse_args()
 
     if sys.platform != "darwin":
@@ -413,9 +417,9 @@ def main() -> int:
     if args.run_weekly_now:
         return run_weekly_now()
     if args.rehearse_weekly:
-        return rehearse_weekly()
+        return rehearse_weekly(REHEARSAL_JOB, args.as_of)
     if args.rehearse_si_weekly:
-        return rehearse_weekly(SI_REHEARSAL_JOB)
+        return rehearse_weekly(SI_REHEARSAL_JOB, args.as_of)
     return status()
 
 
