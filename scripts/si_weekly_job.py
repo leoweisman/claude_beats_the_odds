@@ -14,6 +14,9 @@ Usage:
   python scripts/si_weekly_job.py --dry-run --max-deep-dives 2     # rehearsal, email printed
   python scripts/si_weekly_job.py --dry-run --max-deep-dives 2 --as-of 2026-10-06T23:00-04:00
   python scripts/si_weekly_job.py --retry                          # after a failure: only games with no completed deep dive
+
+  # Full rehearsal that emails the (unlogged) test picks, subject marked as a rehearsal
+  python scripts/si_weekly_job.py --dry-run --send-test-email --as-of 2026-10-06T23:00-04:00
 """
 
 import argparse
@@ -62,9 +65,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--as-of", default="", help="Dry runs only: act as if it were this time (ISO format)")
     parser.add_argument("--retry", action="store_true",
                         help="Only analyze games that have no completed deep dive yet this week (after a failure)")
+    parser.add_argument("--send-test-email", action="store_true",
+                        help="Dry runs only: send the email for real, subject marked 'REHEARSAL (not logged)'")
     args = parser.parse_args()
     if args.as_of and not args.dry_run:
         parser.error("--as-of can only be used with --dry-run")
+    if args.send_test_email and not args.dry_run:
+        parser.error("--send-test-email can only be used with --dry-run")
     return args
 
 
@@ -144,9 +151,11 @@ def main() -> int:
         send_picks_email(
             picks=get_picks(sport=SPORT, season=report.season, week=report.week, db_path=paths.db_path),
             passes=report.passes, sport=SPORT, week=report.week, season=report.season, config=config,
-            dry_run=args.dry_run, rejected=report.rejected, notes=report.notes, sections=report.sections,
-            games=report.analyzed, deferrals=report.deferrals, arm_label=LABEL,
-            subject_suffix=" — retry" if args.retry else "",
+            dry_run=args.dry_run and not args.send_test_email, rejected=report.rejected,
+            notes=(["REHEARSAL: these are test picks from a dry run. Nothing was logged."] if args.send_test_email else [])
+            + report.notes,
+            sections=report.sections, games=report.analyzed, deferrals=report.deferrals, arm_label=LABEL,
+            subject_suffix=" — REHEARSAL (not logged)" if args.send_test_email else (" — retry" if args.retry else ""),
         )
     except Exception as e:
         logger.error("Picks were logged but the email could not be sent: %s", e)
