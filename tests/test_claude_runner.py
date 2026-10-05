@@ -1,6 +1,7 @@
 """Tests for reading a headless Claude run's event stream. No Claude sessions are started."""
 
 import json
+from pathlib import Path
 
 from unittest.mock import MagicMock, patch
 
@@ -187,3 +188,42 @@ class TestEffortAndVersion:
 def test_deep_dives_default_to_xhigh():
     from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT
     assert DEFAULT_DEEP_DIVE_EFFORT == "xhigh"
+
+
+class TestLookupTool:
+    """The Self-Improving arm's CFBD tool is attached only when asked for."""
+
+    def run(self, tmp_path, **kw):
+        fake_claude = tmp_path / "claude"
+        fake_claude.write_text("#!/bin/sh\n")
+        seen = {}
+
+        def fake_run(command, **kwargs):
+            seen["command"] = command
+            if "--mcp-config" in command:   # read the config before the temp folder is removed
+                seen["config"] = json.loads(Path(command[command.index("--mcp-config") + 1]).read_text())
+            return MagicMock(stdout=result(), stderr="")
+
+        with patch("src.claude_runner.subprocess.run", side_effect=fake_run):
+            run_claude("prompt", claude_path=str(fake_claude), **kw)
+        return seen
+
+    def test_without_a_config_nothing_changes(self, tmp_path):
+        seen = self.run(tmp_path)
+        assert "--mcp-config" not in seen["command"]
+        assert seen["command"][seen["command"].index("--allowedTools") + 1] == "WebSearch,WebFetch"
+
+    def test_with_a_config_its_server_is_allowed_and_built_in_tools_stay_web_only(self, tmp_path):
+        config = {"mcpServers": {"cfbd": {"type": "stdio", "command": "python", "args": ["tool.py"]}}}
+        seen = self.run(tmp_path, mcp_config=config)
+        command = seen["command"]
+        assert seen["config"] == config
+        assert command[command.index("--allowedTools") + 1] == "WebSearch,WebFetch,mcp__cfbd"
+        assert command[command.index("--tools") + 1] == "WebSearch,WebFetch"
+        assert "--strict-mcp-config" in command
+
+
+def test_cfbd_lookups_are_counted_from_the_stream():
+    lines = [assistant(tool("mcp__cfbd__team_drives"), tool("mcp__cfbd__team_drives"), tool("WebSearch")), result()]
+    run = parse_stream(lines)
+    assert run.cfbd_lookups == 2 and run.searches == 1

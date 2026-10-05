@@ -82,6 +82,11 @@ class ClaudeRun:
         """Total web lookups (searches plus page fetches)."""
         return self.searches + self.fetches
 
+    @property
+    def cfbd_lookups(self) -> int:
+        """Calls to the CFBD lookup tool (Self-Improving deep dives only)."""
+        return sum(n for name, n in self.other_tools.items() if name.startswith("mcp__cfbd__"))
+
 
 def find_claude(configured: str = "") -> Optional[str]:
     """
@@ -214,6 +219,7 @@ def run_claude(
     claude_path: str = "",
     save_stream_to: Path | None = None,
     effort: str = "",
+    mcp_config: dict | None = None,
 ) -> ClaudeRun:
     """
     Run one headless Claude session with web-only tools and return the result.
@@ -231,6 +237,9 @@ def run_claude(
             file as a record of what Claude did.
         effort: Effort level to request (low, medium, high, xhigh, max).
             Empty means Claude Code's own default, recorded as 'default'.
+        mcp_config: Self-Improving deep dives only: an MCP server config
+            (the CFBD lookup tool) to attach. Its tools are allowed in
+            addition to web search and fetch. The Control never passes this.
 
     Returns:
         ClaudeRun.
@@ -255,6 +264,13 @@ def run_claude(
 
     # An empty folder outside the project: no CLAUDE.md, nothing to read
     with tempfile.TemporaryDirectory(prefix="cfb-agent-claude-") as workdir:
+        if mcp_config:
+            config_path = Path(workdir) / "mcp.json"
+            config_path.write_text(json.dumps(mcp_config))
+            servers = ",".join(f"mcp__{name}" for name in mcp_config.get("mcpServers", {}))
+            allowed = command.index("--allowedTools") + 1
+            command[allowed] = f"{ALLOWED_TOOLS},{servers}"
+            command += ["--mcp-config", str(config_path)]
         try:
             completed = subprocess.run(
                 command,
