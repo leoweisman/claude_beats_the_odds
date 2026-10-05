@@ -76,6 +76,7 @@ python scripts/correct_pick_metadata.py --field model_version --value claude-opu
 - After-action reviews: `data/reviews/{sport}_week_{week}_{season}.md` (session streams in `data/reviews/sessions/`); CFBD response cache: `data/cfbd/`
 - CSV exports: `data/exports/{sport}_{season}_picks.csv` and `_games.csv` (rewritten from the database after every weekly and results run)
 - SQLite DB: `data/cfb_agent.db` (tables: `picks`, `games_analyzed`, plus `*_archive` and `pick_corrections`)
+- **Self-Improving arm** (everything it produces, never mixed with the above): `data/self_improving/` — its own `cfb_agent.db` (same tables, plus `si_game_extras` and `si_pick_extras`), `picks/`, `deep_dives/` (with each game's `*_cfbd_lookups.jsonl`), `data_packs/` (the exact CFBD pack each deep dive saw), `odds_snapshots/` (`sunday/` holds the Sunday-noon opening lines), `lessons/` (`cards.json` and `ncaaf_2026_week_N.json`), `reviews/`, `results/`, `backups/`, `exports/`, `rankings.json`, `ratings/`, `cfbd/` (cache), and `drafts/` (the operator-approved prompt, lessons and cards)
 
 ## Commands
 
@@ -174,14 +175,39 @@ python scripts/review_job.py --week 5 --rerun     # review a week again (older r
 # Rewrite the season's CSV exports by hand (the jobs already do this)
 python scripts/export_data.py --season 2026
 
-# Scheduled jobs (launchd): show / install / check / remove
+# Scheduled jobs (launchd): show / install / check / remove (12 jobs: 5 Control, 7 Self-Improving)
 python scripts/install_schedules.py --show
 python scripts/install_schedules.py --install
 python scripts/install_schedules.py --status
 python scripts/install_schedules.py --uninstall
+
+# After a failed weekly run (e.g. a usage limit): only games with no completed deep dive
+python scripts/weekly_job.py --retry
+python scripts/si_weekly_job.py --retry
+
+# --- Self-Improving arm (see "Two arms" below) ---
+python scripts/sunday_lines.py                          # Sunday-noon opening line (scheduled Sun 12:00 PM ET)
+python scripts/sunday_lines.py --historical             # buy it afterwards if the pull was missed (30 credits)
+python scripts/si_weekly_job.py                         # Tuesday run (scheduled Tue 11 PM ET, alongside the Control)
+python scripts/si_weekly_job.py --dry-run --max-deep-dives 2 --as-of 2026-10-13T23:00-04:00
+python scripts/si_weekly_job.py --dry-run --send-test-email --as-of 2026-10-13T23:00-04:00   # emails unlogged test picks
+python scripts/si_followup_job.py                       # Thursday follow-up (scheduled Thu 8 PM ET; nothing if nothing deferred)
+python scripts/si_rebuild_lessons.py                    # lessons and case cards (scheduled Mon 12:00 PM ET)
+python scripts/install_schedules.py --rehearse-si-weekly --as-of 2026-10-13T23:00-04:00
+
+# The shared scripts take --arm self_improving (default: control)
+python scripts/post_mortem.py --arm self_improving      # scheduled Sun/Mon 2:15 AM ET (after the Control's)
+python scripts/review_job.py --arm self_improving       # scheduled Sun/Mon 10:15 AM ET
+python scripts/season_report.py --arm self_improving
+python scripts/export_data.py --arm self_improving
+python scripts/send_picks_email.py --arm self_improving --week 6 --season 2026 --sport ncaaf
+python scripts/grade_pick.py --arm self_improving --team "Iowa" --home-score 20 --away-score 27
+
+# The two arms side by side (no API calls); CLV % is the main measure
+python scripts/compare_arms.py
 ```
 
-The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only. Job logs are in `logs/`.
+The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only (Self-Improving deep dives also get the read-only CFBD lookup tool). Job logs are in `logs/`.
 
 **Every analyzed game is recorded, passes included** (`games_analyzed` table, `src/game_log.py`): rankings and poll at the time, SP+ ratings and implied spread, conferences/tier and neutral site (ESPN), the market when analyzed, the deep dive's fair line (spread, total, win %), its decision per bet type, the deep-dive prompt version, and — filled in by the results job — the closing spread/total/moneylines and final score. Picks join to it on `game_id` + `pull_timing`. Rows are written once and never changed except those closing/result fields. Interactive runs (`deep_dive_run.py`) record them only after the operator OKs logging. Week 5, 2026 was backfilled from that week's saved inputs (no fair lines). The category labels used by the season report and CSVs are defined once, in `src/exports.py`.
 
@@ -189,7 +215,7 @@ The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_T
 
 **Results email layout:** this week's record, units, P/L (ROI) and CLV % (our book / median), a divider, the same for the season; any "needs attention" items; a results table in kickoff order (matchup with rankings and the final score, pick, odds, units, result, P/L, CLV % book / median); then the scan comparison (week and season). Line move in points is not in the email (it's in the database, CSV and season report). One results email per week.
 
-**After-action reviews** (`src/review_job.py`, the operator's design, October 2026): every graded pick — wins, losses and pushes — gets a headless Opus review at the deep-dive effort level, with the pick log, the deep dive's full write-up and research list, the game record, CLV, and CollegeFootballData.com game facts (`src/cfbd_client.py`, `src/game_facts.py`; key in `.env` as `CFBD_API_KEY`, Tier 1). Verdicts come from a fixed list (variance, bad_beat, lucky_break, news_after_pick, missed_information, misjudged, poor_number; `unclear` if no valid block after one retry). Hindsight rules: missed_information must cite a source published before the pick; CLV is the anchor; the result is sized against the fair line (or closing line) in SD. Stored in `pick_reviews` and `data/reviews/`; summarized in the season report and CSV. **Reviews are never given to deep dives** — no code path may pass them on.
+**After-action reviews** (`src/review_job.py`, the operator's design, October 2026): every graded pick — wins, losses and pushes — gets a headless Opus review at the deep-dive effort level, with the pick log, the deep dive's full write-up and research list, the game record, CLV, and CollegeFootballData.com game facts (`src/cfbd_client.py`, `src/game_facts.py`; key in `.env` as `CFBD_API_KEY`, Tier 1). Verdicts come from a fixed list (variance, bad_beat, lucky_break, news_after_pick, missed_information, misjudged, poor_number; `unclear` if no valid block after one retry). Hindsight rules: missed_information must cite a source published before the pick; CLV is the anchor; the result is sized against the fair line (or closing line) in SD. Stored in `pick_reviews` and `data/reviews/`; summarized in the season report and CSV. **Reviews are never given to the Control's deep dives** — no code path may pass them on. The Self-Improving arm is the one exception, and only through its lessons and case cards (see "Two arms").
 
 **Deep dives run at an explicit effort level** (`analysis.deep_dive_effort` in config.yaml, default `xhigh`; the operator chose xhigh, October 2026) so a Claude Code update can't silently change how hard they think. Each pick and analyzed game records its `effort_level` and `claude_code_version`; Week 5, 2026 (run before this) is recorded as `default` / `2.1.287`. The scan is not set to an effort level.
 
@@ -209,6 +235,16 @@ python scripts/archive_picks.py --target ncaaf:2026:5 --label some-label --reaso
 Archived picks live in the `picks_archive` table and under `data/archive/`; they no longer appear in reports or the results job.
 
 **Never edit the picks database by hand.** Results and closing lines are written only by `post_mortem.py` and `grade_pick.py`.
+
+## Two arms: Control and Self-Improving (from Week 6, 2026)
+
+The operator's experiment (October 2026): two weekly processes run side by side on the same in-scope games, compared mainly on CLV %, game by game (`scripts/compare_arms.py`). Settings live in `src/arms.py`; Self-Improving code is in `src/self_improving/`.
+
+- **Control** — the original method: everything described above, frozen for the season. **Never change the Control's deep-dive prompt, tools or folders.** `tests/test_control_freeze.py` fails if anything alters them; never update its expected values unless the operator decides to change the Control. Shared code may gain optional settings only if the Control's behaviour stays identical. Its emails say "[CFB Control]".
+- **Self-Improving** — same scope, timing, model, xhigh effort, unit scale, pick standard and deferral rules, and no scan. Each deep dive also gets: the line movement from our own Sunday-noon odds pull (`sunday_lines.py`, chosen to come before the AP poll; CFBD opening lines are not used) to Tuesday (and Thursday); a CFBD data pack (`data_pack.py`: five ratings, opponent-adjusted and FBS-only no-garbage-time efficiency with FBS ranks, drives, pace, game log against the closing line, QB log, key players, kicking, weather); a read-only CFBD lookup tool (`cfbd_tool.py`, an MCP server; 9 lookups, 15 per deep dive, every call logged, key never shown to the model); lessons and case cards; and its own prompt (`prompts.py`, tag `si-deep-dive-<hash>`) with a MARKET_READ block and a PATTERN_CHECK line on each pick. Its emails say "[CFB Self-Improving]".
+- **Everything is separate:** database, pick log, transcripts, reviews, results markers, backups, exports, rankings copy, emails, schedules, logs (`logs/self_improving_*.log`). Shared only: plumbing that must be identical (odds, grading, CLV, email/report builders) and public market data. The Self-Improving results job runs 15 minutes after the Control's and reuses the closing odds the Control's run saved.
+- **What the Self-Improving arm learns from:** the operator-approved Week 5 lessons and cards (the seed; Week 6 uses them word for word and is never rebuilt), plus every review of its OWN earlier picks. Never the Control's reviews from Week 6 on (`rebuild_lessons` reads only the Self-Improving database; a test enforces this). The Control never sees lessons, cards or reviews. Cards leave out win/loss and the final score. If the Monday rebuild fails twice, last week's lessons are kept, plain cards are made from the reviews, and the picks email says so.
+- **The Self-Improving prompt and lessons were drafted with the operator** (`data/self_improving/drafts/`). Change either only with the operator's OK; a prompt change gets a new version tag.
 
 ## Multi-Sport Support
 

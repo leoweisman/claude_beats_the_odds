@@ -424,6 +424,15 @@ Every deep-dived game — pick or pass — gets one row in the `games_analyzed` 
 
 Picks are labelled by category (favorite/underdog, home/road/neutral, spread size, game total, price band, confidence, scan flag, ranked matchup, tier, conference game, kickoff slot, and edges vs. SP+ and the fair line). The weekly results email shows CLV % per pick and the unit-weighted week; the season report breaks CLV % down by every category, compares fair lines with the market and the close, and lists outliers. Two CSVs (picks, games) are rewritten after every run for ad-hoc analysis.
 
+## Two-Arm Experiment: Control vs. Self-Improving (built, October 2026)
+
+From Week 6, 2026, two weekly processes analyze the same in-scope games, each with its own database, pick log, emails, schedules, reviews and reports:
+
+- **Control:** the original method and prompt, frozen for the season as the baseline (`tests/test_control_freeze.py` guards it).
+- **Self-Improving:** no scan; each deep dive gets the line movement since a Sunday-noon odds pull (taken before the AP poll), a CollegeFootballData.com data pack (ratings, opponent-adjusted and FBS-only efficiency with FBS ranks, drives, pace, game log against the close, QB log, key players, kicking, weather), a read-only CFBD lookup tool (15 lookups per deep dive), and lessons and case cards from reviews: the operator-approved Week 5 seed plus reviews of its own earlier picks only. Its prompt (approved by the operator) adds six fixed steps — read the market, team-quality baseline, adjustments sized in points and checked for "already priced", fair line, then price and book shopping, then a pattern check against the lessons — and asks for a market read on every game and a pattern check on every pick.
+
+Grading, CLV and the reviewer are identical for both arms. They are compared mainly on CLV %, game by game, with `scripts/compare_arms.py`. Schedules: Sunday 12:00 PM opening line; Tuesday 11 PM runs (both arms at once); Thursday 8 PM follow-ups; results Sunday 2:00/2:15 AM and Monday 2:00/2:15 AM; reviews Sunday and Monday 10:00/10:15 AM; Self-Improving lessons rebuilt Monday 12:00 PM. A full-scale rehearsal (Oct 5, 2026: 19 games, 2 picks, 2 deferrals, 53 passes) showed the arm is very selective.
+
 ## Closing Line Value (CLV) Tracking
 
 CLV measures whether the agent is getting better numbers than the market's final assessment.
@@ -453,7 +462,14 @@ Ideas discussed and deliberately put off. Kept here so they can be reviewed when
 - **Re-evaluate deferrals after a few weeks of data** (2026-10-04). Concern: news a deferral waits for may already be priced in by Thursday. Compare CLV and ROI of Thursday follow-up picks with main-run picks (season report "Run" category) before changing anything.
 - **Deep dives of every FBS game each week** (2026-10-04). Outside current scope: Claude usage, API credits, and doubt about the value of analysis on lower-tier FBS games. Would also bring midweek (Tuesday/Wednesday MAC) games into a separate window.
 - **Fewer closing-line calls** (2026-10-04). Treat kickoff times a few minutes apart as one historical call (the data is snapshotted every 5 minutes, so nothing is lost); would trim the ~150-200 extra credits a week spent on passed games' closing lines.
-- **Review the deep-dive analysis logic** (2026-10-04). Look for improvements, weighed against keeping weeks comparable (the prompt version tag lets before/after be separated).
+- ~~**Review the deep-dive analysis logic** (2026-10-04).~~ Taken up as the Self-Improving arm (2026-10-04/05); the Control stays unchanged for comparability.
+- **Improvements to the Self-Improving arm, proposed 2026-10-05** (to weigh after a few weeks of Week 6+ data; each prompt or reviewer change gets a new version tag):
+  - *Score every game, not only picks:* did the market move from Tuesday toward our fair line by kickoff? About 19 data points a week per arm instead of a few picks; a headline number in the comparison report. Uses data already recorded (fair and closing lines for every analyzed game).
+  - *Learn from passes too:* review passes where the market later moved strongly toward our fair line, so lessons include missed value, not only mistakes (counters the cautionary bias behind the low pick rate).
+  - *An explicit betting threshold* (estimated probability vs. break-even with a set minimum edge per unit size) instead of "pass if your estimate could move by as much as your edge".
+  - *A computed baseline number* from CFBD data (adjusted efficiency to points, plus pace for totals) so the fair line starts from the same reproducible number and the agent focuses on adjustments; reduces run-to-run noise.
+  - *Timing:* test how decisions would have scored against Sunday-noon prices (openers are softer; by Tuesday most moves have happened).
+  - *Consensus on close calls:* run near-threshold games two or three times and bet only when the runs agree (costs usage).
 
 ## Development Phases
 
