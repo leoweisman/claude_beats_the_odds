@@ -21,6 +21,7 @@ odds_api:
     - "fanatics"
     - "betonlineag"      # BetOnline.ag
     - "kalshi"           # Kalshi exchange; prices include its taker fee (src/exchange_fees.py)
+    - "novig"            # Novig exchange; no fee on pregame straight bets, so no adjustment
   # NOTE: williamhill_us (Caesars) and fanatics require a paid The-Odds-API subscription.
   # They are NOT available on the free tier. The $30/month tier includes them.
   bookmaker_regions: "us"   # Only used if more than 10 books are listed; otherwise the books are named
