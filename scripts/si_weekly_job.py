@@ -109,7 +109,8 @@ def main() -> int:
         if paths.picks_dir.exists():
             shutil.copytree(paths.picks_dir, temp_dir / "picks")
         paths = SIPaths(root=temp_dir)
-        print(f"\n  DRY RUN — everything goes to {temp_dir}; no email will be sent.")
+        print(f"\n  DRY RUN — everything goes to {temp_dir}; "
+              + ("the email is sent, marked as a rehearsal." if args.send_test_email else "no email will be sent."))
 
     try:
         if not claude_path:
