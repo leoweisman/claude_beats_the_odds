@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from src.analysis_prompts import build_cfb_scan_prompt
-from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, run_claude
+from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, ClaudeRun, run_claude
 from src.data_models import AnalyzedGame, Pick
 from src.deep_dive import (
     DEEP_DIVES_DIR,
@@ -56,7 +56,7 @@ from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, 
 from src.game_log import log_analyzed_games
 from src.odds_client import OddsClient
 from src.odds_formatter import format_odds_table
-from src.pick_logger import log_picks, log_session
+from src.pick_logger import get_latest_session, log_picks, log_session
 from src.pick_parser import find_game
 from src.rankings import update_rankings
 from src.ratings import Ratings, load_ratings
@@ -224,6 +224,7 @@ def run_weekly_job(
     db_path: Path | None = None,
     picks_dir: Path | None = None,
     save_dir: Path | None = None,
+    skip_game_ids: set[str] | None = None,
 ) -> WeeklyReport:
     """
     Run the weekly workflow and log the picks.
@@ -246,6 +247,10 @@ def run_weekly_job(
         db_path: Optional override for the picks database (dry runs).
         picks_dir: Optional override for the pick log folder (dry runs).
         save_dir: Optional override for the deep-dive transcripts folder.
+        skip_game_ids: The retry option (after a failure): games that already
+            have a completed deep dive this week are left out, the scan is not
+            run again (retried games get no scan label), and the first run's
+            passes and deferrals are kept in the week's session record.
 
     Returns:
         WeeklyReport.
@@ -317,18 +322,22 @@ def run_weekly_job(
         return report
 
     # 4. Scan — a label, not a gate. If it fails, the deep dives still run.
-    scan_prompt = build_scan_prompt(
-        in_scope, week, season, rankings, ratings, config,
-        rankings_note="" if rankings_status.fresh else rankings_status.message,
-    )
     stamp = now.strftime("%Y%m%d_%H%M%S")
-    scan = run_claude(
-        scan_prompt,
-        model=model,
-        max_turns=SCAN_MAX_TURNS,
-        claude_path=claude_path,
-        save_stream_to=transcripts / f"{stamp}_scan.jsonl",
-    )
+    if skip_game_ids is not None:
+        # Retry: the scan already ran in the first run; it is not repeated
+        scan = ClaudeRun(error="not run again in a retry")
+    else:
+        scan_prompt = build_scan_prompt(
+            in_scope, week, season, rankings, ratings, config,
+            rankings_note="" if rankings_status.fresh else rankings_status.message,
+        )
+        scan = run_claude(
+            scan_prompt,
+            model=model,
+            max_turns=SCAN_MAX_TURNS,
+            claude_path=claude_path,
+            save_stream_to=transcripts / f"{stamp}_scan.jsonl",
+        )
     report.total_turns += scan.num_turns
     report.total_cost_usd += scan.cost_usd
 
@@ -348,7 +357,7 @@ def run_weekly_job(
                 "WARNING: the scan's output had no readable FLAG blocks, so scan labels are "
                 "blank for this run. Deep dives ran as normal."
             )
-    else:
+    elif skip_game_ids is None:
         report.notes.append(
             f"WARNING: the scan failed ({scan.error}), so scan labels are blank for this run. "
             f"Deep dives ran as normal."
@@ -361,11 +370,12 @@ def run_weekly_job(
     # 5. Deep dive EVERY in-scope game, up to the safety cap, a few at a time
     cap = max_deep_dives if max_deep_dives is not None else analysis.get("deep_dive_cap", DEFAULT_DEEP_DIVE_CAP)
     size = max(1, batch_size if batch_size is not None else analysis.get("deep_dive_batch_size", DEFAULT_BATCH_SIZE))
-    to_dive = in_scope[:cap]
-    if len(in_scope) > cap:
-        skipped = ", ".join(game_label(g) for g in in_scope[cap:])
+    candidates = [g for g in in_scope if g.get("id") not in (skip_game_ids or set())]
+    to_dive = candidates[:cap]
+    if len(candidates) > cap:
+        skipped = ", ".join(game_label(g) for g in candidates[cap:])
         report.notes.append(
-            f"{len(in_scope)} games were in scope; the safety cap is {cap} deep dives, "
+            f"{len(candidates)} games were in scope; the safety cap is {cap} deep dives, "
             f"so these got none: {skipped}."
         )
 
@@ -484,6 +494,7 @@ def run_weekly_job(
         return {True: "scan-flagged", False: "not flagged", None: "scan label unknown"}[flag]
 
     research_lines = [
+        "Scan: not run again (retry)" if skip_game_ids is not None else
         f"Scan: {scan.searches} searches, {scan.fetches} page fetches, {scan.num_turns} turns "
         f"(about ${scan.cost_usd:.2f})"
         + (" — NO WEB RESEARCH" if scan.ok and scan.research_calls == 0 else "")
@@ -509,6 +520,16 @@ def run_weekly_job(
     if fair_line_notes:
         report.sections.append(("Fair line notes", fair_line_notes))
     report.sections.append(schedule)
+
+    if skip_game_ids is not None:
+        # Keep the first run's decisions in the week's record, so Thursday sees every deferral
+        prior = get_latest_session(SPORT, week, season, picks_dir, stage="main")
+        report.passes = prior["passes"] + report.passes
+        report.deferrals = prior["deferrals"] + report.deferrals
+        report.games = prior["games"] + report.games
+        report.notes.insert(0, f"Retry run: {len(results)} game(s) analyzed now; {len(skip_game_ids)} already had a "
+                               f"completed deep dive from the first run. The scan was not run again, so the "
+                               f"retried games have no scan label.")
 
     log_session(SPORT, week, season, report.passes, report.rejected, picks_dir,
                 notes=report.notes, sections=report.sections, games=report.games,

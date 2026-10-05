@@ -26,6 +26,9 @@ Usage:
 
   # Cheaper rehearsal: at most two deep dives
   python scripts/weekly_job.py --dry-run --max-deep-dives 2
+
+  # After a failure (e.g. a usage limit): analyze only the games with no completed deep dive
+  python scripts/weekly_job.py --retry
 """
 
 import argparse
@@ -47,7 +50,9 @@ from src.exports import write_exports
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
 from src.pick_logger import DB_PATH, get_latest_session, get_picks
-from src.weekly_job import SPORT, WeeklyJobError, run_weekly_job
+from src.arms import CONTROL
+from src.game_log import get_analyzed_games
+from src.weekly_job import SPORT, WeeklyJobError, current_week, run_weekly_job
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,6 +77,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--as-of", default="",
                         help="Dry runs only: act as if it were this time, e.g. 2026-10-08T20:00-04:00 "
                              "(to rehearse a scheduled run on another day)")
+    parser.add_argument("--retry", action="store_true",
+                        help="After a failure: only analyze games with no completed deep dive this week")
     args = parser.parse_args()
     if args.as_of and not args.dry_run:
         parser.error("--as-of can only be used with --dry-run")
@@ -99,11 +106,11 @@ def send_error_email(config: dict, error: str) -> None:
     """Tell the operator the weekly job failed."""
     try:
         send_email(
-            "[CFB] Weekly job FAILED — no picks were made",
+            "[CFB Control] Weekly job FAILED — no picks were made",
             "The weekly analysis stopped and did not finish:\n\n"
             f"  {error}\n\n"
-            "No picks were logged by this run. To try again by hand:\n"
-            "  python scripts/weekly_job.py\n\n"
+            "To finish the run (games that already have a completed deep dive are skipped):\n"
+            "  python scripts/weekly_job.py --retry\n\n"
             "To rehearse without logging or emailing:\n"
             "  python scripts/weekly_job.py --dry-run --max-deep-dives 2\n",
             None,
@@ -173,6 +180,13 @@ def main() -> int:
         as_of = datetime.fromisoformat(args.as_of) if args.as_of else None
         if as_of is not None:
             print(f"  Acting as if it were {as_of.isoformat()} (rehearsal).")
+        skip = None
+        if args.retry:
+            week = args.week if args.week is not None else current_week(config, as_of)
+            season = args.season or config.get("season", {}).get("year")
+            skip = {g.game_id for g in get_analyzed_games(SPORT, season, week, db_path)
+                    if g.pull_timing == "standard"}
+            print(f"  RETRY — {len(skip)} game(s) already have a completed deep dive and are skipped.")
         report = run_weekly_job(
             config,
             client,
@@ -185,6 +199,7 @@ def main() -> int:
             db_path=db_path,
             picks_dir=picks_dir,
             save_dir=save_dir,
+            skip_game_ids=skip,
         )
     except WeeklyJobError as e:
         logger.error("Weekly job stopped: %s", e)
@@ -230,6 +245,8 @@ def main() -> int:
             sections=report.sections,
             games=report.analyzed,
             deferrals=report.deferrals,
+            arm_label=CONTROL.label,
+            subject_suffix=" — retry" if args.retry else "",
         )
     except Exception as e:
         # The picks are already logged; only the email failed

@@ -489,3 +489,19 @@ def test_analyzed_games_record_effort_and_version(job):
     job(dives=Versioned())
     stored = get_analyzed_games(db_path=job.tmp / "t.db")
     assert {(g.effort_level, g.claude_code_version) for g in stored} == {("xhigh", "2.1.288")}
+
+
+class TestRetry:
+    """After a failure, only games with no completed deep dive are analyzed again."""
+
+    def test_retry_skips_done_games_skips_the_scan_and_keeps_the_first_runs_record(self, job):
+        first, _, _ = job(dives=FakeDives(lazy=("g3",)))           # g3 failed its research check: no record
+        done = {g.game_id for g in first.analyzed}
+        assert done == {"g1", "g2", "g4"}
+        report, scan_mock, dives = job(skip_game_ids=done)
+        scan_mock.assert_not_called()
+        assert dives.ids() == ["g3"]
+        assert dives.calls[0]["scan_flagged"] is None
+        session = get_latest_session("ncaaf", 5, 2026, job.tmp / "picks", stage="main")
+        assert {g["game_id"] for g in session["games"]} == {"g1", "g2", "g3", "g4"}
+        assert "Retry run" in report.notes[0]

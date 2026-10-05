@@ -73,7 +73,7 @@ def send_error_email(config: dict, error: str) -> None:
         send_email(
             f"[CFB {LABEL}] Weekly job FAILED — no picks were made",
             f"The {LABEL} weekly analysis stopped and did not finish:\n\n  {error}\n\n"
-            "Picks from games that finished before the failure (if any) were logged. To finish the rest:\n"
+            "To finish the run (games that already have a completed deep dive are skipped):\n"
             "  python scripts/si_weekly_job.py --retry\n",
             None, config,
         )
