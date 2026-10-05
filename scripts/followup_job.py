@@ -71,7 +71,7 @@ def send_error_email(config: dict, error: str) -> None:
     """Tell the operator the follow-up itself failed."""
     try:
         send_email(
-            "[CFB] Thursday follow-up FAILED",
+            "[CFB Control] Thursday follow-up FAILED",
             "The Thursday follow-up on deferred decisions stopped with an error:\n\n"
             f"  {error}\n\n"
             "To try again by hand:\n  python scripts/followup_job.py --rerun\n",
@@ -156,6 +156,7 @@ def main() -> int:
             games=report.analyzed,
             subject_suffix=" — Thursday follow-up",
             no_picks_text="No picks from this follow-up.",
+            arm_label="Control",
         )
     except Exception as e:
         logger.error("Follow-up picks were logged but the email could not be sent: %s", e)
