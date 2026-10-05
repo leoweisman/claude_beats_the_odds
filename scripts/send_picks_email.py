@@ -31,6 +31,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.arms import get_arm
 from src.data_models import Pick
 from src.notifier import send_picks_email
 from src.game_log import get_analyzed_games
@@ -70,6 +71,8 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Preview the email without sending",
     )
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+                        help="Which arm's picks (default: control)")
     parser.add_argument(
         "--sample",
         action="store_true",
@@ -150,6 +153,7 @@ def _build_sample_picks() -> tuple[list[Pick], list[dict]]:
 
 def main():
     args = parse_args()
+    arm = get_arm(args.arm)
 
     rejected: list[str] = []
     notes: list[str] = []
@@ -171,16 +175,17 @@ def main():
 
         stage = "followup" if args.followup else "main"
         timing = "followup" if args.followup else "standard"
-        picks = [p for p in get_picks(sport=sport, season=season, week=week)
+        db = None if arm.is_control else arm.db_path
+        picks = [p for p in get_picks(sport=sport, season=season, week=week, db_path=db)
                  if (p.pull_timing == "followup") == args.followup]
 
         # Passes and rejected picks come from the latest recorded session of that kind
-        session = get_latest_session(sport, week, season, stage=stage)
+        session = get_latest_session(sport, week, season, None if arm.is_control else arm.picks_dir, stage=stage)
         passes = session["passes"]
         rejected = session["rejected"]
         notes = session["notes"]
         sections = session["sections"]
-        games = [g for g in get_analyzed_games(sport, season, week) if g.pull_timing == timing]
+        games = [g for g in get_analyzed_games(sport, season, week, db) if g.pull_timing == timing]
         deferrals = session["deferrals"]
 
         if not picks and not passes and not rejected:
@@ -214,6 +219,7 @@ def main():
         deferrals=deferrals,
         subject_suffix=" — Thursday follow-up" if args.followup else "",
         no_picks_text="No picks from this follow-up." if args.followup else "No picks this week.",
+        arm_label="" if args.sample or sport != "ncaaf" else arm.label,
     )
 
 

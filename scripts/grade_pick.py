@@ -30,6 +30,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.arms import get_arm
 from src.config_loader import get_bookmakers, load_config
 from src.grading import GradingError, format_clv
 from src.odds_client import OddsClient
@@ -54,6 +55,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--regrade", action="store_true",
                         help="Also re-grade picks that already have a result (to correct a wrong score)")
     parser.add_argument("--yes", action="store_true", help="Don't ask for confirmation")
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+                        help="Which arm's picks to grade (default: control)")
     return parser.parse_args()
 
 
@@ -69,8 +72,11 @@ def main() -> int:
         print(f"\nERROR: {e}")
         return 1
     season = args.season or config.get("season", {}).get("year") or datetime.now(timezone.utc).year
+    arm = get_arm(args.arm)
+    db = None if arm.is_control else arm.db_path
+    print(f"\n  Arm: {arm.label}")
 
-    picks = find_picks_for_team(args.team, args.sport, season, args.week)
+    picks = find_picks_for_team(args.team, args.sport, season, args.week, db)
     games = {(p.away_team, p.home_team, p.week) for p in picks}
     if not picks:
         print(f"\n  No picks found on a game involving '{args.team}' ({args.sport}, {season}).")
@@ -103,7 +109,7 @@ def main() -> int:
 
     for pick in to_grade:
         try:
-            result = apply_grade(pick, args.home_score, args.away_score)
+            result = apply_grade(pick, args.home_score, args.away_score, db)
             print(f"    {result.upper():5s} {pick.selection}")
         except GradingError as e:
             print(f"    COULD NOT GRADE {pick.selection}: {e}")
@@ -111,12 +117,12 @@ def main() -> int:
     # Closing lines come from historical odds, which have no time limit
     client = OddsClient(config)
     problems = fetch_closing_lines(
-        get_picks(sport=args.sport, season=season, week=week),
-        client, get_bookmakers(config), datetime.now(timezone.utc),
+        get_picks(sport=args.sport, season=season, week=week, db_path=db),
+        client, get_bookmakers(config), datetime.now(timezone.utc), db,
     )
 
     print("\n  Result:")
-    for pick in find_picks_for_team(args.team, args.sport, season, week):
+    for pick in find_picks_for_team(args.team, args.sport, season, week, db):
         pnl = f"{pick.pnl_units:+.2f}u" if pick.pnl_units is not None else "n/a"
         print(f"    {(pick.result or 'not graded').upper():10s} {pick.selection}: {pnl} | "
               f"CLV same book {format_clv(pick, pick.clv_same_book)}, "
@@ -125,7 +131,7 @@ def main() -> int:
             print(f"      ! closing lines: {problems[pick.pick_id]}")
 
     print("\n  To send the updated post-mortem email:")
-    print(f"    python scripts/post_mortem.py --week {week} --resend")
+    print(f"    python scripts/post_mortem.py --week {week} --resend" + ("" if arm.is_control else f" --arm {arm.key}"))
     return 0
 
 

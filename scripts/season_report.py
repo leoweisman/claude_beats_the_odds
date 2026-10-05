@@ -23,7 +23,9 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.arms import CONTROL, Arm, get_arm
 from src.config_loader import load_config
+from src.self_improving.records import get_game_extras, get_pick_extras
 from src.pick_logger import get_deep_dive_games, get_picks
 from src.breakdown import breakdown_lines, fair_line_lines, outlier_lines, review_lines
 from src.review_log import get_reviews
@@ -37,15 +39,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--season", type=int, default=None, help="Season year (default: from config.yaml)")
     parser.add_argument("--sport", default="ncaaf", choices=["ncaaf", "ncaab", "ncaaw"], help="Sport (default: ncaaf)")
     parser.add_argument("--output", default="", help="Also write the report to this file")
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+                        help="Which arm of the experiment (default: control)")
     return parser.parse_args()
 
 
-def build_report(sport: str, season: int) -> str:
+def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
     """Build the season report as text."""
-    picks = get_picks(sport=sport, season=season)
-    games = get_deep_dive_games(sport, season)
+    db = None if arm.is_control else arm.db_path
+    picks = get_picks(sport=sport, season=season, db_path=db)
+    games = get_deep_dive_games(sport, season, picks_dir=None if arm.is_control else arm.picks_dir)
     summary = summarize(picks)
-    label = SPORT_NAMES.get(sport, sport.upper())
+    label = f"{SPORT_NAMES.get(sport, sport.upper())} {arm.label}"
     roi = f"{summary['roi_pct']:+.1f}%" if summary["roi_pct"] is not None else "n/a"
 
     lines = [
@@ -64,12 +69,13 @@ def build_report(sport: str, season: int) -> str:
         f"- Avg line move, same book: {_clv_summary(summary, 'same_book')}",
         f"- Avg line move, consensus: {_clv_summary(summary, 'consensus')}",
         "",
-        "## Did the scan predict value?",
-        "",
-        "Every in-scope game gets a deep dive; the scan's flag is only a label.",
-        "",
     ]
-    lines += [f"- {line}" for line in scan_split(picks, games)] or ["- No picks yet."]
+    if arm.is_control:
+        lines += ["## Did the scan predict value?", "",
+                  "Every in-scope game gets a deep dive; the scan's flag is only a label.", ""]
+        lines += [f"- {line}" for line in scan_split(picks, games)] or ["- No picks yet."]
+    else:
+        lines += si_lines(picks, season, db)
 
     lines += [
         "", "## Week by week", "",
@@ -87,19 +93,40 @@ def build_report(sport: str, season: int) -> str:
             f"{_clv_summary(week_summary, 'consensus')} |"
         )
 
-    analyzed = get_analyzed_games(sport, season)
+    analyzed = get_analyzed_games(sport, season, db_path=db)
     lines += ["", "## CLV by category", ""] + breakdown_lines(picks, analyzed)
     lines += ["## Fair lines vs. the market", ""] + fair_line_lines(picks, analyzed)
     lines += ["", "## Outliers", ""] + outlier_lines(picks)
-    lines += ["", "## After-action reviews", ""] + review_lines(picks, get_reviews(sport, season))
+    lines += ["", "## After-action reviews", ""] + review_lines(picks, get_reviews(sport, season, db_path=db))
     lines += [
         "",
         " ".join(CLV_EXPLANATION),
         "",
-        "For your own combinations, the full data is in data/exports/ (one CSV of picks, one of games).",
+        f"For your own combinations, the full data is in {'data/exports/' if arm.is_control else 'data/self_improving/exports/'} "
+        "(one CSV of picks, one of games).",
         "",
     ]
     return "\n".join(lines)
+
+
+def si_lines(picks: list, season: int, db) -> list[str]:
+    """Self-Improving only: lookup-tool use, pattern checks, lessons versions, market reads."""
+    games = get_game_extras(season, db_path=db)
+    extras = get_pick_extras(db)
+    lines = ["## How the Self-Improving deep dives worked", ""]
+    if not games:
+        return lines + ["- No analyzed games yet.", ""]
+    lookups = [g["cfbd_lookups"] or 0 for g in games]
+    lines.append(f"- CFBD lookups: {sum(lookups)} across {len(games)} deep dive(s) "
+                 f"(average {sum(lookups) / len(games):.1f}; {sum(1 for n in lookups if n == 0)} used none)")
+    lines.append(f"- Market read given: {sum(1 for g in games if g['market_movement'] or g['market_implied_score'])} of {len(games)} game(s)")
+    checks = [extras[p.pick_id]["pattern_check"] for p in picks if p.pick_id in extras]
+    named = [c for c in checks if c and not c.lower().startswith("none")]
+    lines.append(f"- Pattern check on picks: {len(named)} named a lesson, {len(checks) - len(named)} said none applied "
+                 f"(of {len(checks)} pick(s) with a check)")
+    versions = sorted({(g["week"], g["lessons_version"]) for g in games})
+    lines.append("- Lessons version by week: " + ", ".join(f"Week {w}: {v}" for w, v in versions))
+    return lines + [""]
 
 
 def main() -> int:
@@ -112,7 +139,7 @@ def main() -> int:
             season = None
         season = season or datetime.now(timezone.utc).year
 
-    report = build_report(args.sport, season)
+    report = build_report(args.sport, season, get_arm(args.arm))
     print(report)
     if args.output:
         Path(args.output).write_text(report)

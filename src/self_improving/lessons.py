@@ -339,6 +339,12 @@ def rebuild_lessons(
     """
     db_path = db_path or SELF_IMPROVING.db_path
     report = RebuildReport(week=week)
+    existing = _week_path(week, season, directory)
+    if existing.exists() and json.loads(existing.read_text()).get("method", "").startswith("seed"):
+        report.method = "kept"
+        report.message = f"Week {week} uses the operator-approved seed lessons; they are not rebuilt."
+        report.path = existing
+        return report
     cards = load_cards(directory)
     previous = load_lessons(week - 1, season, directory)
     if previous is None:

@@ -116,6 +116,9 @@ def research_list(stream: Optional[Path]) -> str:
                 items.append(f"Search: {data.get('query', '')}")
             elif block.get("name") == "WebFetch":
                 items.append(f"Read: {data.get('url', '')}")
+            elif block.get("name", "").startswith("mcp__cfbd__"):   # Self-Improving deep dives only
+                args = ", ".join(f"{k}={v}" for k, v in data.items())
+                items.append(f"CFBD lookup: {block['name'][len('mcp__cfbd__'):]} ({args})")
     return "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1)) or "(no searches or page reads recorded)"
 
 

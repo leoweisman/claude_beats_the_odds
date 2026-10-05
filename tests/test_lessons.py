@@ -124,3 +124,12 @@ def test_builder_output_checks():
     assert "a" in cards and any("no card" in p for p in problems)
     _, _, problems = L.parse_builder_output(builder_answer(["a"], 5), ["a"], 3)
     assert any("out of 3" in p for p in problems)
+
+
+def test_the_approved_seed_week_is_never_rebuilt(seeded):
+    folder, db, _ = seeded
+    own_pick(db, week=5, pick_id="early")
+    with patch("src.self_improving.lessons.run_claude") as claude:
+        report = L.rebuild_lessons(6, 2026, db_path=db, directory=folder)
+    claude.assert_not_called()
+    assert report.method == "kept" and L.load_lessons(6, 2026, folder).card_ids == ["seed-pick"]

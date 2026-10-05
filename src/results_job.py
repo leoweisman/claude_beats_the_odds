@@ -199,6 +199,7 @@ def fetch_closing_lines(
     db_path: Path | None = None,
     snapshots: dict[datetime, list[dict]] | None = None,
     also_games: dict[datetime, set[str]] | None = None,
+    reuse_dir: Path | None = None,
 ) -> dict[str, str]:
     """
     Record closing lines and both CLV values for picks whose games have kicked off.
@@ -218,6 +219,9 @@ def fetch_closing_lines(
         also_games: Analyzed games (by kickoff) still needing closing lines.
             Where one shares a kickoff with a pick, it is added to the same
             call with all three main markets, so it needs no call of its own.
+        reuse_dir: If given (the Self-Improving arm), a closing snapshot already
+            saved there that has every pick's game and market is used instead
+            of a new pull.
 
     Returns:
         {pick_id: reason} for each pick whose closing lines could NOT be recorded.
@@ -242,12 +246,16 @@ def fetch_closing_lines(
         if extra:
             markets = sorted(MARKET_KEYS.values())
             event_ids = sorted(set(event_ids) | extra)
-        try:
-            snapshot = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids)
-        except OddsAPIError as e:
-            for pick in group:
-                problems[pick.pick_id] = f"closing lines could not be retrieved: {e}"
-            continue
+        snapshot = None
+        if reuse_dir is not None:
+            snapshot = _saved_closing_snapshot(sport, kickoff, reuse_dir, lambda games: _covers(games, group))
+        if snapshot is None:
+            try:
+                snapshot = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids)
+            except OddsAPIError as e:
+                for pick in group:
+                    problems[pick.pick_id] = f"closing lines could not be retrieved: {e}"
+                continue
 
         if snapshots is not None:
             snapshots[kickoff] = snapshot.get("games", [])
@@ -290,6 +298,26 @@ def _covers(games: list[dict], group: list[Pick]) -> bool:
         if not any(m.get("key") == market for b in game.get("bookmakers", []) for m in b.get("markets", [])):
             return False
     return True
+
+
+def _saved_closing_snapshot(
+    sport: str, kickoff: datetime, closing_dir: Path, covers: Any,
+) -> Optional[dict[str, Any]]:
+    """
+    A closing snapshot saved by an earlier run (either arm) for this kickoff that
+    `covers(games)` accepts, or None. Used by the Self-Improving arm so the same
+    closing odds aren't bought twice; the odds are identical whichever arm pulled them.
+    """
+    pattern = f"{sport}_closing_{kickoff.astimezone(timezone.utc).strftime('%Y%m%d_%H%M')}_*.json"
+    for path in sorted(closing_dir.glob(pattern), reverse=True):
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if saved.get("timestamp") and covers(saved.get("games", [])):
+            logger.info("Reusing saved closing snapshot %s", path.name)
+            return saved
+    return None
 
 
 def _main_closing_games(
@@ -436,6 +464,7 @@ def fill_game_results(
     db_path: Path | None = None,
     snapshots: dict[datetime, list[dict]] | None = None,
     snapshot_times: dict[datetime, datetime] | None = None,
+    reuse_dir: Path | None = None,
 ) -> list[str]:
     """
     Fill in the closing lines and final score for analyzed games (passes included).
@@ -466,6 +495,12 @@ def fill_game_results(
     for kickoff, group in sorted(by_kickoff.items()):
         cached = {g.get("id"): g for g in snapshots.get(kickoff, [])}
         timestamp = (snapshot_times or {}).get(kickoff)
+        if not all(g.game_id in cached for g in group) and reuse_dir is not None:
+            saved = _saved_closing_snapshot(group[0].sport, kickoff, reuse_dir,
+                                            lambda games: {g.game_id for g in group} <= {x.get("id") for x in games})
+            if saved is not None:
+                timestamp = _parse_time(saved.get("timestamp"))
+                cached.update({g.get("id"): g for g in saved.get("games", [])})
         if not all(g.game_id in cached for g in group):
             try:
                 snapshot = client.fetch_historical_odds(
@@ -751,6 +786,8 @@ def build_post_mortem_email(
     week_games: list[dict] | None = None,
     season_games: list[dict] | None = None,
     analyzed: list[AnalyzedGame] | None = None,
+    arm_label: str = "",
+    show_scan: bool = True,
 ) -> tuple[str, str, str]:
     """
     Build the post-mortem email.
@@ -771,11 +808,15 @@ def build_post_mortem_email(
         season_games: The season's deep-dived games (for the scan split).
         analyzed: This week's analyzed-game records, for each team's ranking
             at the time of the pick.
+        arm_label: 'Control' or 'Self-Improving', shown in the subject and heading.
+        show_scan: False for the Self-Improving arm, which has no scan.
 
     Returns:
         (subject, plain-text body, HTML body).
     """
     label = SPORT_NAMES.get(sport, sport.upper())
+    if arm_label:
+        label = f"{label} {arm_label}"
     week_summary = summarize(week_picks)
     season_summary = summarize(season_picks)
     rows = _result_rows(week_picks, analyzed)
@@ -819,10 +860,13 @@ def build_post_mortem_email(
     else:
         lines.append("  No picks this week.")
 
-    lines += ["", "-" * 50, "DID THE SCAN PREDICT VALUE?", "-" * 50, "  This week:"]
-    lines += [f"    {line}" for line in week_scan] or ["    No picks this week."]
-    lines += ["  Season to date:"] + ([f"    {line}" for line in season_scan] or ["    No picks yet."])
-    lines += ["", "  Every in-scope game gets a deep dive; the scan's flag is only a label.", ""]
+    if show_scan:
+        lines += ["", "-" * 50, "DID THE SCAN PREDICT VALUE?", "-" * 50, "  This week:"]
+        lines += [f"    {line}" for line in week_scan] or ["    No picks this week."]
+        lines += ["  Season to date:"] + ([f"    {line}" for line in season_scan] or ["    No picks yet."])
+        lines += ["", "  Every in-scope game gets a deep dive; the scan's flag is only a label.", ""]
+    else:
+        lines.append("")
     lines += CLV_PCT_EXPLANATION + ["", "— CFB Betting Analysis Agent", ""]
     text_body = "\n".join(lines)
 
@@ -884,6 +928,14 @@ def build_post_mortem_email(
                         for l in scan_lines) or f"<div style='font-size:13px;color:#777;'>{empty}</div>"
         return f"<div style='margin-top:8px;font-size:13px;font-weight:600;color:#666;'>{title}</div>{items}"
 
+    scan_block = (
+        f"""<h3 style="color:#888;margin-top:24px;">Did the scan predict value?</h3>
+    {scan_html("This week", week_scan, "No picks this week.")}
+    {scan_html("Season to date", season_scan, "No picks yet.")}
+    <div style="margin-top:6px;font-size:12px;color:#888;">Every in-scope game gets a deep dive; the scan's flag is only a label.</div>"""
+        if show_scan else ""
+    )
+
     html_body = f"""\
 <!DOCTYPE html>
 <html>
@@ -902,10 +954,7 @@ def build_post_mortem_email(
     <h3 style="margin:0 0 8px 0;">Results</h3>
     {results_html}
 
-    <h3 style="color:#888;margin-top:24px;">Did the scan predict value?</h3>
-    {scan_html("This week", week_scan, "No picks this week.")}
-    {scan_html("Season to date", season_scan, "No picks yet.")}
-    <div style="margin-top:6px;font-size:12px;color:#888;">Every in-scope game gets a deep dive; the scan's flag is only a label.</div>
+    {scan_block}
 
     <p style="margin-top:20px;font-size:12px;color:#888;">{_escape(" ".join(CLV_PCT_EXPLANATION))}</p>
     <p style="margin-top:24px;color:#aaa;font-size:12px;">— CFB Betting Analysis Agent</p>
@@ -1003,6 +1052,9 @@ def run_results_job(
     backup_dir: Path | None = None,
     picks_dir: Path | None = None,
     closing_dir: Path | None = None,
+    arm_label: str = "",
+    show_scan: bool = True,
+    reuse_saved_closing: bool = False,
 ) -> JobReport:
     """
     Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
@@ -1029,6 +1081,10 @@ def run_results_job(
             runs record which games were deep-dived and scan-flagged).
         closing_dir: Optional override for data/odds_snapshots/closing/
             (saved closing snapshots are reused instead of pulled again).
+        arm_label: 'Control' or 'Self-Improving', for the email.
+        show_scan: False for the Self-Improving arm (no scan section).
+        reuse_saved_closing: The Self-Improving arm: use closing snapshots the
+            Control's run already saved instead of buying them again.
 
     Returns:
         JobReport.
@@ -1044,6 +1100,9 @@ def run_results_job(
     if only_week is not None:
         weeks = [w for w in weeks if w == only_week]
     pending = [w for w in weeks if resend or not post_mortem_sent(sport, w, season, results_dir)]
+    if not weeks:
+        report.message = "Nothing to do: no picks or analyzed games are recorded for this season yet."
+        return report
     if not pending:
         # e.g. the Monday run after Sunday's run sent the email: stop here, touching nothing
         report.message = "Nothing to do: every week's post-mortem has already been sent."
@@ -1104,6 +1163,7 @@ def run_results_job(
             closing_problems = fetch_closing_lines(
                 picks, client, get_bookmakers(config), now, db_path,
                 snapshots=snapshots, also_games=also_games,
+                reuse_dir=(closing_dir or CLOSING_SNAPSHOTS_DIR) if reuse_saved_closing else None,
             )
 
         price_problems: dict[str, str] = {}
@@ -1126,6 +1186,7 @@ def run_results_job(
                 [g for g in games_started if g.week == week], client, get_bookmakers(config),
                 [] if scores_error else events, now, db_path,
                 snapshots=snapshots, snapshot_times=snapshot_times,
+                reuse_dir=(closing_dir or CLOSING_SNAPSHOTS_DIR) if reuse_saved_closing else None,
             )
 
         if not picks:
@@ -1161,6 +1222,8 @@ def run_results_job(
                 week_games=get_deep_dive_games(sport, season, week, picks_dir),
                 season_games=get_deep_dive_games(sport, season, picks_dir=picks_dir),
                 analyzed=week_games(week),
+                arm_label=arm_label,
+                show_scan=show_scan,
             )
         report.weeks.append(week_report)
 

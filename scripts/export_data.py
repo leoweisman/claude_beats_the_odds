@@ -22,6 +22,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.arms import get_arm
 from src.config_loader import load_config
 from src.exports import write_exports
 
@@ -30,7 +31,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Rewrite the season's CSV exports from the database.")
     parser.add_argument("--season", type=int, default=None, help="Season year (default: from config.yaml)")
     parser.add_argument("--sport", default="ncaaf", choices=["ncaaf", "ncaab", "ncaaw"], help="Sport (default: ncaaf)")
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+                        help="Which arm of the experiment (default: control)")
     args = parser.parse_args()
+    arm = get_arm(args.arm)
 
     season = args.season
     if season is None:
@@ -40,7 +44,8 @@ def main() -> int:
             season = None
         season = season or datetime.now(timezone.utc).year
 
-    picks_path, games_path = write_exports(args.sport, season)
+    picks_path, games_path = (write_exports(args.sport, season) if arm.is_control
+                              else write_exports(args.sport, season, arm.db_path, arm.exports_dir))
     print(f"  Picks: {picks_path}")
     print(f"  Games: {games_path}")
     return 0

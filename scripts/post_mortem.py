@@ -33,6 +33,10 @@ Usage:
 
   # Fill in anything missing for an already-sent week (e.g. CLV %) without emailing
   python scripts/post_mortem.py --week 5 --resend --no-email
+
+  # The Self-Improving arm (its own database, results email and markers; scheduled 15 minutes later,
+  # reusing the Control's saved closing odds where they cover its picks)
+  python scripts/post_mortem.py --arm self_improving
 """
 
 import argparse
@@ -50,7 +54,7 @@ from src.config_loader import load_config
 from src.exports import write_exports
 from src.notifier import send_email
 from src.odds_client import OddsClient
-from src.pick_logger import DB_PATH
+from src.arms import get_arm
 from src.results_job import mark_post_mortem_sent, run_results_job, summarize
 
 logging.basicConfig(
@@ -78,20 +82,22 @@ def parse_args() -> argparse.Namespace:
                         help="Do the work and save the results, but don't send (or mark as sent) any email")
     parser.add_argument("--dry-run", action="store_true",
                         help="Work on a temporary copy of the database and print the email instead of sending")
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+                        help="Which arm of the experiment (default: control)")
     # Kept so the command in older notes still works; closing lines are always fetched
     parser.add_argument("--with-clv", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
-def send_error_email(config: dict, error: str) -> None:
+def send_error_email(config: dict, error: str, label: str = "Control", flag: str = "") -> None:
     """Tell the operator the results job itself failed."""
     try:
         send_email(
-            "[CFB] Results job FAILED",
+            f"[CFB {label}] Results job FAILED",
             "The results job stopped with an error and did not finish:\n\n"
             f"  {error}\n\n"
             "Nothing was lost — it will try again on its next scheduled run. "
-            "To run it by hand:\n  python scripts/post_mortem.py\n",
+            f"To run it by hand:\n  python scripts/post_mortem.py{flag}\n",
             None,
             config,
         )
@@ -110,22 +116,27 @@ def main() -> int:
 
     season = args.season or config.get("season", {}).get("year") or datetime.now(timezone.utc).year
     client = OddsClient(config)
+    arm = get_arm(args.arm)
+    flag = "" if arm.is_control else f" --arm {arm.key}"
 
-    # A dry run works on a throwaway copy, so the real database is never touched
+    # The Control keeps its original folders (None = the defaults); the Self-Improving arm uses its own
     temp_dir = None
-    db_path = results_dir = backup_dir = None
+    db_path = results_dir = backup_dir = picks_dir = None
+    if not arm.is_control:
+        db_path, results_dir, backup_dir, picks_dir = arm.db_path, arm.results_dir, arm.backups_dir, arm.picks_dir
     if args.dry_run:
+        # A dry run works on a throwaway copy, so the real database is never touched
         temp_dir = Path(tempfile.mkdtemp(prefix="cfb-agent-dry-run-"))
+        real_db, real_results = arm.db_path, arm.results_dir
         db_path = temp_dir / "cfb_agent.db"
-        if DB_PATH.exists():
-            shutil.copy(DB_PATH, db_path)
+        if real_db.exists():
+            shutil.copy(real_db, db_path)
         results_dir, backup_dir = temp_dir / "results", temp_dir / "backups"
         # Carry over the "already sent" markers so the dry run sees the true state
-        from src.results_job import RESULTS_DIR
         results_dir.mkdir()
-        for marker in RESULTS_DIR.glob("*_postmortem_sent.json"):
+        for marker in real_results.glob("*_postmortem_sent.json"):
             shutil.copy(marker, results_dir / marker.name)
-        print("\n  DRY RUN — using a temporary copy of the database; no email will be sent.")
+        print(f"\n  DRY RUN ({arm.label}) — using a temporary copy of the database; no email will be sent.")
 
     try:
         report = run_results_job(
@@ -139,11 +150,15 @@ def main() -> int:
             db_path=db_path,
             results_dir=results_dir,
             backup_dir=backup_dir,
+            picks_dir=picks_dir,
+            arm_label=arm.label,
+            show_scan=arm.is_control,
+            reuse_saved_closing=not arm.is_control,
         )
     except Exception as e:
         logger.exception("Results job failed")
         if not args.dry_run:
-            send_error_email(config, f"{type(e).__name__}: {e}")
+            send_error_email(config, f"{type(e).__name__}: {e}", arm.label, flag)
         return 1
 
     if report.backup_path and not args.dry_run:
@@ -182,14 +197,15 @@ def main() -> int:
             print(f"    ERROR: the post-mortem email could not be sent ({e}). It will be retried next run.")
             continue
         if sent:
-            mark_post_mortem_sent(args.sport, week.week, season, summary)
+            mark_post_mortem_sent(args.sport, week.week, season, summary, results_dir)
             print(f"    Post-mortem email sent: {subject}")
         else:
             print("    Email is disabled in config.yaml, so the post-mortem was not sent.")
 
     if not args.dry_run:
         try:
-            picks_csv, games_csv = write_exports(args.sport, season)
+            picks_csv, games_csv = write_exports(args.sport, season, db_path,
+                                                 None if arm.is_control else arm.exports_dir)
             print(f"\n  CSV exports updated: {picks_csv.name}, {games_csv.name}")
         except Exception as e:   # the exports can always be rebuilt with scripts/export_data.py
             logger.warning("CSV exports were not updated: %s", e)
