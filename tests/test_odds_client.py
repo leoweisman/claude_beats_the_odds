@@ -171,7 +171,8 @@ class TestBookSelection:
                 {"key": "fanduel", "title": "FanDuel", "markets": [
                     {"key": "spreads", "outcomes": [{"name": "Georgia Bulldogs", "price": -115, "point": 1.5}]}]},
                 {"key": "kalshi", "title": "Kalshi", "markets": [
-                    {"key": "spreads", "outcomes": [{"name": "Georgia Bulldogs", "price": -104, "point": 1.5}]}]},
+                    {"key": "spreads", "outcomes": [{"name": "Georgia Bulldogs", "price": -104, "point": 1.5},
+                                                    {"name": "Alabama Crimson Tide", "price": 100, "point": -1.5}]}]},
             ],
         }]
         with patch("src.odds_client.requests.get", return_value=response):
@@ -181,3 +182,21 @@ class TestBookSelection:
         outcome = kalshi["markets"][0]["outcomes"][0]
         assert outcome["price"] == -112 and outcome["quoted_price"] == -104
         assert kalshi["fee_adjusted"]
+
+    def test_no_offer_placeholders_never_reach_the_odds(self):
+        config = {"odds_api": dict(CONFIG["odds_api"], bookmakers=["fanduel", "kalshi"])}
+        client = OddsClient(config)
+        response = MagicMock()
+        response.headers = {}
+        response.json.return_value = [{
+            "id": "evt1", "home_team": "Notre Dame Fighting Irish", "away_team": "Stanford Cardinal",
+            "bookmakers": [{"key": "kalshi", "title": "Kalshi", "markets": [
+                {"key": "h2h", "outcomes": [{"name": "Stanford Cardinal", "price": 9900},
+                                            {"name": "Notre Dame Fighting Irish", "price": -100000}]},
+                {"key": "spreads", "outcomes": [{"name": "Stanford Cardinal", "price": -104, "point": 37.5},
+                                                {"name": "Notre Dame Fighting Irish", "price": 100, "point": -37.5}]}]}],
+        }]
+        with patch("src.odds_client.requests.get", return_value=response):
+            kalshi = client.fetch_odds("ncaaf", save_snapshot=False)[0]["bookmakers"][0]
+        assert [m["key"] for m in kalshi["markets"]] == ["spreads"]
+        assert kalshi["dropped_markets"][0]["market"] == "h2h"

@@ -14,7 +14,7 @@ from typing import Any, Optional
 import requests
 
 from src.config_loader import PROJECT_ROOT, get_bookmakers, get_markets, get_sport_key
-from src.exchange_fees import apply_exchange_fees
+from src.exchange_fees import apply_exchange_fees, screen_prices
 
 logger = logging.getLogger(__name__)
 
@@ -407,7 +407,7 @@ class OddsClient:
     ) -> list[dict]:
         """
         Filter each game's bookmakers to only include our configured set,
-        with exchange fees added to exchange prices.
+        with unusable prices dropped and exchange fees added.
 
         Args:
             games: Raw game list from the API.
@@ -423,9 +423,10 @@ class OddsClient:
         for game in games:
             game_copy = dict(game)
             if "bookmakers" in game_copy:
-                # Exchange prices get their fees added here (see src/exchange_fees.py)
+                # Prices that aren't real are dropped, then exchange prices get
+                # their fees added (see src/exchange_fees.py)
                 game_copy["bookmakers"] = [
-                    apply_exchange_fees(bm)
+                    apply_exchange_fees(screen_prices(bm))
                     for bm in game_copy["bookmakers"]
                     if bm.get("key") in target_bookmakers
                 ]

@@ -18,6 +18,7 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from src.exchange_fees import screen_prices
 from src.arms import SI_SUNDAY_SNAPSHOTS_DIR
 from src.game_filter import EASTERN
 from src.odds_client import OddsClient
@@ -82,8 +83,10 @@ def load_sunday_snapshot(week: int, season: int, directory: Path | None = None) 
         except (OSError, ValueError, TypeError) as e:
             logger.warning("Unreadable Sunday snapshot %s: %s", path.name, e)
             continue
-        candidate = {"as_of": as_of, "source": data.get("source", "historical"),
-                     "games": data.get("games", []), "path": path}
+        # Files saved before unusable prices were screened out get screened here
+        games = [dict(g, bookmakers=[screen_prices(b) for b in g["bookmakers"]]) if "bookmakers" in g else g
+                 for g in data.get("games", [])]
+        candidate = {"as_of": as_of, "source": data.get("source", "historical"), "games": games, "path": path}
         noon = sunday_before(as_of)
         if best is None or abs(as_of - noon) < abs(best["as_of"] - sunday_before(best["as_of"])):
             best = candidate

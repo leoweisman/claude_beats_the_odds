@@ -4,6 +4,7 @@ import pytest
 
 from src.exchange_fees import (
     apply_exchange_fees,
+    screen_prices,
     kalshi_after_fee,
     kalshi_fee_per_contract,
     probability_to_american,
@@ -55,3 +56,38 @@ def test_only_kalshi_is_adjusted_and_only_once():
     assert apply_exchange_fees(once) == once                     # a second pass does nothing
     fanduel = {"key": "fanduel", "markets": [{"key": "h2h", "outcomes": [{"name": "A", "price": 100}]}]}
     assert apply_exchange_fees(fanduel) is fanduel
+
+
+def _book(key, market, *prices):
+    return {"key": key, "markets": [{"key": market, "outcomes": [
+        {"name": f"Side {i}", "price": p} for i, p in enumerate(prices)]}]}
+
+
+@pytest.mark.parametrize("key, prices, reason", [
+    ("kalshi", (9900, -100000), "no offer"),        # Stanford/Notre Dame: 1¢ floor, nobody selling the favourite
+    ("fanduel", (6000, -100000), "no offer"),       # any book's -100000 is a placeholder
+    ("novig", (-100000, -33233), "no offer"),       # both sides "favourites": an empty book
+    ("kalshi", (4900, -6000), "2¢/98¢"),            # floor/ceiling prices say nothing about the odds
+    ("novig", (-150, -140), "vig"),                 # 18% vig: an empty order book, not a market
+    ("kalshi", (-110,), "one side"),
+])
+def test_unusable_prices_are_dropped_with_a_reason(key, prices, reason):
+    screened = screen_prices(_book(key, "h2h", *prices))
+    assert screened["markets"] == []
+    assert reason in screened["dropped_markets"][0]["reason"]
+    assert [o["price"] for o in screened["dropped_markets"][0]["outcomes"]] == list(prices)
+
+
+@pytest.mark.parametrize("key, prices", [
+    ("fanatics", (3500, -12000)),   # a sportsbook's real long price stays
+    ("kalshi", (2400, -3000)),      # a real exchange longshot inside the 2¢/98¢ limits stays
+    ("novig", (113, -125)),         # a wide-ish but real exchange market stays
+])
+def test_real_prices_are_kept(key, prices):
+    book = _book(key, "h2h", *prices)
+    assert screen_prices(book) is book
+
+
+def test_the_screen_reads_kalshis_quoted_price_not_the_after_fee_one():
+    book = apply_exchange_fees(_book("kalshi", "h2h", 4800, -5500))   # quoted -5500 is past the limit
+    assert screen_prices(book)["markets"] == []

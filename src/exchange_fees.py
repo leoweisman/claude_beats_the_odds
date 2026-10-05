@@ -18,11 +18,26 @@ The adjustment happens once, when odds come in from the API, so every
 odds table, pick, play-to price and CLV figure uses the after-fee price.
 Each adjusted outcome keeps the quoted price as `quoted_price`, and the
 book is marked `fee_adjusted`.
+
+Prices that aren't real are dropped first (`screen_prices`), so no deep
+dive, pick or CLV figure can use them; each dropped market is listed under
+the book's `dropped_markets` with the reason:
+  - any book: a price of -100000 or beyond, which the API uses when nobody
+    is offering that side;
+  - exchanges (Kalshi, Novig): a side at 2¢ or less / 98¢ or more (+4900 /
+    -4900 or beyond), where Kalshi's 1¢ floor and 99¢ ceiling and thin order
+    books mean the price says nothing about the real odds; a market with
+    only one side; or two sides adding to more than 15% vig, which is an
+    empty order book rather than a market.
 """
 
 import math
 
 KALSHI_KEY = "kalshi"
+EXCHANGE_KEYS = {"kalshi", "novig"}
+NO_OFFER_PRICE = 100000        # |price| at or beyond this means nobody is offering that side
+EXCHANGE_EXTREME_PRICE = 4900  # exchange sides at +4900/-4900 or beyond (2¢ / 98¢) are dropped
+EXCHANGE_MAX_HOLD = 0.15       # an exchange market whose two sides add to more than this is empty
 KALSHI_FEE_RATE = 0.07
 ORDER_CONTRACTS = 100
 FEE_NOTE = "Kalshi taker fee included: 0.07 × P × (1 − P) per contract, 100-contract order"
@@ -61,6 +76,44 @@ def kalshi_after_fee(quoted_american: float) -> int:
     price = round(american_to_probability(quoted_american), 2)
     price = min(max(price, 0.01), 0.99)
     return probability_to_american(price + kalshi_fee_per_contract(price))
+
+
+def _problem(bookmaker_key: str, market: dict) -> str:
+    """Why this market's prices can't be used, or '' if they can."""
+    prices = [o.get("quoted_price", o.get("price")) for o in market.get("outcomes", [])]
+    if not prices or any(not isinstance(p, (int, float)) for p in prices):
+        return "missing price"
+    if any(abs(p) >= NO_OFFER_PRICE for p in prices):
+        return "no offer on one side (-100000)"
+    if bookmaker_key not in EXCHANGE_KEYS:
+        return ""
+    if any(abs(p) >= EXCHANGE_EXTREME_PRICE for p in prices):
+        return "contract at 2¢/98¢ or beyond (price floor/ceiling, not real odds)"
+    if len(prices) != 2:
+        return "only one side offered"
+    hold = sum(american_to_probability(p) for p in prices) - 1
+    if hold > EXCHANGE_MAX_HOLD:
+        return f"sides add to {hold:.0%} vig (empty order book)"
+    return ""
+
+
+def screen_prices(bookmaker: dict) -> dict:
+    """
+    One bookmaker's odds with unusable markets removed (see the module notes).
+    Each removed market is recorded in `dropped_markets` with its prices and
+    the reason. A book with nothing wrong comes back unchanged.
+    """
+    keep, dropped = [], []
+    for market in bookmaker.get("markets", []):
+        reason = _problem(bookmaker.get("key", ""), market)
+        if reason:
+            dropped.append({"market": market.get("key"), "reason": reason,
+                            "outcomes": [{k: o.get(k) for k in ("name", "point", "price")} for o in market.get("outcomes", [])]})
+        else:
+            keep.append(market)
+    if not dropped:
+        return bookmaker
+    return dict(bookmaker, markets=keep, dropped_markets=bookmaker.get("dropped_markets", []) + dropped)
 
 
 def apply_exchange_fees(bookmaker: dict) -> dict:
