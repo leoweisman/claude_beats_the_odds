@@ -5,6 +5,8 @@ Reading and storing what only the Self-Improving deep dives produce.
     line moved, and the likeliest reason.
   - PATTERN_CHECK line (on each pick): which lesson the pick resembles and
     why this case differs.
+  - EST_WIN_PROB line (on each pick, from prompt si-deep-dive-b8a98059 on): the
+    estimated chance the bet wins and its EV, which sets its size on the ladder.
   - Per-game run details: which data pack and lessons version it saw, and
     how many CFBD lookups it made.
 
@@ -44,22 +46,26 @@ def parse_market_read(text: str) -> Optional[MarketRead]:
     return read if (read.implied_score or read.movement or read.likely_reason) else None
 
 
-def parse_pattern_checks(text: str) -> dict[tuple[str, str], str]:
+def parse_pick_lines(text: str, field: str) -> dict[tuple[str, str], str]:
     """
-    PATTERN_CHECK text for each pick block, keyed by (BET_TYPE lowercased, SELECTION).
-
-    The line may run on to the next field (SOURCES, REASONING, ...).
+    One field's text (e.g. PATTERN_CHECK, EST_WIN_PROB) for each pick block, keyed by
+    (BET_TYPE lowercased, SELECTION). The field may run on to the next field.
     """
-    checks: dict[tuple[str, str], str] = {}
+    found: dict[tuple[str, str], str] = {}
     for block in re.split(r"\n---\s*\n", text):
         if not re.search(r"^SELECTION:", block, re.MULTILINE):
             continue
         bet = re.search(r"^BET_TYPE:\s*(.+?)\s*$", block, re.MULTILINE)
         selection = re.search(r"^SELECTION:\s*(.+?)\s*$", block, re.MULTILINE)
-        check = re.search(r"^PATTERN_CHECK:\s*(.+?)(?=\n[A-Z_]+:|\Z)", block, re.MULTILINE | re.DOTALL)
-        if bet and selection and check:
-            checks[(bet.group(1).lower(), selection.group(1))] = " ".join(check.group(1).split())
-    return checks
+        value = re.search(rf"^{field}:\s*(.+?)(?=\n[A-Z_]+:|\Z)", block, re.MULTILINE | re.DOTALL)
+        if bet and selection and value:
+            found[(bet.group(1).lower(), selection.group(1))] = " ".join(value.group(1).split())
+    return found
+
+
+def parse_pattern_checks(text: str) -> dict[tuple[str, str], str]:
+    """PATTERN_CHECK text for each pick block, keyed by (BET_TYPE lowercased, SELECTION)."""
+    return parse_pick_lines(text, "PATTERN_CHECK")
 
 
 SCHEMA = """
@@ -80,7 +86,8 @@ CREATE TABLE IF NOT EXISTS si_game_extras (
 CREATE TABLE IF NOT EXISTS si_pick_extras (
     pick_id TEXT PRIMARY KEY,
     pattern_check TEXT,
-    lessons_version TEXT
+    lessons_version TEXT,
+    est_win_prob TEXT
 );
 """
 
@@ -91,6 +98,9 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(si_pick_extras)")}
+    if "est_win_prob" not in columns:   # added with the sizing ladder
+        conn.execute("ALTER TABLE si_pick_extras ADD COLUMN est_win_prob TEXT")
     return conn
 
 
@@ -109,9 +119,11 @@ def save_game_extras(
         )
 
 
-def save_pick_extras(pick_id: str, pattern_check: str, lessons_version: str, db_path: Path | None = None) -> None:
+def save_pick_extras(pick_id: str, pattern_check: str, lessons_version: str, db_path: Path | None = None,
+                     est_win_prob: str = "") -> None:
     with _connect(db_path) as conn:
-        conn.execute("INSERT OR IGNORE INTO si_pick_extras VALUES (?,?,?)", (pick_id, pattern_check, lessons_version))
+        conn.execute("INSERT OR IGNORE INTO si_pick_extras (pick_id, pattern_check, lessons_version, est_win_prob) "
+                     "VALUES (?,?,?,?)", (pick_id, pattern_check, lessons_version, est_win_prob))
 
 
 def get_game_extras(season: int, week: int | None = None, db_path: Path | None = None) -> list[dict]:

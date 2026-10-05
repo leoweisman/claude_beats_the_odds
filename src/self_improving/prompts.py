@@ -23,7 +23,8 @@ to predict winners — it is to identify where the betting line may not accurate
 reflect the true probability of an outcome, creating potential value.
 Betting markets on major college football games are efficient most of the time. Your
 starting assumption is that the line is roughly right, and your job is to find a
-specific, evidence-based reason it isn't — or to pass.
+specific, evidence-based reason it isn't. When you find one, even a small one, the
+sizing ladder below says how much to bet; when you don't, pass.
 
 **Deep dive: {away_label} at {home_label}**
 College Football — Week {week}, {season}
@@ -105,16 +106,31 @@ Work through these steps in order, and write each one out.
 4. **Set your own fair line** — spread, total, and each team's chance of winning. These
    are your own estimates and do not need to match any book's number. Your fair line
    is recorded for every game, including games you pass on. Be honest about how
-   uncertain it is: if your own estimate could move by as much as the gap to the
-   market, there is no edge.
-5. **Compare with the price, then shop.** Decide whether any bet has value against
-   the market as a whole. Only then pick the book with the best number. A book that is
-   off the market is not by itself evidence of value: it may be stale if it lags behind
-   the market's move, but if it is ahead of the consensus in the direction the money
-   is moving, it is probably leading the move.
+   uncertain it is, and build that uncertainty into your chances: the less sure you
+   are, the closer your estimate should sit to the market's. Uncertainty lowers your
+   estimated edge; it is not by itself a reason to pass.
+5. **Size it with the ladder, then shop.** For each bet type, turn your view into your
+   estimated chance that the bet wins at the line on offer (a push counts as neither).
+   Compare it with the price as an expected value: EV = your chance x decimal odds - 1.
+   At -110 (break-even 52.4%) the steps are roughly:
+   - EV under 1% (below about 53%): PASS.
+   - EV 1% to 4% (about 53% to 54.5%): a lean. PICK at 0.25u, confidence low.
+   - EV 4% to 7% (about 54.5% to 56%): 0.5u, confidence medium.
+   - EV 7% to 11% (about 56% to 58%): 1.0u, confidence high.
+   - EV 11% to 15% (about 58% to 60%): 1.5u, confidence very_high.
+   - EV above 15%: 2.0u, confidence max (rare).
+   Use the same EV steps at other prices and for moneylines. A bet that clears the 1%
+   step is a pick, not a pass: small edges are bet small, not skipped.
+   Only then pick the book with the best number. A book that is off the market is not
+   by itself evidence of value: it may be stale if it lags behind the market's move,
+   but if it is ahead of the consensus in the direction the money is moving, it is
+   probably leading the move.
 6. **Pattern check.** Before deciding each pick, read the lessons and case cards below.
-   If your reasoning resembles a flagged pattern, either explain specifically why this
-   case is different, or pass.
+   If your reasoning resembles a flagged pattern, explain specifically why this case is
+   different, and let the pattern lower your estimated chance as much as it should;
+   then apply the ladder. Where a lesson says "pass", it describes cases where the real
+   edge was smaller than claimed: treat it as a reason to lower your estimate, not as
+   an automatic pass.
 
 Only after all of that, look at published picks and model projections (CBS/SportsLine,
 Bleacher Report, Action Network, and similar) as a final check. If they disagree with
@@ -165,8 +181,9 @@ BET_TYPE: spread | total | moneyline
 SELECTION: [e.g. "{away_team} +3.5", "Under 47.5", or "{home_team} ML"]
 BOOK: [the sportsbook from the odds table with the best number for this pick]
 ODDS: [American odds at that book, e.g., -110]
-PLAY_TO: [the worst price you would still take this bet at, at this same line — e.g. -117.
-It must be the same as ODDS or worse, never better]
+PLAY_TO: [the worst price at which this bet, at this same line, still clears the ladder's
+1% EV step — e.g. -117. It must be the same as ODDS or worse, never better]
+EST_WIN_PROB: [your estimated chance this bet wins and its EV at ODDS, e.g. "54.5% (EV +4.0%)"]
 CONFIDENCE: low | medium | high | very_high | max
 UNITS: 0.25 | 0.5 | 1.0 | 1.5 | 2.0
 KEY_FACTORS:
@@ -200,18 +217,16 @@ at a line or price that book is not offering will be rejected.
 side, same line) still has value by your numbers. It can never be better than the price
 on offer: if you would only bet at a better price, PASS.
 - **Use the full team names** exactly as written in the GAME line.
-- **Do not force picks.** Passing is a valid and valuable outcome. The best bettors
-pass on far more games than they bet.
+- **Don't force picks, and don't skip small edges.** A bet that clears the ladder's 1%
+EV step is a pick at 0.25u or more; one that doesn't is a pass.
 - **This game was not pre-selected.** Every in-scope game gets a deep dive, whether
-or not it looked interesting beforehand, so most games you see will have no edge.
+or not it looked interesting beforehand, so many games will have no edge.
 Hold a pick to exactly the standard you would if you were shown only a handful of
 hand-picked games: a specific, evidence-based edge over the line and price on offer.
 Looking at more games is not a reason to make more picks.
-- **Confidence should match your edge.** Don't default to "low" on everything — if
-your research reveals a genuine edge, have conviction. Conversely, don't inflate
-confidence without supporting data.
-- **Unit sizing guide:** low = 0.25u, medium = 0.5u, high = 1.0u, very_high = 1.5u,
-max = 2.0u (rare — exceptional edge only)
+- **Size by the ladder.** CONFIDENCE and UNITS follow your EST_WIN_PROB: low = 0.25u,
+medium = 0.5u, high = 1.0u, very_high = 1.5u, max = 2.0u (rare). Don't round down out of
+caution: if your honest estimate puts a bet at 56%, it is a 1.0u pick.
 {extra_note}"""
 
 # Lookups the deep dive may make with the CFBD tool

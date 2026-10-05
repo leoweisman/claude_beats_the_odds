@@ -75,3 +75,16 @@ def test_extras_are_stored_once(tmp_path):
     assert len(rows) == 1 and rows[0]["market_movement"] == "b" and rows[0]["cfbd_lookups"] == 4
     save_pick_extras("p1", "none — no lesson applies", "lessons-v1", db)
     assert get_pick_extras(db)["p1"]["pattern_check"] == "none — no lesson applies"
+
+
+def test_sizing_ladder_is_in_the_prompt_and_est_win_prob_is_read(tmp_path):
+    prompt = build()
+    assert "EV 1% to 4% (about 53% to 54.5%): a lean. PICK at 0.25u" in prompt
+    assert "EST_WIN_PROB:" in prompt
+    assert "there is no edge." not in prompt          # the old pass rule is gone
+    from src.self_improving.records import parse_pick_lines
+    text = "---\nGAME: x\nBET_TYPE: total\nSELECTION: Under 41.5\nEST_WIN_PROB: 54.5% (EV +4.0%)\nSOURCES: a\n---\n"
+    assert parse_pick_lines(text, "EST_WIN_PROB") == {("total", "Under 41.5"): "54.5% (EV +4.0%)"}
+    db = tmp_path / "si.db"
+    save_pick_extras("p1", "none", "v", db, est_win_prob="54.5% (EV +4.0%)")
+    assert get_pick_extras(db)["p1"]["est_win_prob"] == "54.5% (EV +4.0%)"

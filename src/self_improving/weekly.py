@@ -45,7 +45,13 @@ from src.self_improving.data_pack import PackBuilder, fetch_preview, save_pack
 from src.self_improving.lessons import LessonSet, load_lessons
 from src.self_improving.line_movement import find_same_game, format_line_movement
 from src.self_improving.prompts import TOOL_CAP, build_si_prompt, si_prompt_version
-from src.self_improving.records import parse_market_read, parse_pattern_checks, save_game_extras, save_pick_extras
+from src.self_improving.records import (
+    parse_market_read,
+    parse_pattern_checks,
+    parse_pick_lines,
+    save_game_extras,
+    save_pick_extras,
+)
 from src.self_improving.sunday_lines import buy_missed_sunday_lines, load_sunday_snapshot
 from src.weekly_job import DEFAULT_BATCH_SIZE, DEFAULT_DEEP_DIVE_CAP, SPORT, WeeklyJobError, current_week
 
@@ -204,13 +210,16 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
 
     report.logged = log_picks(report.picks, paths.db_path, paths.picks_dir)
     checks: dict[tuple[str, str], str] = {}
+    probs: dict[tuple[str, str], str] = {}
     for dive in dives:
         checks.update(parse_pattern_checks(dive.result.run.text))
+        probs.update(parse_pick_lines(dive.result.run.text, "EST_WIN_PROB"))
     for pick in report.logged:
-        check = checks.get((pick.bet_type, pick.selection), "")
-        if not check:
-            report.notes.append(f"{pick.away_team} at {pick.home_team}: {pick.selection} has no PATTERN_CHECK line.")
-        save_pick_extras(pick.pick_id, check, lessons.version, paths.db_path)
+        key = (pick.bet_type, pick.selection)
+        for name, found in (("PATTERN_CHECK", checks), ("EST_WIN_PROB", probs)):
+            if key not in found:
+                report.notes.append(f"{pick.away_team} at {pick.home_team}: {pick.selection} has no {name} line.")
+        save_pick_extras(pick.pick_id, checks.get(key, ""), lessons.version, paths.db_path, probs.get(key, ""))
 
 
 def _research_section(dives: list[_Dive], report: SIReport) -> tuple[str, list[str]]:
