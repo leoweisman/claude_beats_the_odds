@@ -1,0 +1,77 @@
+"""Tests for the Self-Improving prompt, its version tag, and its extra output pieces."""
+
+from src.analysis_prompts import CFB_DEFER_SECTION
+from src.game_context import deep_dive_prompt_version
+from src.self_improving.prompts import SI_DEEP_DIVE, build_si_prompt, si_prompt_version
+from src.self_improving.records import (
+    MarketRead,
+    get_game_extras,
+    get_pick_extras,
+    parse_market_read,
+    parse_pattern_checks,
+    save_game_extras,
+    save_pick_extras,
+)
+
+
+def build(**kw):
+    args = dict(away_team="Georgia Bulldogs", home_team="Alabama Crimson Tide", week=6, season=2026,
+                kickoff="Sat Oct 10, 7:30 PM ET", odds_table="ODDS-TABLE", line_movement="MOVEMENT-TABLE",
+                data_pack="PACK-TEXT {not a placeholder}", pack_time="Tue Oct 06 11:00 PM ET", fbs_count=138,
+                lessons="LESSONS-TEXT", case_cards="CARDS-TEXT")
+    args.update(kw)
+    return build_si_prompt(**args)
+
+
+def test_everything_supplied_appears_in_the_prompt():
+    prompt = build(away_rank="#1", home_rank="#6")
+    for piece in ("ODDS-TABLE", "MOVEMENT-TABLE", "PACK-TEXT {not a placeholder}", "LESSONS-TEXT", "CARDS-TEXT",
+                  "#1 Georgia Bulldogs at #6 Alabama Crimson Tide", "out of 138 FBS teams", "up to 15 lookups"):
+        assert piece in prompt
+
+
+def test_order_of_sections():
+    prompt = build()
+    order = ["## Current Odds", "## Line Movement", "## Data Pack", "## How To Form Your View",
+             "## Lessons From Past Reviews", "## Case Cards", "## Output Format", "## Important Reminders"]
+    positions = [prompt.index(heading) for heading in order]
+    assert positions == sorted(positions)
+
+
+def test_deferral_only_in_the_tuesday_run():
+    assert "DEFER:" not in build()
+    assert CFB_DEFER_SECTION.format(away_team="Georgia Bulldogs", home_team="Alabama Crimson Tide") in build(allow_defer=True)
+
+
+def test_version_tag_is_separate_from_the_controls():
+    assert si_prompt_version("main").startswith("si-deep-dive-")
+    assert si_prompt_version("followup").endswith("-followup")
+    assert si_prompt_version("main") != deep_dive_prompt_version("main")
+    assert "PATTERN_CHECK" in SI_DEEP_DIVE and "MARKET_READ" in SI_DEEP_DIVE
+
+
+def test_market_read_is_parsed():
+    text = ("Some analysis.\n\nMARKET_READ\nIMPLIED_SCORE: Alabama 27.6, Georgia 29.4\n"
+            "MOVEMENT: Total up a point since Sunday.\nLIKELY_REASON: Weather cleared.\nEND_MARKET_READ\n\nFAIR_LINE\n...")
+    read = parse_market_read(text)
+    assert read == MarketRead("Alabama 27.6, Georgia 29.4", "Total up a point since Sunday.", "Weather cleared.")
+    assert parse_market_read("no block here") is None
+
+
+def test_pattern_check_is_read_per_pick_even_across_lines():
+    text = ("---\nGAME: Georgia Bulldogs at Alabama Crimson Tide\nBET_TYPE: spread\nSELECTION: Georgia Bulldogs -1.5\n"
+            "PRIMARY_RISK: x\nPATTERN_CHECK: Lesson 3 — the off-market number\nlags the move toward Georgia.\n"
+            "SOURCES: a\nREASONING: b\n---\n"
+            "GAME: Georgia Bulldogs at Alabama Crimson Tide\nBET_TYPE: total\nPASS: no edge\n---\n")
+    checks = parse_pattern_checks(text)
+    assert checks == {("spread", "Georgia Bulldogs -1.5"): "Lesson 3 — the off-market number lags the move toward Georgia."}
+
+
+def test_extras_are_stored_once(tmp_path):
+    db = tmp_path / "si.db"
+    save_game_extras("g1", 2026, 6, "standard", MarketRead("a", "b", "c"), "pack.md", "lessons-v1", 4, "t", db)
+    save_game_extras("g1", 2026, 6, "standard", MarketRead("x", "y", "z"), "pack.md", "lessons-v1", 9, "t", db)
+    rows = get_game_extras(2026, 6, db)
+    assert len(rows) == 1 and rows[0]["market_movement"] == "b" and rows[0]["cfbd_lookups"] == 4
+    save_pick_extras("p1", "none — no lesson applies", "lessons-v1", db)
+    assert get_pick_extras(db)["p1"]["pattern_check"] == "none — no lesson applies"
