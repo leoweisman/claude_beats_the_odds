@@ -2,14 +2,27 @@
 """
 Install Schedules — CFB Betting Analysis Agent
 
-Sets up the five scheduled jobs on this Mac using launchd (macOS's
-built-in scheduler):
+Sets up the scheduled jobs on this Mac using launchd (macOS's built-in
+scheduler). Control arm (unchanged):
 
   Weekly analysis   Tuesday 11:00 PM      scripts/weekly_job.py
   Follow-up         Thursday 8:00 PM      scripts/followup_job.py
   Results           Sunday 2:00 AM        scripts/post_mortem.py
   Results (final)   Monday 2:00 AM        scripts/post_mortem.py --final
   Reviews           Sun & Mon 10:00 AM    scripts/review_job.py
+
+Self-Improving arm (from Week 6, 2026):
+
+  Sunday lines      Sunday 12:00 PM       scripts/sunday_lines.py
+  Weekly analysis   Tuesday 11:00 PM      scripts/si_weekly_job.py
+  Follow-up         Thursday 8:00 PM      scripts/si_followup_job.py
+  Results           Sunday 2:15 AM        scripts/post_mortem.py --arm self_improving
+  Results (final)   Monday 2:15 AM        scripts/post_mortem.py --final --arm self_improving
+  Reviews           Sun & Mon 10:15 AM    scripts/review_job.py --arm self_improving
+  Lessons           Monday 12:00 PM       scripts/si_rebuild_lessons.py
+
+The Self-Improving results run 15 minutes after the Control's so they can
+reuse the closing odds the Control's run saved.
 
 The Tuesday run comes after both the AP poll (Sunday) and the CFP rankings
 (Tuesday evening). Its deep dives may defer a decision that depends on
@@ -49,6 +62,9 @@ Usage:
   # Rehearse the weekly job through the scheduler: dry run, two deep dives,
   # nothing logged or emailed. Output goes to logs/weekly_rehearsal.log
   python scripts/install_schedules.py --rehearse-weekly
+
+  # The same for the Self-Improving weekly job (logs/self_improving_weekly_rehearsal.log)
+  python scripts/install_schedules.py --rehearse-si-weekly
 """
 
 import argparse
@@ -107,6 +123,63 @@ JOBS = [
         "when": [{"Weekday": 0, "Hour": 10, "Minute": 0}, {"Weekday": 1, "Hour": 10, "Minute": 0}],
         "log": "review_job.log",
     },
+    # ---- Self-Improving arm ----
+    {
+        "label": "com.cfbagent.si-sunday-lines",
+        "description": "Self-Improving: Sunday-noon opening line — Sunday 12:00 PM",
+        "script": "sunday_lines.py",
+        "args": [],
+        "when": [{"Weekday": 0, "Hour": 12, "Minute": 0}],
+        "log": "self_improving_sunday_lines.log",
+    },
+    {
+        "label": "com.cfbagent.si-weekly",
+        "description": "Self-Improving: weekly analysis — Tuesday 11:00 PM",
+        "script": "si_weekly_job.py",
+        "args": [],
+        "when": [{"Weekday": 2, "Hour": 23, "Minute": 0}],
+        "log": "self_improving_weekly_job.log",
+    },
+    {
+        "label": "com.cfbagent.si-followup",
+        "description": "Self-Improving: follow-up on deferred decisions (only if any) — Thursday 8:00 PM",
+        "script": "si_followup_job.py",
+        "args": [],
+        "when": [{"Weekday": 4, "Hour": 20, "Minute": 0}],
+        "log": "self_improving_followup_job.log",
+    },
+    {
+        "label": "com.cfbagent.si-results",
+        "description": "Self-Improving: results — Sunday 2:15 AM",
+        "script": "post_mortem.py",
+        "args": ["--arm", "self_improving"],
+        "when": [{"Weekday": 0, "Hour": 2, "Minute": 15}],
+        "log": "self_improving_results_job.log",
+    },
+    {
+        "label": "com.cfbagent.si-results-final",
+        "description": "Self-Improving: results (final run, only if needed) — Monday 2:15 AM",
+        "script": "post_mortem.py",
+        "args": ["--final", "--arm", "self_improving"],
+        "when": [{"Weekday": 1, "Hour": 2, "Minute": 15}],
+        "log": "self_improving_results_job.log",
+    },
+    {
+        "label": "com.cfbagent.si-reviews",
+        "description": "Self-Improving: after-action reviews (only if any) — Sunday and Monday 10:15 AM",
+        "script": "review_job.py",
+        "args": ["--arm", "self_improving"],
+        "when": [{"Weekday": 0, "Hour": 10, "Minute": 15}, {"Weekday": 1, "Hour": 10, "Minute": 15}],
+        "log": "self_improving_review_job.log",
+    },
+    {
+        "label": "com.cfbagent.si-lessons",
+        "description": "Self-Improving: rebuild lessons and case cards — Monday 12:00 PM",
+        "script": "si_rebuild_lessons.py",
+        "args": [],
+        "when": [{"Weekday": 1, "Hour": 12, "Minute": 0}],
+        "log": "self_improving_lessons.log",
+    },
 ]
 
 
@@ -156,6 +229,16 @@ REHEARSAL_JOB = {
     "args": ["--dry-run", "--max-deep-dives", "2"],
     "when": [],
     "log": "weekly_rehearsal.log",
+}
+
+
+SI_REHEARSAL_JOB = {
+    "label": "com.cfbagent.si-weekly-rehearsal",
+    "description": "Self-Improving weekly analysis rehearsal (dry run, two deep dives)",
+    "script": "si_weekly_job.py",
+    "args": ["--dry-run", "--max-deep-dives", "2"],
+    "when": [],
+    "log": "self_improving_weekly_rehearsal.log",
 }
 
 
@@ -214,9 +297,8 @@ def run_weekly_now() -> int:
     return 0 if code == "0" else 1
 
 
-def rehearse_weekly() -> int:
-    """Run the weekly job as a dry run through launchd, using a temporary job."""
-    job = REHEARSAL_JOB
+def rehearse_weekly(job: dict = REHEARSAL_JOB) -> int:
+    """Run a weekly job as a dry run through launchd, using a temporary job."""
     LOGS_DIR.mkdir(exist_ok=True)
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
     unload(job)
@@ -277,7 +359,7 @@ def install() -> int:
             return 1
         print(f"  Installed: {job['description']}")
 
-    print("\n  All five schedules are installed. Check them any time with:")
+    print(f"\n  All {len(JOBS)} schedules are installed. Check them any time with:")
     print("    python scripts/install_schedules.py --status")
     return 0
 
@@ -312,6 +394,8 @@ def main() -> int:
                        help="Run the installed weekly job now, through the scheduler (REAL: logs picks, sends email)")
     group.add_argument("--rehearse-weekly", action="store_true",
                        help="Dry-run the weekly job through the scheduler (two deep dives, nothing logged)")
+    group.add_argument("--rehearse-si-weekly", action="store_true",
+                       help="Dry-run the Self-Improving weekly job through the scheduler")
     args = parser.parse_args()
 
     if sys.platform != "darwin":
@@ -330,6 +414,8 @@ def main() -> int:
         return run_weekly_now()
     if args.rehearse_weekly:
         return rehearse_weekly()
+    if args.rehearse_si_weekly:
+        return rehearse_weekly(SI_REHEARSAL_JOB)
     return status()
 
 
