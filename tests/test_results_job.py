@@ -26,6 +26,8 @@ from tests.test_grading import FIVE_BOOK_SPREADS, alternate_game, closing_game
 from tests.test_pick_logger import make_pick
 
 CONFIG = {"odds_api": {"bookmakers": ["fanduel", "draftkings", "betmgm", "williamhill_us", "fanatics"]}}
+# Closing-odds requests name our books plus Pinnacle, the closing benchmark
+WITH_PINNACLE = sorted(CONFIG["odds_api"]["bookmakers"] + ["pinnacle"])
 
 KICKOFF = datetime(2026, 10, 3, 19, 30, tzinfo=timezone.utc)        # Saturday 3:30 PM ET
 FRIDAY_NIGHT = datetime(2026, 10, 3, 3, 0, tzinfo=timezone.utc)      # before kickoff
@@ -74,16 +76,18 @@ class FakeClient:
             raise OddsAPIError(self.scores_error)
         return self.scores
 
-    def fetch_historical_odds(self, sport_alias, when, markets=None, event_ids=None):
-        self.historical_calls.append({"when": when, "markets": markets, "event_ids": event_ids})
+    def fetch_historical_odds(self, sport_alias, when, markets=None, event_ids=None, bookmakers=None):
+        self.historical_calls.append({"when": when, "markets": markets, "event_ids": event_ids,
+                                      "bookmakers": bookmakers})
         if self.closing_error:
             raise OddsAPIError(self.closing_error)
         return {"timestamp": (when - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "bookmakers_requested": sorted(bookmakers or []),
                 "games": [g for g in self.closing_games if g["id"] in (event_ids or [])]}
 
     def fetch_historical_event_odds(self, sport_alias, event_id, when, markets, bookmakers=None,
                                     save_snapshot=True):
-        self.event_calls.append({"event_id": event_id, "when": when, "markets": markets})
+        self.event_calls.append({"event_id": event_id, "when": when, "markets": markets, "bookmakers": bookmakers})
         if self.alt_error:
             raise OddsAPIError(self.alt_error)
         return {"timestamp": (when - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -395,7 +399,7 @@ class TestClvPercent:
         report = env.run(client, SATURDAY_NIGHT)
 
         assert client.event_calls == [{"event_id": "evt_georgia_auburn", "when": KICKOFF,
-                                       "markets": ["alternate_spreads"]}]
+                                       "markets": ["alternate_spreads"], "bookmakers": WITH_PINNACLE}]
         assert len(client.historical_calls) == 1    # the main snapshot is reused, not pulled again
         pick = env.picks()[0]
         assert pick.closing_price_at_line == -125
@@ -459,7 +463,7 @@ class TestClvPercent:
         mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.results)
         saved = tmp_path / "closing" / "ncaaf_closing_20261003_1930_20261004_060009.json"
         saved.parent.mkdir()
-        saved.write_text(json.dumps({"games": [closing_game(FIVE_BOOK_SPREADS)]}))
+        saved.write_text(json.dumps({"games": [closing_game(FIVE_BOOK_SPREADS)], "bookmakers_requested": WITH_PINNACLE}))
 
         client = FakeClient()
         report = env.run(client, SUNDAY_NIGHT, only_week=5, resend=True)
@@ -567,10 +571,10 @@ class TestAnalyzedGames:
         self.analyzed(env, "evt_iowa", "Iowa Hawkeyes", "Ohio State Buckeyes", kickoff=KICKOFF + timedelta(hours=4))
 
         class FailsForIowa(FakeClient):
-            def fetch_historical_odds(self, sport_alias, when, markets=None, event_ids=None):
+            def fetch_historical_odds(self, sport_alias, when, markets=None, event_ids=None, bookmakers=None):
                 if event_ids == ["evt_iowa"]:
                     raise OddsAPIError("HTTP 500")
-                return super().fetch_historical_odds(sport_alias, when, markets, event_ids)
+                return super().fetch_historical_odds(sport_alias, when, markets, event_ids, bookmakers)
 
         report = env.run(FailsForIowa(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
         assert report.weeks[0].email is not None
@@ -641,3 +645,79 @@ def test_message_when_everything_is_already_done(env):
     env.run(FakeClient(scores=[GEORGIA_FINAL]), SATURDAY_NIGHT)
     report = env.run(FakeClient(), SUNDAY_NIGHT, resend=True)
     assert report.message.startswith("Nothing new to fetch")
+
+
+class TestPinnacle:
+    """Pinnacle rides along in the closing requests and gets its own CLV number only."""
+
+    PINNACLE_MAIN = {**FIVE_BOOK_SPREADS, "pinnacle": (-9.5, -104, -106)}
+
+    @staticmethod
+    def alts_with_pinnacle():
+        game = alternate_game(spreads={"fanduel": [(10.5, -125)], "draftkings": [(10.5, -122)],
+                                       "betmgm": [(10.5, -128)], "fanatics": [(10.5, -125)]})
+        game["bookmakers"].append({"key": "pinnacle", "title": "Pinnacle", "markets": [
+            {"key": "alternate_spreads", "outcomes": [
+                {"name": "Auburn Tigers", "price": -122, "point": 10.5},
+                {"name": "Georgia Bulldogs", "price": 102, "point": -10.5}]}]})
+        return game
+
+    def test_closing_requests_name_pinnacle_and_the_pick_gets_a_fair_price_clv(self, env):
+        env.log()   # Auburn +10.5 -110 at FanDuel
+        client = FakeClient(scores=[GEORGIA_FINAL], closing_games=[closing_game(self.PINNACLE_MAIN)],
+                            alt_games={"evt_georgia_auburn": self.alts_with_pinnacle()})
+        report = env.run(client, SATURDAY_NIGHT)
+
+        assert client.historical_calls[0]["bookmakers"] == WITH_PINNACLE
+        assert client.event_calls[0]["bookmakers"] == WITH_PINNACLE
+        pick = env.picks()[0]
+        assert (pick.pinnacle_price_at_line, pick.pinnacle_other_price) == (-122, 102)
+        fair = (122 / 222) / (122 / 222 + 100 / 202)
+        assert pick.clv_pct_pinnacle == pytest.approx((1 + 100 / 110) * fair - 1, abs=1e-4)
+        assert pick.pinnacle_checked_at == SATURDAY_NIGHT
+        # Our own CLV % is unchanged by Pinnacle being in the snapshot
+        assert pick.clv_pct_books == 4 and pick.clv_pct_same_book == pytest.approx(0.0606, abs=1e-4)
+        text = report.weeks[0].email[1]
+        assert "Pinnacle" in text and "(1 of 1 picks)" in text
+
+    def test_nm_when_pinnacle_had_no_price_at_our_line(self, env):
+        env.log()
+        client = FakeClient(scores=[GEORGIA_FINAL], closing_games=[closing_game(self.PINNACLE_MAIN)])
+        report = env.run(client, SATURDAY_NIGHT)   # the default alternates have no Pinnacle
+        pick = env.picks()[0]
+        assert pick.clv_pct_pinnacle is None and pick.pinnacle_checked_at == SATURDAY_NIGHT
+        assert report.weeks[0].email is not None                       # never holds up the email
+        assert "NM" in report.weeks[0].email[1]
+
+    def test_filled_in_later_without_touching_clv_pct(self, env, tmp_path):
+        """A week graded before Pinnacle was added: only the Pinnacle fields are filled in."""
+        import json
+        pick = env.log()
+        update_pick_post_mortem(pick.pick_id, db_path=env.db, result="win", pnl_units=0.9091,
+                                home_score=31, away_score=24, closing_line=9.5, closing_odds=-110,
+                                closing_snapshot_time=KICKOFF - timedelta(minutes=3),
+                                closing_price_at_line=-125, clv_pct_same_book=0.0606,
+                                consensus_price_at_line=-125.0, clv_pct_consensus=0.0606, clv_pct_books=4,
+                                clv_pct_checked_at=SATURDAY_NIGHT)
+        mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.results)
+        saved = tmp_path / "closing" / "ncaaf_closing_20261003_1930_20261004_060009.json"
+        saved.parent.mkdir()
+        saved.write_text(json.dumps({"games": [closing_game(FIVE_BOOK_SPREADS)]}))   # pulled before Pinnacle
+
+        client = FakeClient(closing_games=[closing_game(self.PINNACLE_MAIN)],
+                            alt_games={"evt_georgia_auburn": self.alts_with_pinnacle()})
+        env.run(client, SUNDAY_NIGHT, only_week=5, resend=True)
+
+        assert len(client.historical_calls) == 1          # the old snapshot has no Pinnacle, so it's pulled again
+        assert client.historical_calls[0]["bookmakers"] == WITH_PINNACLE
+        after = env.picks()[0]
+        assert after.clv_pct_pinnacle is not None
+        assert after.clv_pct_checked_at == SATURDAY_NIGHT and after.clv_pct_same_book == 0.0606   # untouched
+
+    def test_summary_counts_coverage(self):
+        done = datetime(2026, 10, 4, tzinfo=timezone.utc)
+        picks = [make_pick(unit_size=1.0, clv_pct_checked_at=done, pinnacle_checked_at=done, clv_pct_pinnacle=-0.02),
+                 make_pick(unit_size=1.0, clv_pct_checked_at=done, pinnacle_checked_at=done)]
+        summary = summarize(picks)
+        assert summary["clv_pct_pinnacle"] == -0.02
+        assert (summary["pinnacle_picks"], summary["clv_pct_picks"]) == (1, 2)

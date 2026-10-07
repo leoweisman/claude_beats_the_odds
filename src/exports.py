@@ -189,6 +189,8 @@ PICK_COLUMNS = [
     "market_home_spread", "market_total",
     "closing_line", "closing_odds", "clv_same_book", "consensus_closing_line", "clv_consensus", "line_move",
     "closing_price_at_line", "clv_pct_same_book", "consensus_price_at_line", "clv_pct_consensus", "clv_pct_books",
+    "pinnacle_price_at_line", "pinnacle_other_price", "pinnacle_fair_probability", "clv_pct_pinnacle",
+    "clv_pct_pinnacle_plain",
     "away_score", "home_score", "result", "pnl_units",
     "review_verdict", "review_confidence", "review_surprise_sd", "review_summary",
 ]

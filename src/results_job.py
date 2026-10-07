@@ -39,9 +39,11 @@ from src.game_context import market_consensus, short_matchup, short_selection, s
 from src.game_log import get_analyzed_games, update_game_results
 from src.grading import (
     ALT_MARKET_KEYS,
+    BENCHMARK_BOOK,
     MARKET_KEYS,
     MIN_CONSENSUS_BOOKS,
     GradingError,
+    find_benchmark_price,
     find_closing_lines,
     find_closing_prices,
     format_clv,
@@ -65,6 +67,21 @@ SPORT_NAMES = {"ncaaf": "CFB", "ncaab": "NCAAM", "ncaaw": "NCAAW"}
 
 # Not a problem, so it isn't flagged: the game simply hasn't been played yet
 NOT_STARTED = "game has not kicked off yet"
+
+
+def closing_books(bookmaker_keys: list[str]) -> list[str]:
+    """
+    The books to name in closing-odds requests: ours plus Pinnacle, the
+    closing benchmark. Pinnacle rides along at no extra cost (up to 10 named
+    books cost the same as one region) and is used only for its own CLV
+    number — consensus lines, CLV % and game records use `bookmaker_keys` only.
+    """
+    return sorted(set(bookmaker_keys) | {BENCHMARK_BOOK})
+
+
+def _has_benchmark(snapshot: dict[str, Any]) -> bool:
+    """Was a saved closing snapshot pulled with Pinnacle among its books? (Older ones weren't.)"""
+    return BENCHMARK_BOOK in snapshot.get("bookmakers_requested", [])
 
 
 # ---------------------------------------------------------------------------
@@ -248,10 +265,12 @@ def fetch_closing_lines(
             event_ids = sorted(set(event_ids) | extra)
         snapshot = None
         if reuse_dir is not None:
-            snapshot = _saved_closing_snapshot(sport, kickoff, reuse_dir, lambda games: _covers(games, group))
+            snapshot = _saved_closing_snapshot(sport, kickoff, reuse_dir, lambda games: _covers(games, group),
+                                               need_benchmark=True)
         if snapshot is None:
             try:
-                snapshot = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids)
+                snapshot = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids,
+                                                        bookmakers=closing_books(bookmaker_keys))
             except OddsAPIError as e:
                 for pick in group:
                     problems[pick.pick_id] = f"closing lines could not be retrieved: {e}"
@@ -301,7 +320,7 @@ def _covers(games: list[dict], group: list[Pick]) -> bool:
 
 
 def _saved_closing_snapshot(
-    sport: str, kickoff: datetime, closing_dir: Path, covers: Any,
+    sport: str, kickoff: datetime, closing_dir: Path, covers: Any, need_benchmark: bool = False,
 ) -> Optional[dict[str, Any]]:
     """
     A closing snapshot saved by an earlier run (either arm) for this kickoff that
@@ -313,6 +332,8 @@ def _saved_closing_snapshot(
         try:
             saved = json.loads(path.read_text())
         except (OSError, ValueError):
+            continue
+        if need_benchmark and not _has_benchmark(saved):
             continue
         if saved.get("timestamp") and covers(saved.get("games", [])):
             logger.info("Reusing saved closing snapshot %s", path.name)
@@ -326,13 +347,15 @@ def _main_closing_games(
     client: OddsClient,
     snapshots: dict[datetime, list[dict]],
     closing_dir: Path,
+    bookmaker_keys: list[str],
 ) -> dict[str, dict]:
     """
     The main-market closing odds for a group of picks sharing a kickoff time.
 
     Uses, in order: the snapshot pulled earlier in this run, a snapshot
-    saved by an earlier run that has every pick's game and market, or
-    (only if neither exists) a new historical pull.
+    saved by an earlier run that has every pick's game and market and was
+    pulled with Pinnacle among its books, or (only if neither exists) a new
+    historical pull.
 
     Raises:
         OddsAPIError: If a new pull was needed and failed.
@@ -344,17 +367,19 @@ def _main_closing_games(
         games = None
         for path in sorted(closing_dir.glob(pattern), reverse=True):
             try:
-                saved = json.loads(path.read_text()).get("games", [])
+                saved_snapshot = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            if _covers(saved, group):
+            saved = saved_snapshot.get("games", [])
+            if _has_benchmark(saved_snapshot) and _covers(saved, group):
                 games = saved
                 logger.info("Reusing saved closing snapshot %s", path.name)
                 break
         if games is None:
             markets = sorted({MARKET_KEYS[p.bet_type] for p in group if p.bet_type in MARKET_KEYS})
             event_ids = sorted({p.game_id for p in group})
-            games = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids).get("games", [])
+            games = client.fetch_historical_odds(sport, kickoff, markets=markets, event_ids=event_ids,
+                                                 bookmakers=closing_books(bookmaker_keys)).get("games", [])
         snapshots[kickoff] = games
     return {g.get("id"): g for g in games}
 
@@ -369,13 +394,15 @@ def fetch_closing_prices(
     closing_dir: Path | None = None,
 ) -> dict[str, str]:
     """
-    Record CLV % for picks whose closing lines are already in.
+    Record CLV % (and the Pinnacle comparison) for picks whose closing lines are already in.
 
     CLV % compares the pick's price with the closing price for the exact
     same bet (same side and line). For a spread or total where some book
     closed on a different number, the game's closing alternate lines are
     pulled — one call per game covering every alternate market its picks
-    need (10 credits per market). Picks already done are skipped.
+    need (10 credits per market). Picks already done are skipped; a pick
+    whose CLV % is in but whose Pinnacle comparison isn't (picks graded
+    before Pinnacle was added) gets only the Pinnacle fields filled in.
 
     Args:
         picks: Picks to consider.
@@ -395,15 +422,15 @@ def fetch_closing_prices(
 
     by_kickoff: dict[datetime, list[Pick]] = {}
     for pick in picks:
-        if pick.closing_snapshot_time is None or pick.clv_pct_checked_at is not None:
+        if pick.closing_snapshot_time is None or pick.commence_time is None:
             continue
-        if pick.commence_time is None:
+        if pick.clv_pct_checked_at is not None and pick.pinnacle_checked_at is not None:
             continue
         by_kickoff.setdefault(pick.commence_time, []).append(pick)
 
     for kickoff, group in sorted(by_kickoff.items()):
         try:
-            main_games = _main_closing_games(group, kickoff, client, snapshots, closing_dir)
+            main_games = _main_closing_games(group, kickoff, client, snapshots, closing_dir, bookmaker_keys)
         except OddsAPIError as e:
             for pick in group:
                 problems[pick.pick_id] = f"closing odds could not be retrieved: {e}"
@@ -412,14 +439,17 @@ def fetch_closing_prices(
         # Which games need their alternate lines, and for which markets
         needed: dict[str, set[str]] = {}
         for pick in group:
-            if needs_alternate_lines(pick, main_games.get(pick.game_id), bookmaker_keys):
+            # Only Pinnacle still to do: alternates are needed only if Pinnacle closed on another number
+            books = [BENCHMARK_BOOK] if pick.clv_pct_checked_at is not None else closing_books(bookmaker_keys)
+            if needs_alternate_lines(pick, main_games.get(pick.game_id), books):
                 needed.setdefault(pick.game_id, set()).add(ALT_MARKET_KEYS[pick.bet_type])
 
         alt_games: dict[str, Optional[dict]] = {}
         alt_errors: dict[str, str] = {}
         for game_id, markets in sorted(needed.items()):
             try:
-                result = client.fetch_historical_event_odds(group[0].sport, game_id, kickoff, sorted(markets))
+                result = client.fetch_historical_event_odds(group[0].sport, game_id, kickoff, sorted(markets),
+                                                            bookmakers=closing_books(bookmaker_keys))
                 alt_games[game_id] = result.get("game")
             except OddsAPIError as e:
                 alt_errors[game_id] = str(e)
@@ -433,7 +463,24 @@ def fetch_closing_prices(
                 problems[pick.pick_id] = "game not found in the closing odds snapshot"
                 continue
 
-            prices = find_closing_prices(pick, [main, alt_games.get(pick.game_id)], bookmaker_keys)
+            closing_games = [main, alt_games.get(pick.game_id)]
+            benchmark = find_benchmark_price(pick, closing_games)
+            update_pick_post_mortem(
+                pick.pick_id,
+                db_path=db_path,
+                pinnacle_price_at_line=benchmark.price,
+                pinnacle_other_price=benchmark.other_price,
+                pinnacle_fair_probability=benchmark.fair_probability,
+                clv_pct_pinnacle=benchmark.clv_pct,
+                clv_pct_pinnacle_plain=benchmark.clv_pct_plain,
+                pinnacle_checked_at=now,
+            )
+            logger.info("Pinnacle CLV %% (fair price) for %s: %s%s", pick.selection,
+                        format_clv_pct(benchmark.clv_pct), f" ({benchmark.note})" if benchmark.note else "")
+            if pick.clv_pct_checked_at is not None:
+                continue   # CLV % was recorded on an earlier run; only Pinnacle was missing
+
+            prices = find_closing_prices(pick, closing_games, bookmaker_keys)
             update_pick_post_mortem(
                 pick.pick_id,
                 db_path=db_path,
@@ -505,7 +552,7 @@ def fill_game_results(
             try:
                 snapshot = client.fetch_historical_odds(
                     group[0].sport, kickoff, markets=sorted(MARKET_KEYS.values()),
-                    event_ids=sorted({g.game_id for g in group}),
+                    event_ids=sorted({g.game_id for g in group}), bookmakers=closing_books(bookmaker_keys),
                 )
             except OddsAPIError as e:
                 problems.append(f"closing lines for {len(group)} analyzed game(s) at {kickoff:%a %H:%M} UTC: {e}")
@@ -583,6 +630,10 @@ def summarize(picks: list[Pick]) -> dict[str, Any]:
         "roi_pct": round(pnl / risked * 100, 1) if risked else None,
         "clv_pct_same_book": weighted("clv_pct_same_book"),
         "clv_pct_consensus": weighted("clv_pct_consensus"),
+        # Pinnacle (fair price, a different scale: 0 = break-even), with how many picks it covers
+        "clv_pct_pinnacle": weighted("clv_pct_pinnacle"),
+        "pinnacle_picks": sum(1 for p in picks if p.clv_pct_pinnacle is not None),
+        "clv_pct_picks": sum(1 for p in picks if p.clv_pct_checked_at is not None),
         "clv_same_book_pts": average([p.clv_same_book for p in line_picks if p.clv_same_book is not None]),
         "clv_consensus_pts": average([p.clv_consensus for p in line_picks if p.clv_consensus is not None]),
         "clv_same_book_ml": average([p.clv_same_book for p in ml_picks if p.clv_same_book is not None]),
@@ -687,6 +738,12 @@ CLV_PCT_EXPLANATION = [
     "the line moved, the closing price at the pick's line comes from the books'",
     "alternate lines, which carry a bigger margin, so CLV % flatters those picks",
     "a little.",
+    "",
+    "Pinnacle (a sharp book we can't bet in NY, used only as a yardstick) is on",
+    "a different scale: the pick's price against Pinnacle's closing price with",
+    "its margin removed, i.e. the bet's estimated value against a fair price.",
+    "0 is break-even, and a -110 bet whose line never moved shows about -4.5%.",
+    "NM means Pinnacle had no price at the pick's line.",
 ]
 # Extra footer text for the season report, which also shows line moves in points
 LINE_MOVE_EXPLANATION = [
@@ -695,7 +752,7 @@ LINE_MOVE_EXPLANATION = [
 ]
 CLV_EXPLANATION = CLV_PCT_EXPLANATION + LINE_MOVE_EXPLANATION
 
-RESULT_COLUMNS = ["Matchup", "Pick", "Odds", "Units", "Result", "P/L", "CLV % (book / median)"]
+RESULT_COLUMNS = ["Matchup", "Pick", "Odds", "Units", "Result", "P/L", "CLV % (book / median)", "Pinnacle"]
 RESULT_COLORS = {"win": "#2e7d32", "loss": "#c62828", "push": "#777777"}
 
 
@@ -709,6 +766,21 @@ def _clv_summary(summary: dict[str, Any], kind: str) -> str:
     if moneyline is not None:
         parts.append(f"{moneyline * 100:+.1f}% (moneylines)")
     return ", ".join(parts) or "n/a"
+
+
+def format_pinnacle(pick: Pick) -> str:
+    """A pick's Pinnacle number for the results table: '+0.9%', 'NM' (no price at its line), or '—' (not done)."""
+    if pick.pinnacle_checked_at is None:
+        return "—"
+    return "NM" if pick.clv_pct_pinnacle is None else format_clv_pct(pick.clv_pct_pinnacle)
+
+
+def pinnacle_summary(summary: dict[str, Any]) -> str:
+    """The Pinnacle average with its coverage, e.g. '-2.3% (8 of 9 picks)', or '' if none yet."""
+    if not summary.get("clv_pct_picks") or summary.get("clv_pct_pinnacle") is None:
+        return ""
+    return (f"{format_clv_pct(summary['clv_pct_pinnacle'])} "
+            f"({summary['pinnacle_picks']} of {summary['clv_pct_picks']} picks)")
 
 
 def _record_for(pick: Pick, analyzed: list[AnalyzedGame] | None) -> Optional[AnalyzedGame]:
@@ -732,6 +804,7 @@ class _ResultRow:
     pnl: str
     clv: str                # '+6.1% / +8.1%'
     few_books: bool
+    pinnacle: str = "—"     # '-2.4%', 'NM' or '—'
 
 
 def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None) -> list[_ResultRow]:
@@ -758,6 +831,7 @@ def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None) -> list
             clv=(f"{format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}"
                  + ("*" if few else "")) if pick.clv_pct_checked_at else "—",
             few_books=few,
+            pinnacle=format_pinnacle(pick),
         ))
     return rows
 
@@ -772,7 +846,8 @@ def _headline(summary: dict[str, Any], season: bool = False) -> list[tuple[str, 
         ("Profit/loss", f"{summary['pnl']:+.2f}u{roi}"),
         ("CLV %", f"{format_clv_pct(summary['clv_pct_same_book'])} at our book, "
                   f"{format_clv_pct(summary['clv_pct_consensus'])} vs. median of books"),
-    ]
+    ] + ([("vs. Pinnacle", pinnacle_summary(summary) + ", fair price (0 = break-even)")]
+         if pinnacle_summary(summary) else [])
 
 
 def build_post_mortem_email(
@@ -849,8 +924,9 @@ def build_post_mortem_email(
 
     lines += ["-" * 50, "RESULTS", "-" * 50]
     if rows:
-        header = ["Matchup", "Final", "Pick", "Odds", "Units", "Result", "P/L", "CLV % (book / median)"]
-        cells = [[r.matchup, r.final_short, r.selection, r.odds, r.units, r.result, r.pnl, r.clv] for r in rows]
+        header = ["Matchup", "Final", "Pick", "Odds", "Units", "Result", "P/L", "CLV % (book / median)", "Pinnacle"]
+        cells = [[r.matchup, r.final_short, r.selection, r.odds, r.units, r.result, r.pnl, r.clv, r.pinnacle]
+                 for r in rows]
         widths = [max(len(c[i]) for c in [header] + cells) for i in range(len(header))]
         render = lambda c: "  " + "  ".join(v.ljust(w) for v, w in zip(c, widths)).rstrip()
         lines += [render(header), "  " + "  ".join("-" * w for w in widths)] + [render(c) for c in cells]
@@ -912,6 +988,7 @@ def build_post_mortem_email(
                 f"<td style='{cell}white-space:nowrap;color:{color};font-weight:700;'>{_escape(r.result)}</td>"
                 f"<td style='{cell}white-space:nowrap;color:{color};'>{_escape(r.pnl)}</td>"
                 f"<td style='{cell}white-space:nowrap;'>{_escape(r.clv)}</td>"
+                f"<td style='{cell}white-space:nowrap;color:#666;'>{_escape(r.pinnacle)}</td>"
                 "</tr>"
             )
         note = (f"<div style='font-size:12px;color:#888;margin-top:6px;'>{_escape(few_note)}</div>"
@@ -1123,7 +1200,7 @@ def run_results_job(
     ]
     needs_grading = [p for p in started if p.result is None]
     needs_closing = [p for p in started if p.closing_snapshot_time is None]
-    needs_prices = [p for p in started if p.clv_pct_checked_at is None]
+    needs_prices = [p for p in started if p.clv_pct_checked_at is None or p.pinnacle_checked_at is None]
     games_started = [
         g for w in pending for g in week_games(w)
         if g.commence_time is not None and g.commence_time <= now

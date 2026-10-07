@@ -80,6 +80,12 @@ ADDED_COLUMNS = {
     "play_to_odds": "INTEGER",
     "effort_level": "TEXT",
     "claude_code_version": "TEXT",
+    "pinnacle_price_at_line": "INTEGER",
+    "pinnacle_other_price": "INTEGER",
+    "pinnacle_fair_probability": "REAL",
+    "clv_pct_pinnacle": "REAL",
+    "clv_pct_pinnacle_plain": "REAL",
+    "pinnacle_checked_at": "TEXT",
 }
 
 # Index for common queries
@@ -517,6 +523,8 @@ POST_MORTEM_COLUMNS = {
     "closing_snapshot_time",
     "closing_price_at_line", "clv_pct_same_book", "consensus_price_at_line",
     "clv_pct_consensus", "clv_pct_books", "clv_pct_checked_at",
+    "pinnacle_price_at_line", "pinnacle_other_price", "pinnacle_fair_probability",
+    "clv_pct_pinnacle", "clv_pct_pinnacle_plain", "pinnacle_checked_at",
 }
 
 

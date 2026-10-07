@@ -228,6 +228,7 @@ class OddsClient:
             "timestamp": body.get("timestamp"),
             "previous_timestamp": body.get("previous_timestamp"),
             "next_timestamp": body.get("next_timestamp"),
+            "bookmakers_requested": sorted(target_bookmakers),
             "games": self._filter_bookmakers(body.get("data", []), target_bookmakers),
         }
         logger.info(

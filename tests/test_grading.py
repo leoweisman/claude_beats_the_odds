@@ -464,3 +464,75 @@ def test_format_clv_pct():
     assert format_clv_pct(-0.0455) == "-4.5%"
     assert format_clv_pct(0.0) == "+0.0%"
     assert format_clv_pct(None) == "n/a"
+
+
+class TestPinnacleBenchmark:
+    """Pinnacle's closing price with its margin removed (a yardstick only, never a pick book)."""
+
+    def test_fair_price_clv_on_the_main_line(self):
+        from src.grading import find_benchmark_price
+        # Took Auburn +9.5 at -110; Pinnacle closed Georgia -9.5 -104 / Auburn +9.5 -106
+        game = closing_game({"pinnacle": (-9.5, -104, -106)})
+        result = find_benchmark_price(spread("away", 9.5, odds=-110), [game])
+        assert (result.price, result.other_price) == (-106, -104)
+        fair = (106 / 206) / (106 / 206 + 104 / 204)
+        assert result.fair_probability == pytest.approx(fair, abs=1e-4)
+        assert result.clv_pct == pytest.approx((1 + 100 / 110) * fair - 1, abs=1e-4)   # about -2.5%
+        assert result.clv_pct_plain == pytest.approx((1 + 100 / 110) / (1 + 100 / 106) - 1, abs=1e-4)
+
+    def test_unmoved_coin_flip_line_is_minus_four_and_a_half_percent(self):
+        from src.grading import find_benchmark_price
+        game = closing_game({"pinnacle": (-9.5, -105, -105)})
+        assert find_benchmark_price(spread("away", 9.5, odds=-110), [game]).clv_pct == pytest.approx(-0.0455, abs=1e-4)
+
+    def test_alternate_line_with_both_sides(self):
+        from src.grading import find_benchmark_price
+        main = closing_game({"pinnacle": (-9.5, -105, -105)})
+        alts = {"id": "evt_georgia_auburn", "home_team": "Georgia Bulldogs", "away_team": "Auburn Tigers",
+                "bookmakers": [{"key": "pinnacle", "markets": [{"key": "alternate_spreads", "outcomes": [
+                    {"name": "Auburn Tigers", "price": -122, "point": 10.5},
+                    {"name": "Georgia Bulldogs", "price": 102, "point": -10.5}]}]}]}
+        result = find_benchmark_price(spread("away", 10.5, odds=-110), [main, alts])
+        assert (result.price, result.other_price) == (-122, 102)
+        assert result.clv_pct > 0      # +10.5 -110 beat a fair price of about -117
+
+    def test_totals_and_moneylines(self):
+        from src.grading import find_benchmark_price
+        game = closing_game({}, totals={"pinnacle": (51.5, -108, -102)}, moneylines={"pinnacle": (-400, 320)})
+        under = find_benchmark_price(total("under", 51.5, odds=-105), [game])
+        assert (under.price, under.other_price) == (-102, -108)
+        ml = find_benchmark_price(moneyline("away", 340), [game])
+        assert (ml.price, ml.other_price) == (320, -400)
+
+    def test_nm_when_pinnacle_has_no_price_at_our_line_or_only_one_side(self):
+        from src.grading import find_benchmark_price
+        game = closing_game({"pinnacle": (-9.5, -105, -105), "fanduel": (-10.5, -110, -110)})
+        result = find_benchmark_price(spread("away", 10.5), [game])
+        assert result.clv_pct is None and "no closing price" in result.note
+        one_side = {"id": "evt_georgia_auburn", "home_team": "Georgia Bulldogs", "away_team": "Auburn Tigers",
+                    "bookmakers": [{"key": "pinnacle", "markets": [{"key": "alternate_spreads", "outcomes": [
+                        {"name": "Auburn Tigers", "price": -122, "point": 10.5}]}]}]}
+        result = find_benchmark_price(spread("away", 10.5), [game, one_side])
+        assert result.clv_pct is None and "only one side" in result.note
+
+    def test_pinnacle_never_counts_toward_our_books(self):
+        # Our CLV % and consensus use only our books, even when Pinnacle is in the snapshot
+        game = closing_game({**FIVE_BOOK_SPREADS, "pinnacle": (-12.5, -105, -105)})
+        prices = find_closing_prices(spread("away", 9.5), [game], BOOKS)
+        assert "pinnacle" not in prices.books_used
+        closing = find_closing_lines(spread("away", 10.5), game, BOOKS)
+        assert closing.consensus_closing_line == 9.5
+
+
+def test_pinnacle_is_never_a_pick_book_and_fits_in_one_request():
+    """Pinnacle (not available in NY) must stay out of the pick books, and our books plus
+    Pinnacle must stay within 10 named books, or the closing requests fall back to a region
+    that doesn't include it."""
+    from pathlib import Path
+
+    import yaml
+
+    from src.grading import BENCHMARK_BOOK
+    books = yaml.safe_load((Path(__file__).parent.parent / "config" / "config.example.yaml").read_text())["odds_api"]["bookmakers"]
+    assert BENCHMARK_BOOK not in books
+    assert len(books) + 1 <= 10

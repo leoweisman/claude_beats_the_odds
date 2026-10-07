@@ -172,6 +172,26 @@ class Pick(BaseModel):
         default=None,
         description="When CLV % was worked out (None = not yet; the results job will try)",
     )
+    # --- Pinnacle: a closing benchmark only (never a pick book, never shown to a deep dive) ---
+    pinnacle_price_at_line: Optional[int] = Field(
+        default=None, description="Pinnacle's closing price for the exact bet (same side and line)",
+    )
+    pinnacle_other_price: Optional[int] = Field(
+        default=None, description="Pinnacle's closing price for the other side at the same line",
+    )
+    pinnacle_fair_probability: Optional[float] = Field(
+        default=None, description="Pinnacle's closing win chance for the pick with its margin removed",
+    )
+    clv_pct_pinnacle: Optional[float] = Field(
+        default=None,
+        description="Pick's decimal odds × pinnacle_fair_probability − 1: estimated EV vs. a fair price (0 = break-even)",
+    )
+    clv_pct_pinnacle_plain: Optional[float] = Field(
+        default=None, description="CLV % vs. Pinnacle's closing price as posted (margin left in)",
+    )
+    pinnacle_checked_at: Optional[datetime] = Field(
+        default=None, description="When the Pinnacle comparison was worked out (blank values then mean NM)",
+    )
     # --- Result — filled in post-mortem ---
     home_score: Optional[int] = Field(default=None, description="Final home team score")
     away_score: Optional[int] = Field(default=None, description="Final away team score")

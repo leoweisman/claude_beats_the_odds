@@ -454,3 +454,113 @@ def find_closing_prices(
 def format_clv_pct(value: Optional[float]) -> str:
     """Format a CLV % value for display: '+13.0%' or 'n/a'."""
     return "n/a" if value is None else f"{value * 100:+.1f}%"
+
+
+# ---------------------------------------------------------------------------
+# Pinnacle — a closing benchmark only (the operator's choice, October 2026)
+# ---------------------------------------------------------------------------
+#
+# Pinnacle isn't available in New York, so it is never a pick book and its
+# odds are never shown to a deep dive. It is added only to the closing-odds
+# requests (as one more named book, at no extra cost) and used for one
+# extra, secondary CLV number. Because Pinnacle's margin is smaller than
+# our books', its closing price is first turned into a fair (no-vig) win
+# chance using both sides at the pick's line:
+#
+#     fair chance = this side's implied chance / (both sides' implied chances added)
+#     Pinnacle CLV % = pick's decimal odds × fair chance − 1
+#
+# This is on a different scale from the other CLV % numbers: it estimates
+# the bet's expected value against a fair price, so 0 is break-even and a
+# −110 bet whose line never moved (Pinnacle −105/−105, fair chance 50%)
+# shows about −4.5%. Positive means the pick beat a fair price, margin and
+# all. The plain version (pick price vs. Pinnacle's price, like the other
+# CLV % numbers) is kept alongside it. If Pinnacle had no price at the
+# pick's line (main or alternate), or only one side, both are blank (NM).
+
+BENCHMARK_BOOK = "pinnacle"
+
+
+@dataclass
+class BenchmarkPrice:
+    """Pinnacle's closing prices for a pick's exact bet and the CLV % against its fair price."""
+
+    price: Optional[int] = None            # Pinnacle's closing price for the pick's side and line
+    other_price: Optional[int] = None      # ... and for the other side at the same line
+    fair_probability: Optional[float] = None
+    clv_pct: Optional[float] = None        # vs. the fair price (the reported number)
+    clv_pct_plain: Optional[float] = None  # vs. Pinnacle's price as posted
+    note: str = ""                         # why the number is blank, if it is
+
+
+def _other_side_price(pick: Pick, games: list[Optional[dict[str, Any]]], book: str) -> Optional[int]:
+    """A book's closing price for the opposite side of a pick's bet at the same line."""
+    markets = [MARKET_KEYS.get(pick.bet_type), ALT_MARKET_KEYS.get(pick.bet_type)]
+    for game in games:
+        if not game:
+            continue
+        name = {
+            "home": game.get("away_team", pick.away_team),
+            "away": game.get("home_team", pick.home_team),
+            "over": "Under",
+            "under": "Over",
+        }.get(pick.selection_side or "")
+        # The other team's spread is the same number with the sign flipped; a total keeps its number
+        point = None
+        if pick.bet_type == "spread" and pick.line is not None:
+            point = -pick.line
+        elif pick.bet_type == "total":
+            point = pick.line
+        for bookmaker in game.get("bookmakers", []):
+            if bookmaker.get("key") != book:
+                continue
+            for market in bookmaker.get("markets", []):
+                if market.get("key") not in markets:
+                    continue
+                for outcome in market.get("outcomes", []):
+                    if outcome.get("name") != name or outcome.get("price") is None:
+                        continue
+                    if pick.bet_type == "moneyline" or (
+                        outcome.get("point") is not None and point is not None and float(outcome["point"]) == point
+                    ):
+                        return outcome["price"]
+    return None
+
+
+def find_benchmark_price(
+    pick: Pick,
+    games: list[Optional[dict[str, Any]]],
+    book: str = BENCHMARK_BOOK,
+) -> BenchmarkPrice:
+    """
+    Pinnacle's closing prices for a pick's exact bet (same side, same line)
+    and the pick's CLV % against Pinnacle's fair (no-vig) price.
+
+    Args:
+        pick: The pick.
+        games: The game's dicts from the closing snapshots (main, and
+            alternate lines if they were pulled). None entries are skipped.
+        book: The benchmark book's key.
+
+    Returns:
+        BenchmarkPrice; clv_pct is None (with a note) when it can't be worked out.
+    """
+    result = BenchmarkPrice()
+    if pick.selection_side is None or (pick.bet_type != "moneyline" and pick.line is None):
+        result.note = "pick has no side or line recorded"
+        return result
+    result.price = prices_at_pick_line(pick, games, [book]).get(book)
+    if result.price is None:
+        result.note = "Pinnacle had no closing price at the pick's line"
+        return result
+    result.other_price = _other_side_price(pick, games, book)
+    if result.other_price is None:
+        result.price = None
+        result.note = "Pinnacle had only one side at the pick's line, so its margin can't be removed"
+        return result
+    this_side = american_to_probability(result.price)
+    total = this_side + american_to_probability(result.other_price)
+    result.fair_probability = round(this_side / total, 4)
+    result.clv_pct = round(american_to_decimal(pick.odds) * this_side / total - 1.0, 4)
+    result.clv_pct_plain = round(calculate_price_clv(pick.odds, result.price), 4)
+    return result

@@ -31,7 +31,7 @@ from src.breakdown import breakdown_lines, fair_line_lines, outlier_lines, revie
 from src.review_log import get_reviews
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
-from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, scan_split, summarize
+from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, pinnacle_summary, scan_split, summarize
 
 
 def parse_args() -> argparse.Namespace:
@@ -66,6 +66,7 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
         f"- Profit/loss: {summary['pnl']:+.2f}u on {summary['risked']:g}u risked (ROI {roi})",
         f"- Avg CLV %, same book: {format_clv_pct(summary['clv_pct_same_book'])}",
         f"- Avg CLV %, consensus: {format_clv_pct(summary['clv_pct_consensus'])}",
+        f"- Avg CLV % vs. Pinnacle, fair price (0 = break-even): {pinnacle_summary(summary) or 'n/a'}",
         f"- Avg line move, same book: {_clv_summary(summary, 'same_book')}",
         f"- Avg line move, consensus: {_clv_summary(summary, 'consensus')}",
         "",
@@ -81,8 +82,8 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
         "", "## Week by week", "",
         "Total units and very-high/max picks are shown for information; there is no limit on either.",
         "",
-        "| Week | Picks | Total units | Very-high/max picks | Record | P/L | Consensus CLV % | Consensus line move |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Week | Picks | Total units | Very-high/max picks | Record | P/L | Consensus CLV % | Pinnacle CLV % (fair) | Consensus line move |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for week in sorted({p.week for p in picks}):
         week_summary = summarize([p for p in picks if p.week == week])
@@ -90,7 +91,7 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
             f"| {week} | {week_summary['picks']} | {week_summary['units']:g}u | "
             f"{week_summary['big_picks']} | {week_summary['record']} | "
             f"{week_summary['pnl']:+.2f}u | {format_clv_pct(week_summary['clv_pct_consensus'])} | "
-            f"{_clv_summary(week_summary, 'consensus')} |"
+            f"{pinnacle_summary(week_summary) or 'n/a'} | {_clv_summary(week_summary, 'consensus')} |"
         )
 
     analyzed = get_analyzed_games(sport, season, db_path=db)

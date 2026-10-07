@@ -27,7 +27,7 @@ from src.data_models import Pick
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.pick_logger import get_picks
-from src.results_job import summarize
+from src.results_job import pinnacle_summary, summarize
 
 SPORT = "ncaaf"
 
@@ -40,7 +40,8 @@ def _summary_row(name: str, picks: list[Pick]) -> str:
     s = summarize(picks)
     roi = f"{s['roi_pct']:+.1f}%" if s["roi_pct"] is not None else "n/a"
     return (f"| {name} | {s['picks']} | {s['units']:g}u | {s['record']} | {s['pnl']:+.2f}u | {roi} | "
-            f"{format_clv_pct(s['clv_pct_same_book'])} | {format_clv_pct(s['clv_pct_consensus'])} |")
+            f"{format_clv_pct(s['clv_pct_same_book'])} | {format_clv_pct(s['clv_pct_consensus'])} | "
+            f"{pinnacle_summary(s) or 'n/a'} |")
 
 
 def _pick_text(p: Pick) -> str:
@@ -61,7 +62,8 @@ def build(season: int, week: int | None = None) -> str:
         return "\n".join(lines + ["The Self-Improving arm has no analyzed games yet."])
     control_same = [p for p in picks["control"] if p.week >= first]
 
-    header = ["| Arm | Picks | Units | Record | P/L | ROI | CLV % (book) | CLV % (median) |", "|---|---|---|---|---|---|---|---|"]
+    header = ["| Arm | Picks | Units | Record | P/L | ROI | CLV % (book) | CLV % (median) | Pinnacle (fair) |",
+              "|---|---|---|---|---|---|---|---|---|"]
     lines += [f"## Totals (from Week {first}, when both arms ran)", ""] + header + [
         _summary_row(CONTROL.label, control_same), _summary_row(SELF_IMPROVING.label, picks["self_improving"]), ""]
     lines += ["CLV % is the main measure. With a few dozen picks, record and P/L are mostly luck.", ""]
