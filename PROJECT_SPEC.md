@@ -470,6 +470,12 @@ Ideas discussed and deliberately put off. Kept here so they can be reviewed when
   - *A computed baseline number* from CFBD data (adjusted efficiency to points, plus pace for totals) so the fair line starts from the same reproducible number and the agent focuses on adjustments; reduces run-to-run noise.
   - *Timing:* test how decisions would have scored against Sunday-noon prices (openers are softer; by Tuesday most moves have happened).
   - *Consensus on close calls:* run near-threshold games two or three times and bet only when the runs agree (costs usage).
+- **Alternate lines at the numbers other books post as their main line** (proposed 2026-10-07; **the operator asked for this to be raised again in the first conversation after the Week 6 after-action reviews are done**, to decide if, when and how; target Week 7 or 8). When books disagree on a spread or total (e.g. split between O/U 50 and 50.5), pull each book's alternate-line prices at those numbers only — never numbers no book posts as its main line (no 49.5 or 51 in that example) — so a deep dive can compare, say, 50.5 at Novig with 50 elsewhere. Decisions so far:
+  - *Both arms* (Control and Self-Improving): it changes the prices available, not the analysis — the same reasoning as adding books.
+  - *Pre-pulled, not a tool:* the numbers are known before the deep dive starts, so every deep dive sees the same complete table, saved with the odds snapshot; no agent calls, no extra turns, and the Control keeps the same tools.
+  - *Cost:* live alternate lines are about 1 credit per market per game with the books named (roughly 40 credits a week).
+  - To build: rows in the odds table clearly labeled as alternate lines with a note that they usually carry more vig; both sides at each number; the same price screen and Kalshi fee as main lines; the pick checker must accept alternate-line prices (CLV and grading already handle them); a version tag on the odds table so weeks before and after can be told apart.
+  - To check first (about 2 credits): which of our books post live alternate lines at all — Caesars had none in the historical data, and if Novig has none much of the benefit goes. Kalshi's off-market main lines (e.g. +13.5 when others are +12.5) would trigger extra pulls under this rule; that's intended.
 
 ## Development Phases
 
