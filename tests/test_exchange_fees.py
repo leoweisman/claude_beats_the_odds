@@ -91,3 +91,46 @@ def test_real_prices_are_kept(key, prices):
 def test_the_screen_reads_kalshis_quoted_price_not_the_after_fee_one():
     book = apply_exchange_fees(_book("kalshi", "h2h", 4800, -5500))   # quoted -5500 is past the limit
     assert screen_prices(book)["markets"] == []
+
+
+def _alt(key, market, outcomes):
+    return {"key": key, "markets": [{"key": market, "outcomes": [
+        {"name": n, "point": pt, "price": pr} for n, pt, pr in outcomes]}]}
+
+
+def test_alternate_totals_are_screened_one_line_at_a_time():
+    # Novig's real Iowa/Washington ladder: one empty far line must not sink Under 41.5
+    book = _alt("novig", "alternate_totals", [
+        ("Over", 34.5, -100000), ("Under", 34.5, 199),     # empty: dropped
+        ("Over", 41.5, 108), ("Under", 41.5, -113),        # real: kept
+        ("Over", 63.5, 6000), ("Under", 63.5, -9000),      # past 2¢/98¢: dropped
+    ])
+    screened = screen_prices(book)
+    kept = screened["markets"][0]["outcomes"]
+    assert [(o["name"], o["point"], o["price"]) for o in kept] == [("Over", 41.5, 108), ("Under", 41.5, -113)]
+    assert [d["outcomes"][0]["point"] for d in screened["dropped_markets"]] == [34.5, 63.5]
+
+
+def test_alternate_spreads_pair_each_team_with_the_other_side():
+    book = _alt("novig", "alternate_spreads", [
+        ("Indiana Hoosiers", -7.5, -117), ("Nebraska Cornhuskers", 7.5, 113),     # one line
+        ("Indiana Hoosiers", 7.5, -900), ("Nebraska Cornhuskers", -7.5, 809),     # the other way round
+        ("Indiana Hoosiers", -20.5, 400),                                         # no partner: dropped
+    ])
+    screened = screen_prices(book)
+    kept = {(o["name"], o["point"]) for o in screened["markets"][0]["outcomes"]}
+    assert kept == {("Indiana Hoosiers", -7.5), ("Nebraska Cornhuskers", 7.5),
+                    ("Indiana Hoosiers", 7.5), ("Nebraska Cornhuskers", -7.5)}
+    assert len(screened["dropped_markets"]) == 1 and "one side" in screened["dropped_markets"][0]["reason"]
+
+
+def test_a_sportsbook_alternate_market_loses_only_its_empty_lines():
+    book = _alt("draftkings", "alternate_totals", [("Over", 40.5, -110), ("Under", 40.5, -110),
+                                                  ("Over", 30.5, -100000), ("Under", 30.5, 900)])
+    screened = screen_prices(book)
+    assert [o["point"] for o in screened["markets"][0]["outcomes"]] == [40.5, 40.5]
+
+
+def test_an_alternate_market_with_no_good_line_is_removed():
+    book = _alt("novig", "alternate_totals", [("Over", 70.5, -100000), ("Under", 70.5, 9000)])
+    assert screen_prices(book)["markets"] == []

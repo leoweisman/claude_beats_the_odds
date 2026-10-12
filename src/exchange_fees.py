@@ -29,6 +29,13 @@ the book's `dropped_markets` with the reason:
     books mean the price says nothing about the real odds; a market with
     only one side; or two sides adding to more than 15% vig, which is an
     empty order book rather than a market.
+
+Alternate-line markets (alternate_spreads, alternate_totals) hold every
+line a book offers, often 50 or more prices, so they are judged one line
+at a time: each line's pair of prices (Over/Under at the same total, or the
+two teams at +X/-X) gets the checks above on its own, and only the lines
+that fail are dropped. Judging the whole market at once threw away every
+good line whenever one far-off line was empty (fixed October 2026).
 """
 
 import math
@@ -97,18 +104,53 @@ def _problem(bookmaker_key: str, market: dict) -> str:
     return ""
 
 
+def _line_pairs(market: dict) -> list[list[dict]]:
+    """
+    An alternate-line market's outcomes grouped into lines: Over/Under at the
+    same total, or each team's +X with the other team's -X. A price with no
+    partner forms a line of one (which the exchange check then drops).
+    """
+    names = sorted({o.get("name", "") for o in market.get("outcomes", [])})
+    groups: dict[object, list[dict]] = {}
+    for outcome in market.get("outcomes", []):
+        point = outcome.get("point")
+        if market.get("key") == "alternate_spreads" and isinstance(point, (int, float)) and names:
+            key = point if outcome.get("name") == names[0] else -point    # +X on one team pairs with -X on the other
+        else:
+            key = point
+        groups.setdefault(key, []).append(outcome)
+    return list(groups.values())
+
+
+def _snapshot(outcomes: list[dict]) -> list[dict]:
+    return [{k: o.get(k) for k in ("name", "point", "price")} for o in outcomes]
+
+
 def screen_prices(bookmaker: dict) -> dict:
     """
     One bookmaker's odds with unusable markets removed (see the module notes).
-    Each removed market is recorded in `dropped_markets` with its prices and
-    the reason. A book with nothing wrong comes back unchanged.
+    Each removed market (or, in an alternate-line market, each removed line)
+    is recorded in `dropped_markets` with its prices and the reason. A book
+    with nothing wrong comes back unchanged.
     """
+    book = bookmaker.get("key", "")
     keep, dropped = [], []
     for market in bookmaker.get("markets", []):
-        reason = _problem(bookmaker.get("key", ""), market)
+        if str(market.get("key", "")).startswith("alternate_"):
+            good = []
+            for line in _line_pairs(market):
+                reason = _problem(book, dict(market, outcomes=line))
+                if reason:
+                    dropped.append({"market": market.get("key"), "reason": reason, "outcomes": _snapshot(line)})
+                else:
+                    good.extend(line)
+            if good:
+                keep.append(dict(market, outcomes=good))
+            continue
+        reason = _problem(book, market)
         if reason:
             dropped.append({"market": market.get("key"), "reason": reason,
-                            "outcomes": [{k: o.get(k) for k in ("name", "point", "price")} for o in market.get("outcomes", [])]})
+                            "outcomes": _snapshot(market.get("outcomes", []))})
         else:
             keep.append(market)
     if not dropped:
