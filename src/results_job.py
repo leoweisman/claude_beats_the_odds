@@ -54,6 +54,7 @@ from src.grading import (
 from src.odds_client import CLOSING_SNAPSHOTS_DIR, OddsAPIError, OddsClient
 from src.pick_logger import get_deep_dive_games, get_picks, update_pick_post_mortem
 from src.results_scorer import calculate_pnl
+from src.schedule_check import earlier_espn_kickoffs
 from src.team_names import match_strength
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,14 @@ def _has_benchmark(snapshot: dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 # Grading
 # ---------------------------------------------------------------------------
+
+def closing_kickoff(game_id: str, listed: datetime, kickoffs: dict[str, datetime] | None) -> datetime:
+    """
+    When to take a game's closing line: the listed kickoff, or ESPN's if ESPN
+    has the game starting earlier (see schedule_check.earlier_espn_kickoffs).
+    """
+    return (kickoffs or {}).get(game_id, listed)
+
 
 def apply_grade(pick: Pick, home_score: int, away_score: int, db_path: Path | None = None) -> str:
     """
@@ -217,6 +226,8 @@ def fetch_closing_lines(
     snapshots: dict[datetime, list[dict]] | None = None,
     also_games: dict[datetime, set[str]] | None = None,
     reuse_dir: Path | None = None,
+    kickoffs: dict[str, datetime] | None = None,
+    redo: set[str] | None = None,
 ) -> dict[str, str]:
     """
     Record closing lines and both CLV values for picks whose games have kicked off.
@@ -232,13 +243,17 @@ def fetch_closing_lines(
         now: Current time.
         db_path: Optional override for database path.
         snapshots: If given, each snapshot's games are added to it under
-            the kickoff time, so the CLV % step can reuse them.
+            the closing kickoff time, so the CLV % step can reuse them.
         also_games: Analyzed games (by kickoff) still needing closing lines.
             Where one shares a kickoff with a pick, it is added to the same
             call with all three main markets, so it needs no call of its own.
         reuse_dir: If given (the Self-Improving arm), a closing snapshot already
             saved there that has every pick's game and market is used instead
             of a new pull.
+        kickoffs: Games whose closing line is taken at ESPN's (earlier)
+            kickoff instead of the listed one, by game ID.
+        redo: Pick IDs whose closing lines are taken again even though some
+            were recorded (--recheck-clv: their snapshot came after the real kickoff).
 
     Returns:
         {pick_id: reason} for each pick whose closing lines could NOT be recorded.
@@ -246,14 +261,14 @@ def fetch_closing_lines(
     problems: dict[str, str] = {}
     by_kickoff: dict[datetime, list[Pick]] = {}
     for pick in picks:
-        if pick.closing_snapshot_time is not None:
+        if pick.closing_snapshot_time is not None and pick.pick_id not in (redo or set()):
             continue
         if pick.commence_time is None or pick.selection_side is None:
             problems[pick.pick_id] = "no kickoff time or side recorded, so closing lines can't be looked up"
             continue
         if pick.commence_time > now:
             continue
-        by_kickoff.setdefault(pick.commence_time, []).append(pick)
+        by_kickoff.setdefault(closing_kickoff(pick.game_id, pick.commence_time, kickoffs), []).append(pick)
 
     for kickoff, group in sorted(by_kickoff.items()):
         sport = group[0].sport
@@ -392,6 +407,8 @@ def fetch_closing_prices(
     db_path: Path | None = None,
     snapshots: dict[datetime, list[dict]] | None = None,
     closing_dir: Path | None = None,
+    kickoffs: dict[str, datetime] | None = None,
+    recheck: bool = False,
 ) -> dict[str, str]:
     """
     Record CLV % (and the Pinnacle comparison) for picks whose closing lines are already in.
@@ -412,6 +429,9 @@ def fetch_closing_prices(
         db_path: Optional override for database path.
         snapshots: Main closing snapshots already pulled this run, by kickoff.
         closing_dir: Where saved closing snapshots are (default data/odds_snapshots/closing/).
+        kickoffs: Games whose close is taken at ESPN's earlier kickoff, by game ID.
+        recheck: Work CLV % and Pinnacle out again even where already recorded
+            (post_mortem.py --recheck-clv, after a fix to how closing prices are read).
 
     Returns:
         {pick_id: reason} for each pick whose CLV % could NOT be worked out this run.
@@ -424,9 +444,11 @@ def fetch_closing_prices(
     for pick in picks:
         if pick.closing_snapshot_time is None or pick.commence_time is None:
             continue
+        if recheck:
+            pick = pick.model_copy(update={"clv_pct_checked_at": None, "pinnacle_checked_at": None})
         if pick.clv_pct_checked_at is not None and pick.pinnacle_checked_at is not None:
             continue
-        by_kickoff.setdefault(pick.commence_time, []).append(pick)
+        by_kickoff.setdefault(closing_kickoff(pick.game_id, pick.commence_time, kickoffs), []).append(pick)
 
     for kickoff, group in sorted(by_kickoff.items()):
         try:
@@ -512,6 +534,8 @@ def fill_game_results(
     snapshots: dict[datetime, list[dict]] | None = None,
     snapshot_times: dict[datetime, datetime] | None = None,
     reuse_dir: Path | None = None,
+    kickoffs: dict[str, datetime] | None = None,
+    redo_games: set[str] | None = None,
 ) -> list[str]:
     """
     Fill in the closing lines and final score for analyzed games (passes included).
@@ -536,8 +560,9 @@ def fill_game_results(
 
     by_kickoff: dict[datetime, list[AnalyzedGame]] = {}
     for game in games:
-        if game.closing_snapshot_time is None and game.commence_time is not None and game.commence_time <= now:
-            by_kickoff.setdefault(game.commence_time, []).append(game)
+        needs = game.closing_snapshot_time is None or game.game_id in (redo_games or set())
+        if needs and game.commence_time is not None and game.commence_time <= now:
+            by_kickoff.setdefault(closing_kickoff(game.game_id, game.commence_time, kickoffs), []).append(game)
 
     for kickoff, group in sorted(by_kickoff.items()):
         cached = {g.get("id"): g for g in snapshots.get(kickoff, [])}
@@ -1132,6 +1157,8 @@ def run_results_job(
     arm_label: str = "",
     show_scan: bool = True,
     reuse_saved_closing: bool = False,
+    kickoff_check=None,
+    recheck_clv: bool = False,
 ) -> JobReport:
     """
     Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
@@ -1162,6 +1189,13 @@ def run_results_job(
         show_scan: False for the Self-Improving arm (no scan section).
         reuse_saved_closing: The Self-Improving arm: use closing snapshots the
             Control's run already saved instead of buying them again.
+        kickoff_check: Finds games ESPN has kicking off earlier than listed
+            (default: schedule_check.earlier_espn_kickoffs; tests pass a fake).
+        recheck_clv: Work out CLV % and the Pinnacle comparison again for
+            every started pick in the week(s) processed, even where already
+            recorded, and take closing lines again where the recorded snapshot
+            came after ESPN's kickoff (post_mortem.py --recheck-clv, after a
+            fix to how closing prices are read). Only post-mortem fields change.
 
     Returns:
         JobReport.
@@ -1176,7 +1210,7 @@ def run_results_job(
     weeks = sorted({p.week for p in season_picks} | {g.week for g in season_games})
     if only_week is not None:
         weeks = [w for w in weeks if w == only_week]
-    pending = [w for w in weeks if resend or not post_mortem_sent(sport, w, season, results_dir)]
+    pending = [w for w in weeks if resend or recheck_clv or not post_mortem_sent(sport, w, season, results_dir)]
     if not weeks:
         report.message = "Nothing to do: no picks or analyzed games are recorded for this season yet."
         return report
@@ -1208,6 +1242,30 @@ def run_results_job(
     games_need_scores = [g for g in games_started if g.home_score is None and now - g.commence_time <= SCORES_WINDOW]
     games_need_closing = [g for g in games_started if g.closing_snapshot_time is None]
 
+    # Kickoff times checked against ESPN, so a listed time that's too late
+    # doesn't turn the "closing" line into a live in-game price
+    kickoffs: dict[str, datetime] = {}
+    if recheck_clv:
+        needs_prices = list(started)
+    if needs_closing or needs_prices or games_need_closing:
+        to_check = {p.game_id: (p.game_id, p.home_team, p.away_team, p.commence_time) for p in needs_closing + needs_prices}
+        to_check.update({g.game_id: (g.game_id, g.home_team, g.away_team, g.commence_time)
+                         for g in games_need_closing + (games_started if recheck_clv else [])})
+        kickoffs, kickoff_warning = (kickoff_check or earlier_espn_kickoffs)(list(to_check.values()))
+        if kickoff_warning:
+            logger.warning("%s The listed kickoff times are used.", kickoff_warning)
+
+    # --recheck-clv: closing lines recorded from a snapshot taken after the real kickoff are taken again
+    redo_closing: set[str] = set()
+    redo_games: set[str] = set()
+    if recheck_clv:
+        redo_closing = {p.pick_id for p in started if p.game_id in kickoffs and p.closing_snapshot_time is not None
+                        and p.closing_snapshot_time > kickoffs[p.game_id]}
+        redo_games = {g.game_id for g in games_started if g.game_id in kickoffs and g.closing_snapshot_time is not None
+                      and g.closing_snapshot_time > kickoffs[g.game_id]}
+        needs_closing = needs_closing + [p for p in started if p.pick_id in redo_closing]
+        games_need_closing = games_need_closing + [g for g in games_started if g.game_id in redo_games]
+
     # One scores pull covers every pending week
     events: list[dict[str, Any]] = []
     scores_error = ""
@@ -1226,7 +1284,7 @@ def run_results_job(
         also_games: dict[datetime, set[str]] = {}
         for game in games_need_closing:
             if game.week == week:
-                also_games.setdefault(game.commence_time, set()).add(game.game_id)
+                also_games.setdefault(closing_kickoff(game.game_id, game.commence_time, kickoffs), set()).add(game.game_id)
 
         if scores_error:
             grade_reasons = {p.pick_id: scores_error for p in picks if p.result is None}
@@ -1241,6 +1299,7 @@ def run_results_job(
                 picks, client, get_bookmakers(config), now, db_path,
                 snapshots=snapshots, also_games=also_games,
                 reuse_dir=(closing_dir or CLOSING_SNAPSHOTS_DIR) if reuse_saved_closing else None,
+                kickoffs=kickoffs, redo=redo_closing,
             )
 
         price_problems: dict[str, str] = {}
@@ -1249,14 +1308,14 @@ def run_results_job(
             price_problems = fetch_closing_prices(
                 week_picks(week),  # reloaded: CLV % needs the closing lines just recorded
                 client, get_bookmakers(config), now, db_path,
-                snapshots=snapshots, closing_dir=closing_dir,
+                snapshots=snapshots, closing_dir=closing_dir, kickoffs=kickoffs, recheck=recheck_clv,
             )
 
         # Closing lines and scores for every analyzed game, passes included (best effort)
         if any(g.week == week for g in games_need_closing + games_need_scores):
             report.api_calls_made = True
             snapshot_times = {
-                p.commence_time: p.closing_snapshot_time
+                closing_kickoff(p.game_id, p.commence_time, kickoffs): p.closing_snapshot_time
                 for p in week_picks(week) if p.closing_snapshot_time is not None
             }
             fill_game_results(
@@ -1264,6 +1323,7 @@ def run_results_job(
                 [] if scores_error else events, now, db_path,
                 snapshots=snapshots, snapshot_times=snapshot_times,
                 reuse_dir=(closing_dir or CLOSING_SNAPSHOTS_DIR) if reuse_saved_closing else None,
+                kickoffs=kickoffs, redo_games=redo_games,
             )
 
         if not picks:

@@ -28,6 +28,9 @@ Usage:
   # See what would happen without changing the database or sending email
   python scripts/post_mortem.py --dry-run
 
+  # Work a week's CLV % out again after a fix (prints before/after; add --dry-run to preview)
+  python scripts/post_mortem.py --week 6 --recheck-clv --no-email
+
   # One week only, re-sending its email (e.g. after grading a game by hand)
   python scripts/post_mortem.py --week 5 --resend
 
@@ -55,7 +58,10 @@ from src.exports import write_exports
 from src.notifier import send_email
 from src.odds_client import OddsClient
 from src.arms import get_arm
-from src.results_job import mark_post_mortem_sent, run_results_job, summarize
+from src.grading import format_clv_pct
+from src.pick_logger import get_picks
+from src.results_job import (format_pinnacle, mark_post_mortem_sent, pinnacle_summary,
+                             run_results_job, summarize)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -84,6 +90,8 @@ def parse_args() -> argparse.Namespace:
                         help="Work on a temporary copy of the database and print the email instead of sending")
     parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
                         help="Which arm of the experiment (default: control)")
+    parser.add_argument("--recheck-clv", action="store_true",
+                        help="Work out a week's CLV %% and Pinnacle numbers again (needs --week; prints before/after)")
     # Kept so the command in older notes still works; closing lines are always fetched
     parser.add_argument("--with-clv", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args()
@@ -105,6 +113,20 @@ def send_error_email(config: dict, error: str, label: str = "Control", flag: str
         logger.error("Could not send the error email either: %s", e)
 
 
+def print_recheck(before: dict, after: list) -> None:
+    """--recheck-clv: each pick's CLV % (book / median / Pinnacle fair) before and after."""
+    def three(p) -> str:
+        return f"{format_clv_pct(p.clv_pct_same_book):>7} / {format_clv_pct(p.clv_pct_consensus):>7} / {format_pinnacle(p):>6}"
+    print("\n  CLV % recheck — book / median / Pinnacle fair")
+    for p in sorted(after, key=lambda x: x.commence_time.isoformat() if x.commence_time else ""):
+        old = before.get(p.pick_id)
+        mark = "" if old is not None and three(old) == three(p) else "  <- changed"
+        print(f"    {p.selection[:30]:30s} {three(old) if old else '':>28}  ->  {three(p)}{mark}")
+    week = summarize(after)
+    print(f"    Week (weighted by units): CLV % {format_clv_pct(week['clv_pct_same_book'])} at our book / "
+          f"{format_clv_pct(week['clv_pct_consensus'])} median; vs. Pinnacle {pinnacle_summary(week) or 'n/a'}")
+
+
 def main() -> int:
     args = parse_args()
 
@@ -115,6 +137,9 @@ def main() -> int:
         return 1
 
     season = args.season or config.get("season", {}).get("year") or datetime.now(timezone.utc).year
+    if args.recheck_clv and args.week is None:
+        print("\nERROR: --recheck-clv needs --week (e.g. --week 6).")
+        return 1
     client = OddsClient(config)
     arm = get_arm(args.arm)
     flag = "" if arm.is_control else f" --arm {arm.key}"
@@ -138,6 +163,8 @@ def main() -> int:
             shutil.copy(marker, results_dir / marker.name)
         print(f"\n  DRY RUN ({arm.label}) — using a temporary copy of the database; no email will be sent.")
 
+    before = {p.pick_id: p for p in get_picks(sport=args.sport, season=season, week=args.week, db_path=db_path)} \
+        if args.recheck_clv else {}
     try:
         report = run_results_job(
             sport=args.sport,
@@ -154,6 +181,7 @@ def main() -> int:
             arm_label=arm.label,
             show_scan=arm.is_control,
             reuse_saved_closing=not arm.is_control,
+            recheck_clv=args.recheck_clv,
         )
     except Exception as e:
         logger.exception("Results job failed")
@@ -165,6 +193,9 @@ def main() -> int:
         print(f"\n  Database backed up to {report.backup_path}")
     if report.message:
         print(f"\n  {report.message}")
+
+    if args.recheck_clv:
+        print_recheck(before, get_picks(sport=args.sport, season=season, week=args.week, db_path=db_path))
 
     credits = client.get_remaining_credits()
     if credits is not None:

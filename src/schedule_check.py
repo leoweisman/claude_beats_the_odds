@@ -99,36 +99,97 @@ def fetch_espn_games(now: datetime | None = None) -> list[dict[str, Any]]:
     games = []
     day = first_day
     while day < last_day:
-        response = requests.get(
-            ESPN_SCOREBOARD_URL,
-            params={"dates": day.strftime("%Y%m%d"), "groups": "80", "limit": 300},
-            timeout=30,
-        )
-        response.raise_for_status()
-        for event in response.json().get("events", []):
-            teams = {}
-            competition = (event.get("competitions") or [{}])[0]
-            for competitor in competition.get("competitors", []):
-                team = competitor.get("team", {})
-                location = team.get("location", "")
-                location = ESPN_LOCATION_ALIASES.get(location, location)
-                teams[competitor.get("homeAway")] = {
-                    "name": f"{location} {team.get('name', '')}".strip(),
-                    "location": location,
-                    "mascot": team.get("name", ""),
-                    "conference_id": str(team.get("conferenceId", "") or ""),
-                }
-            kickoff = _parse_time(event.get("date", ""))
-            if "home" in teams and "away" in teams and kickoff is not None:
-                games.append({
-                    "home": teams["home"],
-                    "away": teams["away"],
-                    "kickoff": kickoff,
-                    "neutral_site": competition.get("neutralSite"),
-                    "conference_game": competition.get("conferenceCompetition"),
-                })
+        games.extend(fetch_espn_day(day))
         day += timedelta(days=1)
     return games
+
+
+def fetch_espn_day(day) -> list[dict[str, Any]]:
+    """
+    One day's FBS games from ESPN's scoreboard (an Eastern-time date), in the
+    form fetch_espn_games returns.
+
+    Raises:
+        requests.exceptions.RequestException or ValueError if ESPN can't be read.
+    """
+    games = []
+    response = requests.get(
+        ESPN_SCOREBOARD_URL,
+        params={"dates": day.strftime("%Y%m%d"), "groups": "80", "limit": 300},
+        timeout=30,
+    )
+    response.raise_for_status()
+    for event in response.json().get("events", []):
+        teams = {}
+        competition = (event.get("competitions") or [{}])[0]
+        for competitor in competition.get("competitors", []):
+            team = competitor.get("team", {})
+            location = team.get("location", "")
+            location = ESPN_LOCATION_ALIASES.get(location, location)
+            teams[competitor.get("homeAway")] = {
+                "name": f"{location} {team.get('name', '')}".strip(),
+                "location": location,
+                "mascot": team.get("name", ""),
+                "conference_id": str(team.get("conferenceId", "") or ""),
+            }
+        kickoff = _parse_time(event.get("date", ""))
+        if "home" in teams and "away" in teams and kickoff is not None:
+            games.append({
+                "home": teams["home"],
+                "away": teams["away"],
+                "kickoff": kickoff,
+                "neutral_site": competition.get("neutralSite"),
+                "conference_game": competition.get("conferenceCompetition"),
+            })
+    return games
+
+
+def earlier_espn_kickoffs(
+    games: list[tuple[str, str, str, datetime]],
+    fetch_day=None,
+) -> tuple[dict[str, datetime], str]:
+    """
+    Games that ESPN says kicked off EARLIER than The-Odds-API's listed time.
+
+    The closing line is the snapshot at kickoff, so a listed kickoff that is
+    too late means the "closing" odds are really live in-game odds (Kansas at
+    Utah, Week 6 2026: listed 10:15 PM ET, kicked off 8:00 PM). The results
+    job uses the ESPN time for those games. A later ESPN time (a delay) is
+    ignored: taking the close a little early does no harm. Never raises.
+
+    Args:
+        games: (game_id, home_team, away_team, listed kickoff) for each game.
+        fetch_day: One day's ESPN games (tests pass a fake).
+
+    Returns:
+        ({game_id: ESPN kickoff} for games ESPN has more than 15 minutes
+        earlier, warning). The warning says why ESPN couldn't be read, if so;
+        the listed times are then used.
+    """
+    fetch_day = fetch_day or fetch_espn_day
+    days = sorted({d for _, _, _, listed in games
+                   for d in (listed.astimezone(EASTERN).date(), listed.astimezone(EASTERN).date() - timedelta(days=1))})
+    espn: list[dict[str, Any]] = []
+    try:
+        for day in days:
+            espn.extend(fetch_day(day))
+    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+        warning = f"ESPN's schedule could not be read to check kickoff times ({type(e).__name__}: {e})."
+        logger.warning(warning)
+        return {}, warning
+
+    earlier: dict[str, datetime] = {}
+    for game_id, home, away, listed in games:
+        for g in espn:
+            if (team_matches(g["home"], home) and team_matches(g["away"], away)
+                    and abs(g["kickoff"] - listed) <= timedelta(hours=12)):
+                if listed - g["kickoff"] > KICKOFF_TOLERANCE:
+                    earlier[game_id] = g["kickoff"]
+                    logger.warning("%s at %s: ESPN kickoff %s is earlier than the odds data's %s; "
+                                   "the closing line is taken at ESPN's time", away, home,
+                                   _format_time(g["kickoff"]), _format_time(listed))
+                break
+    return earlier, ""
 
 
 def check_ranked_schedule(

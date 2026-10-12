@@ -721,3 +721,94 @@ class TestPinnacle:
         summary = summarize(picks)
         assert summary["clv_pct_pinnacle"] == -0.02
         assert (summary["pinnacle_picks"], summary["clv_pct_picks"]) == (1, 2)
+
+
+class TestKickoffCheck:
+    """A listed kickoff that's too late would make the 'closing' line a live in-game price."""
+
+    def test_closing_line_taken_at_espns_earlier_kickoff(self, env):
+        env.log()
+        early = KICKOFF - timedelta(hours=2)
+        seen = []
+        def check(games):
+            seen.extend(games)
+            return {"evt_georgia_auburn": early}, ""
+        client = FakeClient(scores=[GEORGIA_FINAL])
+        env.run(client, SATURDAY_NIGHT, kickoff_check=check)
+
+        assert seen[0][:3] == ("evt_georgia_auburn", "Georgia Bulldogs", "Auburn Tigers")
+        assert client.historical_calls[0]["when"] == early
+        assert client.event_calls[0]["when"] == early
+        assert env.picks()[0].closing_snapshot_time == early - timedelta(minutes=3)
+
+    def test_espn_unreadable_means_the_listed_time(self, env):
+        env.log()
+        client = FakeClient(scores=[GEORGIA_FINAL])
+        env.run(client, SATURDAY_NIGHT, kickoff_check=lambda games: ({}, "ESPN down"))
+        assert client.historical_calls[0]["when"] == KICKOFF
+
+
+def test_earlier_espn_kickoffs_matches_teams_and_ignores_delays():
+    from src.schedule_check import earlier_espn_kickoffs
+    team = lambda loc, mascot: {"name": f"{loc} {mascot}", "location": loc, "mascot": mascot}
+    listed = datetime(2026, 10, 11, 2, 15, tzinfo=timezone.utc)          # 10:15 PM ET
+    espn = [
+        {"home": team("Utah", "Utes"), "away": team("Kansas", "Jayhawks"),
+         "kickoff": datetime(2026, 10, 11, 0, 0, tzinfo=timezone.utc)},  # really 8:00 PM ET
+        {"home": team("Fresno State", "Bulldogs"), "away": team("Boise State", "Broncos"),
+         "kickoff": datetime(2026, 10, 11, 2, 45, tzinfo=timezone.utc)}, # later: ignored
+    ]
+    days = []
+    def fetch_day(day):
+        days.append(day)
+        return espn if len(days) == 1 else []
+    games = [("ku", "Utah Utes", "Kansas Jayhawks", listed),
+             ("fresno", "Fresno State Bulldogs", "Boise State Broncos", listed)]
+    earlier, warning = earlier_espn_kickoffs(games, fetch_day=fetch_day)
+    assert earlier == {"ku": datetime(2026, 10, 11, 0, 0, tzinfo=timezone.utc)} and warning == ""
+    assert len(days) == 2                                                # the listed ET date and the day before
+
+    import requests
+    def broken(day):
+        raise requests.exceptions.Timeout("slow")
+    assert earlier_espn_kickoffs(games, fetch_day=broken)[0] == {}
+
+
+class TestRecheckClv:
+    """post_mortem.py --recheck-clv: CLV % worked out again after a fix; only post-mortem fields change."""
+
+    def graded_week(self, env, closing_time=KICKOFF - timedelta(minutes=3)):
+        pick = env.log()
+        update_pick_post_mortem(pick.pick_id, db_path=env.db, result="win", pnl_units=0.9091,
+                                home_score=31, away_score=24, closing_line=9.5, closing_odds=-110,
+                                closing_snapshot_time=closing_time, closing_price_at_line=None,
+                                clv_pct_same_book=None, consensus_price_at_line=-140.0, clv_pct_consensus=-0.2,
+                                clv_pct_books=1, clv_pct_checked_at=SATURDAY_NIGHT, pinnacle_checked_at=SATURDAY_NIGHT)
+        mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.results)
+        return pick
+
+    def test_recheck_recomputes_already_recorded_clv(self, env):
+        pick = self.graded_week(env)
+        client = FakeClient()
+        env.run(client, SUNDAY_NIGHT, only_week=5, recheck_clv=True)
+        after = env.picks()[0]
+        assert after.clv_pct_same_book == pytest.approx(0.0606, abs=1e-4) and after.clv_pct_books == 4
+        assert after.clv_pct_checked_at == SUNDAY_NIGHT
+        # The decision is untouched, and the closing lines weren't taken again (snapshot was before kickoff)
+        assert (after.selection, after.odds, after.line, after.unit_size) == (pick.selection, pick.odds, pick.line, pick.unit_size)
+        assert after.closing_snapshot_time == KICKOFF - timedelta(minutes=3)
+
+    def test_without_recheck_a_sent_week_is_left_alone(self, env):
+        self.graded_week(env)
+        client = FakeClient()
+        env.run(client, SUNDAY_NIGHT)
+        assert client.historical_calls == [] and env.picks()[0].clv_pct_same_book is None
+
+    def test_a_close_taken_after_the_real_kickoff_is_taken_again(self, env):
+        self.graded_week(env, closing_time=KICKOFF - timedelta(minutes=3))
+        early = KICKOFF - timedelta(hours=2)
+        client = FakeClient()
+        env.run(client, SUNDAY_NIGHT, only_week=5, recheck_clv=True,
+                kickoff_check=lambda games: ({"evt_georgia_auburn": early}, ""))
+        assert client.historical_calls[0]["when"] == early
+        assert env.picks()[0].closing_snapshot_time == early - timedelta(minutes=3)
