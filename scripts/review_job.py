@@ -6,8 +6,12 @@ Reviews every graded pick (win, loss or push) that hasn't been reviewed
 yet: was the analysis sound, or was something missed or misjudged? Uses
 CollegeFootballData.com for what happened in each game. Scheduled Sunday
 10:00 AM ET, with a Monday 10:00 AM run for anything graded late; both do
-nothing if no graded pick is waiting. No email: read the weekly file in
+nothing if no graded pick is waiting. The reviews are also written to
 data/reviews/ (and the season report).
+
+Once that week's results email has gone out, the new reviews are emailed
+(a separate "Reviews" email per arm; src/review_email.py). Reviews made
+before the results email are held for the next run.
 
 Reviews are never given to the deep dives that make future picks.
 
@@ -17,6 +21,8 @@ Usage:
   python scripts/review_job.py --week 5 --rerun        # review a week's picks again (old reviews kept)
   python scripts/review_job.py --dry-run               # temporary copy of the database; files to a temp folder
   python scripts/review_job.py --arm self_improving    # the Self-Improving arm's picks (same reviewer)
+  python scripts/review_job.py --email-only            # just send any review email that is due
+  python scripts/review_job.py --email-only --dry-run  # print it instead
 """
 
 import argparse
@@ -36,6 +42,7 @@ from src.claude_runner import DEFAULT_MODEL, find_claude
 from src.config_loader import load_config
 from src.exports import write_exports
 from src.arms import get_arm
+from src.review_email import send_review_emails
 from src.review_job import run_review_job
 
 logging.basicConfig(
@@ -56,8 +63,12 @@ def main() -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
     parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
                         help="Which arm's picks to review (default: control)")
+    parser.add_argument("--email-only", action="store_true",
+                        help="Send any review email that is due, without reviewing anything")
     args = parser.parse_args()
     arm = get_arm(args.arm)
+    if args.email_only:
+        return email_only(args, arm)
 
     load_env_file()
     try:
@@ -92,6 +103,9 @@ def main() -> int:
 
     print(f"\n  {report.message}")
     if report.nothing_to_do:
+        # Reviews held back on an earlier run (results email not out yet) can go now
+        if not args.dry_run:
+            email_reviews(config, season, args, arm)
         if temp_dir:
             shutil.rmtree(temp_dir, ignore_errors=True)
         return 0
@@ -109,7 +123,35 @@ def main() -> int:
             write_exports(args.sport, season, db_path, None if arm.is_control else arm.exports_dir)
         except Exception as e:
             logger.warning("CSV exports were not updated: %s", e)
+        email_reviews(config, season, args, arm)
+    else:
+        send_review_emails(config, season, args.sport, arm.label, db_path, arm.results_dir,
+                           week=args.week, dry_run=True)
     print("\nDone.")
+    return 0
+
+
+def email_reviews(config: dict, season: int, args: argparse.Namespace, arm) -> None:
+    """Send the review email(s) for anything not emailed yet. A failure never fails the job."""
+    try:
+        for message in send_review_emails(config, season, args.sport, arm.label, arm.db_path, arm.results_dir,
+                                          week=args.week):
+            print(f"  {message}")
+    except Exception as e:
+        logger.exception("Review email failed")
+        print(f"  ! The review email was not sent ({type(e).__name__}: {e}). "
+              f"Send it by hand: python scripts/review_job.py --arm {arm.key} --email-only")
+
+
+def email_only(args: argparse.Namespace, arm) -> int:
+    """--email-only: send any review email that is due, without reviewing anything."""
+    load_env_file()
+    config = load_config()
+    season = args.season or config.get("season", {}).get("year") or datetime.now(timezone.utc).year
+    messages = send_review_emails(config, season, args.sport, arm.label, arm.db_path, arm.results_dir,
+                                  week=args.week, dry_run=args.dry_run)
+    for message in messages or ["No review email is due (everything has been emailed already)."]:
+        print(f"  {message}")
     return 0
 
 

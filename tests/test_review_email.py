@@ -1,0 +1,102 @@
+"""Tests for the after-action review email. No email is really sent."""
+
+import json
+
+from src.review_email import send_review_emails
+from src.review_log import get_reviews
+from src.results_job import mark_post_mortem_sent
+from tests.test_review_job import GOOD, FakeRunner, env  # noqa: F401 (env is a fixture)
+
+
+class FakeSender:
+    def __init__(self):
+        self.sent = []
+
+    def __call__(self, subject, text, html, config):
+        self.sent.append((subject, text, html))
+        return True
+
+
+def _send(env, sender, **kw):
+    return send_review_emails({}, 2026, arm_label="Self-Improving", db_path=env.db,
+                              results_dir=env.tmp / "results", sender=sender, **kw)
+
+
+def _week6(env, **kw):
+    return env.graded(week=6, **kw)
+
+
+def test_sent_once_after_the_results_email(env):
+    _week6(env, result="loss")
+    _week6(env, game_id="g2", result="win")
+    env.run()
+    sender = FakeSender()
+
+    held = _send(env, sender)
+    assert sender.sent == [] and "held until that week's results email" in held[0]
+
+    mark_post_mortem_sent("ncaaf", 6, 2026, {}, env.tmp / "results")
+    messages = _send(env, sender)
+    assert len(sender.sent) == 1 and "review email sent" in messages[0]
+    subject, text, html = sender.sent[0]
+    assert subject.startswith("[CFB Self-Improving] Reviews — Week 6, 2026: 2 pick(s) — 2 variance")
+    assert "A sound bet that lost by an ordinary margin." in text and "CLV was +6%" in text
+    assert "+5.0% at its book / +6.0% vs median" in text
+    assert "<b>variance</b>" in html
+
+    assert _send(env, sender) == [] and len(sender.sent) == 1        # nothing twice
+    marker = json.loads((env.tmp / "results" / "ncaaf_week_6_2026_reviews_emailed.json").read_text())
+    assert len(marker["sends"][0]["reviews"]) == 2
+
+
+def test_a_later_review_goes_in_its_own_email(env):
+    _week6(env)
+    env.run()
+    mark_post_mortem_sent("ncaaf", 6, 2026, {}, env.tmp / "results")
+    sender = FakeSender()
+    _send(env, sender)
+    _week6(env, game_id="g2", result="win")                      # graded late (Monday)
+    env.run()
+    _send(env, sender)
+    assert len(sender.sent) == 2
+    assert sender.sent[1][0].startswith("[CFB Self-Improving] Reviews (more) — Week 6, 2026: 1 pick(s)")
+
+
+def test_a_rerun_review_is_emailed_again(env):
+    pick = _week6(env)
+    env.run()
+    mark_post_mortem_sent("ncaaf", 6, 2026, {}, env.tmp / "results")
+    sender = FakeSender()
+    _send(env, sender)
+    env.run(runner=FakeRunner(GOOD.replace("variance", "misjudged")), rerun=True)
+    assert get_reviews(db_path=env.db)[pick.pick_id].verdict == "misjudged"
+    _send(env, sender)
+    assert len(sender.sent) == 2 and "1 misjudged" in sender.sent[1][0]
+
+
+def test_weeks_before_week_6_2026_are_never_emailed(env):
+    env.graded()                                                 # make_pick's default week (5)
+    env.run()
+    mark_post_mortem_sent("ncaaf", 5, 2026, {}, env.tmp / "results")
+    sender = FakeSender()
+    assert _send(env, sender) == [] and sender.sent == []
+
+
+def test_dry_run_prints_and_records_nothing(env, capsys):
+    _week6(env)
+    env.run()
+    mark_post_mortem_sent("ncaaf", 6, 2026, {}, env.tmp / "results")
+    sender = FakeSender()
+    messages = _send(env, sender, dry_run=True)
+    assert sender.sent == [] and "dry run" in messages[0]
+    assert "Subject: [CFB Self-Improving] Reviews" in capsys.readouterr().out
+    assert not (env.tmp / "results" / "ncaaf_week_6_2026_reviews_emailed.json").exists()
+
+
+def test_email_turned_off_records_nothing(env):
+    _week6(env)
+    env.run()
+    mark_post_mortem_sent("ncaaf", 6, 2026, {}, env.tmp / "results")
+    messages = _send(env, lambda *a: False)
+    assert "turned off" in messages[0]
+    assert not (env.tmp / "results" / "ncaaf_week_6_2026_reviews_emailed.json").exists()
