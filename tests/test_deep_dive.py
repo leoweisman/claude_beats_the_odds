@@ -225,3 +225,10 @@ def test_effort_is_requested_and_recorded_on_picks(tmp_path):
     result, mocked = dive(run, tmp_path=tmp_path)
     assert mocked.call_args.kwargs["effort"] == "xhigh"
     assert (result.picks[0].effort_level, result.picks[0].claude_code_version) == ("xhigh", "2.1.288")
+
+
+def test_the_exact_prompt_is_saved_next_to_the_transcript(tmp_path):
+    _, mocked = dive(claude(PASS_BLOCK), tmp_path=tmp_path, prompt="THE FULL PROMPT")
+    saved = list(tmp_path.glob("*_auburn_tigers_at_georgia_bulldogs_prompt.md"))
+    assert len(saved) == 1 and saved[0].read_text() == "THE FULL PROMPT"
+    assert mocked.call_args.args[0] == "THE FULL PROMPT"          # the prompt itself is unchanged

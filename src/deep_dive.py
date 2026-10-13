@@ -232,6 +232,13 @@ def run_deep_dive(
             mcp_config=mcp_config,
         )
 
+    # Keep the exact prompt the deep dive was given (for prompt-size tracking: scripts/token_usage.py)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{stamp}_{slug}_prompt.md").write_text(prompt)
+    except OSError as e:
+        logger.warning("Could not save the prompt text: %s", e)
+
     logger.info("Deep dive: %s", label)
     run = attempt(1, prompt)
     result = DeepDiveResult(game=game, run=run, scan_flagged=scan_flagged)
