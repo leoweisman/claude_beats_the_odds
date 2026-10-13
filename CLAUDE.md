@@ -214,6 +214,9 @@ python scripts/grade_pick.py --arm self_improving --team "Iowa" --home-score 20 
 
 # The two arms side by side (no API calls); CLV % is the main measure
 python scripts/compare_arms.py
+
+# Prompt size, context and token use of each deep dive (no API calls; prompts saved from Week 7, 2026)
+python scripts/token_usage.py --week 7 --arm self_improving
 ```
 
 The weekly job signs in to Claude with the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`; see `.env.example`). Headless runs may use web search and web fetch only (Self-Improving deep dives also get the read-only CFBD lookup tool). Job logs are in `logs/`.
