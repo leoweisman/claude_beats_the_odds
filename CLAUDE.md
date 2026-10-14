@@ -215,6 +215,12 @@ python scripts/grade_pick.py --arm self_improving --team "Iowa" --home-score 20 
 # The two arms side by side (no API calls); CLV % is the main measure
 python scripts/compare_arms.py
 
+# Current CLV of upcoming picks, both arms listed separately: what CLV % (book / median) and the Pinnacle
+# fair number would be if each game kicked off now. Nothing is logged or saved; 3 credits plus 1 per
+# game and market whose alternate lines are needed (--no-alternates: 3 flat)
+python scripts/current_clv.py
+python scripts/current_clv.py --arm self_improving --week 7
+
 # Prompt size, context and token use of each deep dive (no API calls; prompts saved from Week 7, 2026)
 python scripts/token_usage.py --week 7 --arm self_improving
 ```
