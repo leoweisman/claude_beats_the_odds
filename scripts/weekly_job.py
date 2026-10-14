@@ -53,6 +53,7 @@ from src.pick_logger import DB_PATH, get_latest_session, get_picks
 from src.arms import CONTROL
 from src.game_log import get_analyzed_games
 from src.weekly_job import SPORT, WeeklyJobError, current_week, run_weekly_job
+from src.line_path import checkpoint_before_run
 
 logging.basicConfig(
     level=logging.INFO,
@@ -187,6 +188,12 @@ def main() -> int:
             skip = {g.game_id for g in get_analyzed_games(SPORT, season, week, db_path)
                     if g.pull_timing == "standard"}
             print(f"  RETRY — {len(skip)} game(s) already have a completed deep dive and are skipped.")
+        if not args.dry_run and as_of is None and not args.retry:
+            # The line path's pick-moment checkpoint: our books plus Pinnacle, in a separate
+            # request saved only for the line path (never shown to the deep dives)
+            line_week = args.week if args.week is not None else current_week(config)
+            line_season = args.season or config.get("season", {}).get("year")
+            print(f"  {checkpoint_before_run(client, config, line_week, line_season, 'tue_pull')}")
         report = run_weekly_job(
             config,
             client,

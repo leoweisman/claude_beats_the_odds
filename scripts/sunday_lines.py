@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.config_loader import load_config
 from src.odds_client import OddsClient
 from src.self_improving.sunday_lines import buy_missed_sunday_lines, load_sunday_snapshot, pull_sunday_lines
+from src.line_path import checkpoint_before_run
 from src.weekly_job import current_week
 
 logging.basicConfig(
@@ -57,6 +58,10 @@ def main() -> int:
     week = args.week if args.week is not None else current_week(config, now)
     season = args.season or config.get("season", {}).get("year") or now.year
     client = OddsClient(config)
+    if not args.historical:
+        # The line path's Sunday-noon checkpoint: every game at our books plus Pinnacle, a separate
+        # request saved only for the line path (never shown to the deep dives)
+        print(f"\n  {checkpoint_before_run(client, config, week, season, 'sun_noon', now)}")
 
     existing = load_sunday_snapshot(week, season)
     if existing is not None and not args.historical:

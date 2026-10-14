@@ -21,8 +21,14 @@ Self-Improving arm (from Week 6, 2026):
   Reviews           Sun & Mon 10:15 AM    scripts/review_job.py --arm self_improving
   Lessons           Monday 12:00 PM       scripts/si_rebuild_lessons.py
 
+Both arms (the line path, from Week 7, 2026):
+
+  Line checkpoints  Wed, Thu & Fri 9:00 PM  scripts/line_path.py
+
 The Self-Improving results run 15 minutes after the Control's so they can
-reuse the closing odds the Control's run saved.
+reuse the closing odds the Control's run saved. The line checkpoints are
+odds pulls for measuring CLV through the week (never shown to a deep dive);
+a missed one is bought afterwards by the results job.
 
 The Tuesday run comes after both the AP poll (Sunday) and the CFP rankings
 (Tuesday evening). Its deep dives may defer a decision that depends on
@@ -179,6 +185,16 @@ JOBS = [
         "args": [],
         "when": [{"Weekday": 1, "Hour": 12, "Minute": 0}],
         "log": "self_improving_lessons.log",
+    },
+    # ---- Both arms ----
+    {
+        "label": "com.cfbagent.line-checkpoints",
+        "description": "Line path: odds checkpoint for both arms' picks — Wednesday, Thursday and Friday 9:00 PM",
+        "script": "line_path.py",
+        "args": [],
+        "when": [{"Weekday": 3, "Hour": 21, "Minute": 0}, {"Weekday": 4, "Hour": 21, "Minute": 0},
+                 {"Weekday": 5, "Hour": 21, "Minute": 0}],
+        "log": "line_checkpoints.log",
     },
 ]
 

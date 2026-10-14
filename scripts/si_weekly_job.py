@@ -43,6 +43,7 @@ from src.odds_client import OddsClient
 from src.pick_logger import get_picks
 from src.self_improving.weekly import SIPaths, default_paths, run_si_weekly_job
 from src.weekly_job import SPORT, WeeklyJobError, current_week
+from src.line_path import checkpoint_before_run
 
 logging.basicConfig(
     level=logging.INFO,
@@ -123,6 +124,12 @@ def main() -> int:
             skip = {g.game_id for g in get_analyzed_games(SPORT, season, week, paths.db_path)
                     if g.pull_timing == "standard"}
             print(f"  RETRY — {len(skip)} game(s) already have a completed deep dive and are skipped.")
+        if not args.dry_run and as_of is None and not args.retry:
+            # The line path's pick-moment checkpoint: our books plus Pinnacle, in a separate
+            # request saved only for the line path (never shown to the deep dives)
+            line_week = args.week if args.week is not None else current_week(config)
+            line_season = args.season or config.get("season", {}).get("year")
+            print(f"  {checkpoint_before_run(client, config, line_week, line_season, 'tue_pull')}")
         report = run_si_weekly_job(
             config, client, cfbd=cfbd, week=args.week, season=args.season, now=as_of, model=args.model,
             claude_path=claude_path, max_deep_dives=args.max_deep_dives, paths=paths, skip_game_ids=skip,

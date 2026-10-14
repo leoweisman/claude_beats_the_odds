@@ -42,7 +42,8 @@ from src.followup_job import run_followup_job
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
 from src.pick_logger import DB_PATH, PICKS_DIR
-from src.weekly_job import SPORT, WeeklyJobError
+from src.line_path import checkpoint_before_run, followup_will_run
+from src.weekly_job import SPORT, WeeklyJobError, current_week
 
 logging.basicConfig(
     level=logging.INFO,
@@ -107,6 +108,12 @@ def main() -> int:
     try:
         as_of = datetime.fromisoformat(args.as_of) if args.as_of else None
         claude_path = find_claude(config.get("claude", {}).get("path", "")) or ""
+        if not args.dry_run and as_of is None:
+            line_week = args.week if args.week is not None else current_week(config)
+            line_season = args.season or config.get("season", {}).get("year")
+            if followup_will_run(line_week, line_season):
+                # The line path's pick-moment checkpoint for follow-up picks (never shown to the deep dives)
+                print(f"  {checkpoint_before_run(client, config, line_week, line_season, 'thu_pull')}")
         report = run_followup_job(
             config, client, week=args.week, season=args.season, now=as_of, model=args.model,
             claude_path=claude_path, db_path=db_path, picks_dir=picks_dir, save_dir=save_dir, rerun=args.rerun,

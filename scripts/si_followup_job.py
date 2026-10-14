@@ -35,7 +35,8 @@ from src.exports import write_exports
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
 from src.self_improving.weekly import SIPaths, default_paths, run_si_followup_job
-from src.weekly_job import SPORT, WeeklyJobError
+from src.line_path import checkpoint_before_run, followup_will_run
+from src.weekly_job import SPORT, WeeklyJobError, current_week
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,9 +80,16 @@ def main() -> int:
         paths = SIPaths(root=temp_dir)
         print(f"\n  DRY RUN — everything goes to {temp_dir}; no email will be sent.")
 
+    client = OddsClient(config)
+    if not args.dry_run and not args.as_of:
+        line_week = args.week if args.week is not None else current_week(config)
+        line_season = args.season or config.get("season", {}).get("year")
+        if followup_will_run(line_week, line_season):
+            # The line path's pick-moment checkpoint for follow-up picks (never shown to the deep dives)
+            print(f"  {checkpoint_before_run(client, config, line_week, line_season, 'thu_pull')}")
     try:
         report = run_si_followup_job(
-            config, OddsClient(config), cfbd=CFBDClient(cache_dir=SI_CFBD_CACHE_DIR), week=args.week,
+            config, client, cfbd=CFBDClient(cache_dir=SI_CFBD_CACHE_DIR), week=args.week,
             season=args.season, now=datetime.fromisoformat(args.as_of) if args.as_of else None, model=args.model,
             claude_path=find_claude(config.get("claude", {}).get("path", "")) or "", paths=paths, rerun=args.rerun,
         )
