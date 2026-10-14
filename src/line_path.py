@@ -1,0 +1,799 @@
+"""
+Line path — CFB Betting Analysis Agent
+
+How each pick's price compared with the market at fixed moments through the
+week, not just at the pick and at kickoff (the operator's design, October
+2026). Each moment is a "checkpoint": one odds pull of every game, at all
+our books plus Pinnacle, saved under data/odds_snapshots/line_path/.
+
+  Checkpoint   When (Eastern)                     How
+  sun_noon     Sunday 12:00 PM                    live, with the Sunday-lines job
+  sun_9pm      Sunday 9:00 PM                     bought afterwards (historical)
+  mon_9pm      Monday 9:00 PM                     bought afterwards (historical)
+  tue_pull     the moment of the Tuesday pull     live, just before each weekly run
+  wed_9pm      Wednesday 9:00 PM                  live (scheduled job)
+  thu_pull     the moment of the Thursday pull    live, only if something was deferred
+  thu_9pm      Thursday 9:00 PM                   live (scheduled job)
+  fri_9pm      Friday 9:00 PM                     live (scheduled job)
+  (close)      kickoff                            the results job, as before
+
+A live checkpoint that was missed (laptop asleep, a failed pull) is bought
+from the historical endpoint by the results job, at the checkpoint's time.
+Alternate lines are added for every game where some book (or Pinnacle) is
+on a different number from a pick, so each pick is priced at its own line:
+live (1 credit per market) when the picks are known at the time, otherwise
+bought afterwards (10 credits per market).
+
+For each pick and checkpoint before its kickoff, the same CLV % numbers the
+results job works out at the close are worked out against that moment's
+prices (book, median, Pinnacle fair). Rising left to right means the market
+moved toward our side. Before the pick that means the price had been better
+earlier; after the pick it means the market came to us. The values are kept
+in each arm's own database (table clv_path), written only by this module.
+
+PINNACLE IS NEVER SHOWN TO A DEEP DIVE. These pulls are separate requests,
+saved only in the line_path folder, which no deep-dive code reads.
+
+Also here: the analysis-free benchmark. At the Tuesday pull, every in-scope
+bet where a NY book's price beat Pinnacle's fair price at the same line, and
+how those bets did at the close (CLV vs. Pinnacle fair, median) and on the
+scoreboard: a price-shopping baseline the analysis has to beat.
+"""
+
+import json
+import logging
+import sqlite3
+import statistics
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+from src.config_loader import PROJECT_ROOT, get_bookmakers
+from src.data_models import AnalyzedGame, Pick
+from src.game_context import short_selection
+from src.game_filter import EASTERN
+from src.game_log import get_analyzed_games
+from src.grading import (
+    ALT_MARKET_KEYS,
+    BENCHMARK_BOOK,
+    GradingError,
+    american_to_decimal,
+    american_to_probability,
+    find_benchmark_price,
+    find_closing_prices,
+    grade_pick,
+    needs_alternate_lines,
+)
+from src.odds_client import CLOSING_SNAPSHOTS_DIR
+from src.pick_logger import get_picks
+from src.results_job import closing_books
+from src.results_scorer import calculate_pnl
+
+logger = logging.getLogger(__name__)
+
+LINE_PATH_DIR = PROJECT_ROOT / "data" / "odds_snapshots" / "line_path"
+
+# The first week with line-path data (Weeks 6 and 7 were bought afterwards)
+FIRST_WEEK = {2026: 6}
+
+# (key, short name for tables), in time order
+CHECKPOINTS = [
+    ("sun_noon", "Sun noon"),
+    ("sun_9pm", "Sun 9p"),
+    ("mon_9pm", "Mon 9p"),
+    ("tue_pull", "Tue"),
+    ("wed_9pm", "Wed 9p"),
+    ("thu_pull", "Thu f/u"),
+    ("thu_9pm", "Thu 9p"),
+    ("fri_9pm", "Fri 9p"),
+]
+CHECKPOINT_NAMES = dict(CHECKPOINTS)
+
+# Fixed checkpoints: (days after the week's Sunday, Eastern time)
+_FIXED = {
+    "sun_noon": (0, time(12, 0)),
+    "sun_9pm": (0, time(21, 0)),
+    "mon_9pm": (1, time(21, 0)),
+    "wed_9pm": (3, time(21, 0)),
+    "thu_9pm": (4, time(21, 0)),
+    "fri_9pm": (5, time(21, 0)),
+}
+# The scheduled live job counts as "on time" this long after its checkpoint;
+# later than that (the Mac woke up late) it leaves the checkpoint to be bought
+# afterwards at the right time
+LIVE_WINDOW = timedelta(minutes=90)
+# A live checkpoint's alternate lines are pulled live only this soon after it
+_LIVE_ALT_WINDOW = timedelta(minutes=20)
+
+SPORT = "ncaaf"
+
+CREATE_TABLE = """
+CREATE TABLE IF NOT EXISTS clv_path (
+    pick_id TEXT NOT NULL,
+    checkpoint TEXT NOT NULL,
+    as_of TEXT NOT NULL,
+    source TEXT NOT NULL,
+    price_at_book INTEGER,
+    clv_pct_same_book REAL,
+    consensus_price REAL,
+    clv_pct_consensus REAL,
+    books INTEGER,
+    pinnacle_price INTEGER,
+    pinnacle_other INTEGER,
+    clv_pct_pinnacle REAL,
+    note TEXT,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (pick_id, checkpoint)
+)
+"""
+
+
+# ---------------------------------------------------------------------------
+# When each checkpoint is
+# ---------------------------------------------------------------------------
+
+def week_sunday(config: dict, week: int) -> date:
+    """The Sunday that starts a football week (week 0's Saturday is season.week_0_start)."""
+    saturday = date.fromisoformat(str(config["season"]["week_0_start"])) + timedelta(days=7 * week)
+    return saturday - timedelta(days=6)
+
+
+def _pull_time(week: int, season: int, db_paths: Iterable[Path | None], timing: str) -> Optional[datetime]:
+    """When a weekly run (timing 'standard') or follow-up ('followup') pulled its odds, from its game records."""
+    times = [
+        g.market_snapshot_time for db in db_paths for g in get_analyzed_games(SPORT, season, week, db)
+        if g.pull_timing == timing and g.market_snapshot_time is not None
+    ]
+    if not times:
+        return None
+    return min(t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in times)
+
+
+def checkpoint_time(label: str, week: int, season: int, config: dict,
+                    db_paths: Iterable[Path | None] = (None,)) -> Optional[datetime]:
+    """
+    When a checkpoint is (timezone-aware), or None if it doesn't apply this
+    week (thu_pull when nothing was deferred).
+    """
+    sunday = week_sunday(config, week)
+    if label in _FIXED:
+        days, clock = _FIXED[label]
+        return datetime.combine(sunday + timedelta(days=days), clock, tzinfo=EASTERN)
+    db_paths = list(db_paths)
+    if label == "tue_pull":
+        return (_pull_time(week, season, db_paths, "standard")
+                or datetime.combine(sunday + timedelta(days=2), time(23, 0), tzinfo=EASTERN))
+    if label == "thu_pull":
+        return _pull_time(week, season, db_paths, "followup")
+    raise ValueError(f"Unknown checkpoint '{label}'")
+
+
+def live_label_for(now: datetime, config: dict) -> Optional[tuple[int, str]]:
+    """
+    For the scheduled Wednesday/Thursday/Friday job: (week, checkpoint) when
+    `now` is within LIVE_WINDOW after that day's 9 PM checkpoint, else None.
+    """
+    local = now.astimezone(EASTERN)
+    label = {2: "wed_9pm", 3: "thu_9pm", 4: "fri_9pm"}.get(local.weekday())   # Monday = 0
+    if label is None:
+        return None
+    week_zero = date.fromisoformat(str(config["season"]["week_0_start"]))
+    saturday = local.date() + timedelta(days=(5 - local.weekday()) % 7)
+    week = max(0, (saturday - week_zero).days // 7)
+    due = datetime.combine(local.date(), time(21, 0), tzinfo=EASTERN)
+    return (week, label) if due <= now <= due + LIVE_WINDOW else None
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint files
+# ---------------------------------------------------------------------------
+
+def checkpoint_path(week: int, season: int, label: str, directory: Path | None = None) -> Path:
+    return (directory or LINE_PATH_DIR) / f"{SPORT}_{season}_week_{week}_{label}.json"
+
+
+def load_checkpoint(week: int, season: int, label: str, directory: Path | None = None) -> Optional[dict[str, Any]]:
+    """A saved checkpoint ({'as_of': datetime, 'source', 'games', 'alternates', 'alt_markets'}), or None."""
+    path = checkpoint_path(week, season, label, directory)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+        data["as_of"] = datetime.fromisoformat(str(data["as_of"]).replace("Z", "+00:00"))
+    except (OSError, ValueError, KeyError) as e:
+        logger.warning("Unreadable line-path checkpoint %s: %s", path.name, e)
+        return None
+    data.setdefault("alternates", {})
+    data.setdefault("alt_markets", {})
+    return data
+
+
+def save_checkpoint(data: dict[str, Any], directory: Path | None = None) -> Path:
+    path = checkpoint_path(data["week"], data["season"], data["label"], directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(data, as_of=data["as_of"].astimezone(timezone.utc).isoformat())
+    path.write_text(json.dumps(payload, indent=2, default=str))
+    return path
+
+
+def _new_checkpoint(week: int, season: int, label: str, as_of: datetime, source: str,
+                    games: list[dict], books: list[str]) -> dict[str, Any]:
+    return {
+        "sport": SPORT, "season": season, "week": week, "label": label,
+        "as_of": as_of, "source": source,            # 'live' or 'historical'
+        "bookmakers_requested": books,
+        "games": games,
+        "alternates": {},                            # game_id -> [game dicts with alternate markets]
+        "alt_markets": {},                           # game_id -> markets already pulled
+    }
+
+
+def week_picks(week: int, season: int, db_paths: Iterable[Path | None]) -> list[Pick]:
+    """Every arm's picks for a week (a pick both arms made appears once per arm)."""
+    return [p for db in db_paths for p in get_picks(sport=SPORT, season=season, week=week, db_path=db)]
+
+
+def _needed_alternates(data: dict[str, Any], picks: list[Pick], books: list[str]) -> dict[str, list[str]]:
+    """Alternate markets still to pull: games where some book is off a pick's number, for picks open at the checkpoint."""
+    games = {g.get("id"): g for g in data["games"]}
+    needed: dict[str, set[str]] = {}
+    for pick in picks:
+        if pick.commence_time is None or pick.commence_time <= data["as_of"]:
+            continue
+        if needs_alternate_lines(pick, games.get(pick.game_id), books):
+            market = ALT_MARKET_KEYS[pick.bet_type]
+            if market not in data["alt_markets"].get(pick.game_id, []):
+                needed.setdefault(pick.game_id, set()).add(market)
+    return {gid: sorted(markets) for gid, markets in needed.items()}
+
+
+def _add_alternates(client, data: dict[str, Any], picks: list[Pick], books: list[str], live: bool) -> int:
+    """Pull the alternate lines the picks need into a checkpoint. Returns the number of markets pulled."""
+    pulled = 0
+    for game_id, markets in _needed_alternates(data, picks, books).items():
+        if live:
+            game = client.fetch_event_odds(SPORT, game_id, markets, bookmakers=books)
+        else:
+            game = client.fetch_historical_event_odds(SPORT, game_id, data["as_of"], markets,
+                                                      bookmakers=books, save_snapshot=False).get("game")
+        data["alt_markets"].setdefault(game_id, []).extend(markets)   # recorded even if empty: not bought twice
+        pulled += len(markets)
+        if game:
+            data["alternates"].setdefault(game_id, []).append(game)
+    return pulled
+
+
+def take_live_checkpoint(client, config: dict, week: int, season: int, label: str,
+                         db_paths: Iterable[Path | None] = (None,), now: datetime | None = None,
+                         directory: Path | None = None) -> str:
+    """
+    Take a checkpoint now: every game at our books plus Pinnacle (3 credits),
+    and live alternate lines for the picks already logged that need them
+    (1 credit per market). Does nothing if this checkpoint already exists.
+
+    Returns:
+        A one-line message for the job's log.
+    """
+    if load_checkpoint(week, season, label, directory) is not None:
+        return f"Line-path checkpoint {label} (Week {week}) already taken; nothing pulled."
+    now = now or datetime.now(timezone.utc)
+    books = closing_books(get_bookmakers(config))
+    games = client.fetch_odds(SPORT, bookmakers=books, save_snapshot=False)
+    data = _new_checkpoint(week, season, label, now, "live", games, books)
+    markets = _add_alternates(client, data, week_picks(week, season, db_paths), books, live=True)
+    path = save_checkpoint(data, directory)
+    return (f"Line-path checkpoint {label} (Week {week}) taken live: {len(games)} games"
+            + (f", alternate lines for {markets} market(s)" if markets else "") + f". Saved to {path.name}.")
+
+
+# ---------------------------------------------------------------------------
+# Filling gaps afterwards (the results job)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FillReport:
+    boards_bought: int = 0
+    alt_markets_bought: int = 0
+    estimated_credits: int = 0
+    messages: list[str] = field(default_factory=list)
+
+
+def fill_week(client, config: dict, week: int, season: int, db_paths: Iterable[Path | None],
+              now: datetime | None = None, estimate: bool = False, directory: Path | None = None) -> FillReport:
+    """
+    Make the week's line path complete: buy any checkpoint that is missing
+    (30 credits each) and any alternate lines the picks still need (10 credits
+    per market). Only checkpoints that are past and come before at least one
+    pick's kickoff are filled. Files that exist are never pulled again.
+
+    Args:
+        estimate: Count what would be bought (and the credits) without buying.
+    """
+    now = now or datetime.now(timezone.utc)
+    db_paths = list(db_paths)
+    report = FillReport()
+    if week < FIRST_WEEK.get(season, 0):
+        return report
+    picks = week_picks(week, season, db_paths)
+    if not picks:
+        return report
+    books = closing_books(get_bookmakers(config))
+    for label, _ in CHECKPOINTS:
+        when = checkpoint_time(label, week, season, config, db_paths)
+        if when is None or when > now:
+            continue
+        open_picks = [p for p in picks if p.commence_time is not None and p.commence_time > when]
+        if not open_picks:
+            continue
+        data = load_checkpoint(week, season, label, directory)
+        if data is None:
+            report.boards_bought += 1
+            report.estimated_credits += 30
+            if estimate:
+                markets = {(p.game_id, p.bet_type) for p in open_picks if p.bet_type in ALT_MARKET_KEYS}
+                report.estimated_credits += 10 * len(markets)    # at most; usually fewer are needed
+                report.messages.append(f"{label}: would buy the board and up to {len(markets)} alternate market(s)")
+                continue
+            result = client.fetch_historical_odds(SPORT, when, bookmakers=books, save_snapshot=False)
+            taken = datetime.fromisoformat(str(result.get("timestamp") or when.isoformat()).replace("Z", "+00:00"))
+            data = _new_checkpoint(week, season, label, taken, "historical", result.get("games", []), books)
+            report.messages.append(f"{label}: bought the board ({taken.astimezone(EASTERN):%a %-I:%M %p} ET)")
+        needed = _needed_alternates(data, open_picks, books)
+        if estimate:
+            count = sum(len(m) for m in needed.values())
+            if count:
+                report.estimated_credits += 10 * count
+                report.messages.append(f"{label}: would buy {count} alternate market(s)")
+            continue
+        live = data["source"] == "live" and now - data["as_of"] <= _LIVE_ALT_WINDOW
+        markets = _add_alternates(client, data, open_picks, books, live=live)
+        if markets:
+            report.alt_markets_bought += markets
+            report.estimated_credits += markets * (1 if live else 10)
+            report.messages.append(f"{label}: added alternate lines for {markets} market(s)")
+        save_checkpoint(data, directory)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Each pick's CLV at each checkpoint
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PathRow:
+    pick_id: str
+    checkpoint: str
+    as_of: datetime
+    source: str
+    price_at_book: Optional[int] = None
+    clv_pct_same_book: Optional[float] = None
+    consensus_price: Optional[float] = None
+    clv_pct_consensus: Optional[float] = None
+    books: int = 0
+    pinnacle_price: Optional[int] = None
+    pinnacle_other: Optional[int] = None
+    clv_pct_pinnacle: Optional[float] = None
+    note: str = ""
+
+
+def pick_moment(pick: Pick) -> str:
+    """The checkpoint that is the moment the pick was made."""
+    return "thu_pull" if pick.pull_timing == "followup" else "tue_pull"
+
+
+def path_rows(picks: list[Pick], checkpoints: dict[str, dict[str, Any]], config: dict) -> list[PathRow]:
+    """Each pick's CLV % numbers at every checkpoint that came before its kickoff."""
+    books = get_bookmakers(config)
+    rows = []
+    for label, _ in CHECKPOINTS:
+        data = checkpoints.get(label)
+        if data is None:
+            continue
+        games = {g.get("id"): g for g in data["games"]}
+        for pick in picks:
+            if pick.commence_time is None or pick.commence_time <= data["as_of"]:
+                continue
+            row = PathRow(pick.pick_id, label, data["as_of"], data["source"])
+            game = games.get(pick.game_id)
+            if game is None:
+                row.note = "game not on the board"
+                rows.append(row)
+                continue
+            snapshot = [game, *data["alternates"].get(pick.game_id, [])]
+            prices = find_closing_prices(pick, snapshot, books)
+            bench = find_benchmark_price(pick, snapshot)
+            row.price_at_book, row.clv_pct_same_book = prices.same_book_price, prices.clv_pct_same_book
+            row.consensus_price, row.clv_pct_consensus = prices.consensus_price, prices.clv_pct_consensus
+            row.books = len(prices.books_used)
+            row.pinnacle_price, row.pinnacle_other = bench.price, bench.other_price
+            row.clv_pct_pinnacle = None if bench.clv_pct is None else round(bench.clv_pct, 4)
+            row.note = "; ".join(prices.notes + ([bench.note] if bench.note else []))
+            rows.append(row)
+    return rows
+
+
+def _connect(db_path: Path | None) -> sqlite3.Connection:
+    from src.pick_logger import DB_PATH
+    path = db_path or DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(CREATE_TABLE)
+    return conn
+
+
+def store_rows(rows: list[PathRow], db_path: Path | None = None) -> None:
+    """Save path rows (worked out from the saved checkpoints, so re-working them replaces the old ones)."""
+    if not rows:
+        return
+    stamp = datetime.now(timezone.utc).isoformat()
+    with _connect(db_path) as conn:
+        for r in rows:
+            values = asdict(r)
+            values["as_of"] = r.as_of.astimezone(timezone.utc).isoformat()
+            values["computed_at"] = stamp
+            conn.execute(
+                f"INSERT OR REPLACE INTO clv_path ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                list(values.values()),
+            )
+
+
+def get_path(db_path: Path | None = None, pick_ids: Iterable[str] | None = None) -> dict[str, dict[str, PathRow]]:
+    """Saved path rows: {pick_id: {checkpoint: PathRow}}."""
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT * FROM clv_path").fetchall()
+    wanted = set(pick_ids) if pick_ids is not None else None
+    out: dict[str, dict[str, PathRow]] = {}
+    for row in rows:
+        if wanted is not None and row["pick_id"] not in wanted:
+            continue
+        values = {k: row[k] for k in row.keys() if k != "computed_at"}
+        values["as_of"] = datetime.fromisoformat(values["as_of"])
+        values["note"] = values["note"] or ""
+        out.setdefault(row["pick_id"], {})[row["checkpoint"]] = PathRow(**values)
+    return out
+
+
+def update_arm(week: int, season: int, config: dict, db_path: Path | None = None,
+               directory: Path | None = None) -> int:
+    """Work out and save one arm's path rows for a week from the saved checkpoints. Returns how many."""
+    picks = get_picks(sport=SPORT, season=season, week=week, db_path=db_path)
+    checkpoints = {label: data for label, _ in CHECKPOINTS
+                   if (data := load_checkpoint(week, season, label, directory)) is not None}
+    rows = path_rows(picks, checkpoints, config)
+    store_rows(rows, db_path)
+    return len(rows)
+
+
+# ---------------------------------------------------------------------------
+# Summaries for the results email and season report
+# ---------------------------------------------------------------------------
+
+def _pct(value: Optional[float]) -> str:
+    return "NM" if value is None else f"{round(value * 100, 1) + 0.0:+.1f}%"
+
+
+def _weighted(pairs: list[tuple[Optional[float], float]]) -> tuple[Optional[float], int]:
+    have = [(v, u) for v, u in pairs if v is not None]
+    units = sum(u for _, u in have)
+    return (sum(v * u for v, u in have) / units if units else None), len(have)
+
+
+def _at(pick: Pick, path: dict[str, PathRow], label: str, kind: str) -> Optional[float]:
+    """A pick's CLV value at a checkpoint ('close' reads the pick itself). kind: 'pinnacle' or 'consensus'."""
+    if label == "close":
+        return pick.clv_pct_pinnacle if kind == "pinnacle" else pick.clv_pct_consensus
+    row = path.get(label)
+    if row is None:
+        return None
+    return row.clv_pct_pinnacle if kind == "pinnacle" else row.clv_pct_consensus
+
+
+def split_lines(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> list[str]:
+    """Shopping edge (at the pick) vs. what the market did afterwards (pick to close)."""
+    lines = []
+    for kind, name in (("pinnacle", "Pinnacle fair"), ("consensus", "median")):
+        at_pick, at_close, moved = [], [], []
+        for p in picks:
+            path = paths.get(p.pick_id, {})
+            start, end = _at(p, path, pick_moment(p), kind), _at(p, path, "close", kind)
+            at_pick.append((start, p.unit_size))
+            at_close.append((end, p.unit_size))
+            moved.append((None if start is None or end is None else end - start, p.unit_size))
+        (a, na), (c, nc), (m, nm) = _weighted(at_pick), _weighted(at_close), _weighted(moved)
+        lines.append(f"vs {name}: at the pick {_pct(a)} ({na} of {len(picks)}), at the close {_pct(c)} "
+                     f"({nc} of {len(picks)}); pick to close {_pct(m)} ({nm} with both)")
+    return lines
+
+
+def path_table(picks: list[Pick], paths: dict[str, dict[str, PathRow]], kind: str = "pinnacle") -> list[str]:
+    """Fixed-width table: one row per pick, one column per checkpoint plus the close. '*' marks the pick."""
+    labels = [label for label, _ in CHECKPOINTS
+              if label != "thu_pull" or any("thu_pull" in paths.get(p.pick_id, {}) for p in picks)]
+    header = ["Pick"] + [CHECKPOINT_NAMES[label] for label in labels] + ["Close"]
+    cells = []
+    for p in sorted(picks, key=lambda x: (x.commence_time or datetime.max.replace(tzinfo=timezone.utc), x.selection)):
+        path = paths.get(p.pick_id, {})
+        row = [short_selection(p)[:24]]
+        for label in labels:
+            if label not in path:
+                row.append("·")
+            else:
+                row.append(_pct(_at(p, path, label, kind)) + ("*" if label == pick_moment(p) else ""))
+        row.append(_pct(_at(p, path, "close", kind)))
+        cells.append(row)
+    average = ["Average (by units)"]
+    for label in labels + ["close"]:
+        value, n = _weighted([(_at(p, paths.get(p.pick_id, {}), label, kind), p.unit_size) for p in picks])
+        average.append(_pct(value) if n else "·")
+    cells.append(average)
+    widths = [max(len(c[i]) for c in [header] + cells) for i in range(len(header))]
+    render = lambda c: "  ".join(v.ljust(w) if i == 0 else v.rjust(w) for i, (v, w) in enumerate(zip(c, widths)))
+    return [render(header), "  ".join("-" * w for w in widths)] + [render(c) for c in cells[:-1]] + \
+        ["  ".join("-" * w for w in widths), render(cells[-1])]
+
+
+PATH_EXPLANATION = [
+    "Each number is the pick's price against the market at that moment: EV vs Pinnacle's fair (no-vig)",
+    "price at the pick's line. * = when the pick was made; · = no data (after kickoff, or before the week",
+    "had a pull). Rising left to right = the market moving toward our side: before the pick, the price",
+    "had been better earlier; after it, the market came to us. NM = no Pinnacle price at the pick's line.",
+]
+
+
+# ---------------------------------------------------------------------------
+# The analysis-free benchmark: NY books vs. Pinnacle at the Tuesday pull
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ScreenBet:
+    game_id: str
+    matchup: str
+    bet_type: str
+    selection: str
+    line: Optional[float]
+    book: str
+    odds: int
+    ev_at_pull: float
+    clv_pct_pinnacle: Optional[float] = None     # at the close, vs. Pinnacle fair
+    clv_pct_consensus: Optional[float] = None    # at the close, vs. our books' median
+    result: Optional[str] = None
+    pnl: Optional[float] = None                  # at 1 unit each
+
+
+_SIDES = {"spreads": "spread", "totals": "total", "h2h": "moneyline"}
+
+
+def _as_pick(game: AnalyzedGame, bet_type: str, name: str, point: Optional[float], book: str, price: int) -> Pick:
+    """A stand-in pick for a screened bet, so the same grading and CLV code can be used."""
+    if bet_type == "total":
+        side, selection = name.lower(), f"{name} {point}"
+    else:
+        side = "home" if name == game.home_team else "away"
+        selection = f"{name} {point:+g}" if bet_type == "spread" else f"{name} ML"
+    return Pick(
+        game_id=game.game_id, sport=SPORT, week=game.week, season=game.season,
+        home_team=game.home_team, away_team=game.away_team, commence_time=game.commence_time,
+        bet_type=bet_type, selection=selection, selection_side=side,
+        line=None if bet_type == "moneyline" else point, odds=price, bookmaker=book, bookmaker_key=book,
+        unit_size=1.0, confidence="low", reasoning="analysis-free benchmark", model_version="none",
+    )
+
+
+def _closing_games(game_id: str, closing_dir: Path) -> list[dict]:
+    """A game's saved closing odds (main snapshot with Pinnacle, plus any closing alternate lines)."""
+    found: list[tuple[str, dict]] = []
+    for path in closing_dir.glob(f"{SPORT}_closing_*.json"):
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if BENCHMARK_BOOK not in saved.get("bookmakers_requested", []):
+            continue
+        for g in saved.get("games", []):
+            if g.get("id") == game_id:
+                found.append((path.name, g))
+    games = [min(found)[1]] if found else []          # earliest kickoff stamp (an ESPN-corrected one, if any)
+    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_*.json")):
+        try:
+            game = json.loads(path.read_text()).get("game")
+        except (OSError, ValueError):
+            continue
+        if game:
+            games.append(game)
+    return games
+
+
+def screen_bets(week: int, season: int, config: dict, db_path: Path | None = None,
+                directory: Path | None = None, closing_dir: Path | None = None) -> Optional[list[ScreenBet]]:
+    """
+    Every in-scope bet where a NY book's price beat Pinnacle's fair price at
+    the same line at the Tuesday pull (main lines only), best book per side,
+    with its CLV at the close and its result where known. None if the week
+    has no Tuesday checkpoint.
+    """
+    data = load_checkpoint(week, season, "tue_pull", directory)
+    if data is None:
+        return None
+    closing_dir = closing_dir or CLOSING_SNAPSHOTS_DIR
+    books = get_bookmakers(config)
+    records = {g.game_id: g for g in get_analyzed_games(SPORT, season, week, db_path) if g.pull_timing == "standard"}
+    bets: list[ScreenBet] = []
+    for game in data["games"]:
+        record = records.get(game.get("id"))
+        if record is None or (record.commence_time and record.commence_time <= data["as_of"]):
+            continue
+        by_book = {b["key"]: b for b in game.get("bookmakers", [])}
+        pinnacle = by_book.get(BENCHMARK_BOOK)
+        if pinnacle is None:
+            continue
+        for market in pinnacle.get("markets", []):
+            bet_type = _SIDES.get(market.get("key"))
+            outcomes = market.get("outcomes", [])
+            if bet_type is None or len(outcomes) != 2:
+                continue
+            total = sum(american_to_probability(o["price"]) for o in outcomes)
+            for o in outcomes:
+                fair = american_to_probability(o["price"]) / total
+                best: Optional[tuple[float, str, int]] = None
+                for key in books:
+                    for m in by_book.get(key, {}).get("markets", []):
+                        if m.get("key") != market["key"]:
+                            continue
+                        for b in m.get("outcomes", []):
+                            if b.get("name") == o["name"] and b.get("point") == o.get("point") and b.get("price"):
+                                ev = american_to_decimal(b["price"]) * fair - 1
+                                if best is None or ev > best[0]:
+                                    best = (ev, key, b["price"])
+                if best is None or best[0] <= 0:
+                    continue
+                pick = _as_pick(record, bet_type, o["name"], o.get("point"), best[1], best[2])
+                bet = ScreenBet(record.game_id, f"{record.away_team} @ {record.home_team}", bet_type,
+                                pick.selection, pick.line, best[1], best[2], round(best[0], 4))
+                closing = _closing_games(record.game_id, closing_dir)
+                if closing:
+                    bet.clv_pct_consensus = find_closing_prices(pick, closing, books).clv_pct_consensus
+                    bet.clv_pct_pinnacle = find_benchmark_price(pick, closing).clv_pct
+                if record.home_score is not None and record.away_score is not None:
+                    try:
+                        bet.result = grade_pick(pick, record.home_score, record.away_score)
+                        bet.pnl = calculate_pnl(pick.odds, 1.0, bet.result)
+                    except GradingError:
+                        pass
+                bets.append(bet)
+    return bets
+
+
+def screen_summary(bets: Optional[list[ScreenBet]]) -> list[str]:
+    """A few lines on the benchmark's bets (all at 1 unit, so averages are plain averages)."""
+    if bets is None:
+        return ["No Tuesday line-path checkpoint for this week, so no benchmark."]
+    if not bets:
+        return ["No in-scope bet had a NY book beating Pinnacle's fair price at the Tuesday pull."]
+    mean = lambda xs: statistics.mean(xs) if xs else None
+    pin = [b.clv_pct_pinnacle for b in bets if b.clv_pct_pinnacle is not None]
+    med = [b.clv_pct_consensus for b in bets if b.clv_pct_consensus is not None]
+    graded = [b for b in bets if b.result]
+    wins = sum(b.result == "win" for b in graded)
+    losses = sum(b.result == "loss" for b in graded)
+    pushes = sum(b.result == "push" for b in graded)
+    pnl = sum(b.pnl or 0 for b in graded)
+    by_book: dict[str, int] = {}
+    for b in bets:
+        by_book[b.book] = by_book.get(b.book, 0) + 1
+    books = ", ".join(f"{k} {v}" for k, v in sorted(by_book.items(), key=lambda kv: -kv[1]))
+    return [
+        f"{len(bets)} bet(s) where a NY book beat Pinnacle's fair price at the Tuesday pull (best book each; {books}).",
+        f"Average EV at the pull: {_pct(mean([b.ev_at_pull for b in bets]))}. At the close: {_pct(mean(pin))} vs "
+        f"Pinnacle fair ({len(pin)} of {len(bets)}), {_pct(mean(med))} vs median ({len(med)} of {len(bets)}).",
+        f"Record at 1 unit each: {wins}-{losses}-{pushes}, {pnl:+.2f}u"
+        + (f" ({len(bets) - len(graded)} not graded)" if len(graded) < len(bets) else "") + ".",
+    ]
+
+
+def email_sections(week: int, season: int, picks: list[Pick], config: dict, db_path: Path | None = None,
+                   control_db: Path | None = None) -> list[tuple[str, list[str]]]:
+    """The results email's line-path and benchmark sections for one arm's week."""
+    if week < FIRST_WEEK.get(season, 0) or not picks:
+        return []
+    paths = get_path(db_path, [p.pick_id for p in picks])
+    sections = []
+    if paths:
+        sections.append(("Line path — CLV through the week",
+                         path_table(picks, paths) + [""] + PATH_EXPLANATION + [""] + split_lines(picks, paths)))
+    sections.append(("Analysis-free benchmark",
+                     screen_summary(screen_bets(week, season, config, control_db))
+                     + ["Same for both arms: a price-shopping baseline the analysis has to beat."]))
+    return sections
+
+
+# ---------------------------------------------------------------------------
+# Hooks for the scheduled jobs (a failure here never stops the job)
+# ---------------------------------------------------------------------------
+
+def arm_db_paths() -> list[Path]:
+    """Both arms' databases (the line path covers both arms' picks)."""
+    from src.arms import ARMS
+    return [arm.db_path for arm in ARMS.values()]
+
+
+def checkpoint_before_run(client, config: dict, week: int, season: int, label: str,
+                          now: datetime | None = None) -> str:
+    """
+    Take a pick-moment checkpoint (tue_pull, thu_pull) or the Sunday-noon one
+    just before a job's own odds pull. Returns a message; never raises.
+    """
+    now = now or datetime.now(timezone.utc)
+    if label == "sun_noon":
+        due = checkpoint_time("sun_noon", week, season, config)
+        if not due <= now <= due + LIVE_WINDOW:
+            return "Line-path Sunday-noon checkpoint not taken live (too late); the results job will buy it."
+    try:
+        return take_live_checkpoint(client, config, week, season, label, arm_db_paths(), now)
+    except Exception as e:
+        logger.warning("Line-path checkpoint %s not taken: %s", label, e)
+        return f"Line-path checkpoint {label} not taken ({type(e).__name__}); the results job will buy it."
+
+
+def followup_will_run(week: int, season: int) -> bool:
+    """Has either arm deferred something this week whose follow-up hasn't run yet?"""
+    from src.arms import ARMS
+    from src.pick_logger import get_latest_session, has_session
+    for arm in ARMS.values():
+        if (get_latest_session(SPORT, week, season, arm.picks_dir, stage="main")["deferrals"]
+                and not has_session(SPORT, week, season, "followup", arm.picks_dir)):
+            return True
+    return False
+
+
+def season_lines(picks: list[Pick], season: int, config: dict, db_path: Path | None = None) -> list[str]:
+    """The season report's line-path section (markdown)."""
+    picks = [p for p in picks if p.week >= FIRST_WEEK.get(season, 0)]
+    paths = get_path(db_path, [p.pick_id for p in picks])
+    if not picks or not paths:
+        return ["No line-path data yet."]
+    lines = ["Average CLV at each checkpoint, weighted by units (each column covers the picks with data there; "
+             "the pick's own moment is Tue, or Thu f/u for follow-up picks).", "",
+             "| | " + " | ".join(name for _, name in CHECKPOINTS) + " | Close |",
+             "|---|" + "---|" * (len(CHECKPOINTS) + 1)]
+    for kind, name in (("pinnacle", "vs Pinnacle fair"), ("consensus", "vs median")):
+        cells = []
+        for label in [label for label, _ in CHECKPOINTS] + ["close"]:
+            value, n = _weighted([(_at(p, paths.get(p.pick_id, {}), label, kind), p.unit_size) for p in picks])
+            cells.append(f"{_pct(value)} ({n})" if n else "·")
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    lines += ["", "Shopping edge vs. market movement:", ""] + [f"- {line}" for line in split_lines(picks, paths)]
+    bets = [b for week in sorted({p.week for p in picks})
+            for b in (screen_bets(week, season, config) or [])]
+    lines += ["", "Analysis-free benchmark (NY book beats Pinnacle's fair price at the Tuesday pull; "
+              "same for both arms):", ""] + [f"- {line}" for line in screen_summary(bets if bets else None)]
+    return lines
+
+
+def export_rows(picks: list[Pick], db_path: Path | None = None) -> list[dict[str, Any]]:
+    """One CSV row per pick and checkpoint (the close is in the picks CSV)."""
+    by_id = {p.pick_id: p for p in picks}
+    rows = []
+    for pick_id, path in get_path(db_path, by_id).items():
+        pick = by_id[pick_id]
+        for label, _ in CHECKPOINTS:
+            row = path.get(label)
+            if row is None:
+                continue
+            rows.append({
+                "pick_id": pick_id, "week": pick.week, "selection": pick.selection, "book": pick.bookmaker_key,
+                "odds": pick.odds, "units": pick.unit_size, "checkpoint": label,
+                "is_pick_moment": label == pick_moment(pick),
+                "as_of": row.as_of.astimezone(EASTERN).strftime("%Y-%m-%d %H:%M ET"), "source": row.source,
+                "price_at_book": row.price_at_book, "clv_pct_same_book": row.clv_pct_same_book,
+                "consensus_price": row.consensus_price, "clv_pct_consensus": row.clv_pct_consensus,
+                "books": row.books, "pinnacle_price": row.pinnacle_price, "pinnacle_other": row.pinnacle_other,
+                "clv_pct_pinnacle": row.clv_pct_pinnacle, "note": row.note,
+            })
+    return sorted(rows, key=lambda r: (r["week"], r["pick_id"], [l for l, _ in CHECKPOINTS].index(r["checkpoint"])))
+
+
+EXPORT_COLUMNS = ["pick_id", "week", "selection", "book", "odds", "units", "checkpoint", "is_pick_moment", "as_of",
+                  "source", "price_at_book", "clv_pct_same_book", "consensus_price", "clv_pct_consensus", "books",
+                  "pinnacle_price", "pinnacle_other", "clv_pct_pinnacle", "note"]
