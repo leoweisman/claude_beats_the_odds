@@ -268,3 +268,106 @@ def correct_game_metadata(
         _append_to_log(changed, reason, corrected_at, log_path or CORRECTIONS_LOG)
         logger.info("Set %s on %d analyzed game(s): %s", field, len(changed), reason)
     return corrections
+
+
+# ---------------------------------------------------------------------------
+# Self-Improving pick extras (the operator's OK, October 2026)
+# ---------------------------------------------------------------------------
+#
+# The Self-Improving arm keeps two more metadata fields per pick in the
+# `si_pick_extras` table: the deep dive's PATTERN_CHECK note and its
+# EST_WIN_PROB. Like the fields above, they describe how a pick was produced,
+# not what was picked. A correction never takes a typed-in value: the new
+# value is read from the pick's OWN saved deep-dive write-up, the record the
+# field was supposed to copy in the first place.
+
+SI_EXTRAS_FIELDS = {
+    "pattern_check": "the deep dive's PATTERN_CHECK note (Self-Improving)",
+    "est_win_prob": "the deep dive's EST_WIN_PROB line (Self-Improving)",
+}
+_WRITE_UP_LINES = {"pattern_check": "PATTERN_CHECK", "est_win_prob": "EST_WIN_PROB"}
+
+
+def value_from_write_up(pick, field: str, deep_dives_dir: Path) -> str:
+    """
+    The field's value as the pick's own deep-dive write-up states it.
+
+    Raises:
+        CorrectionError: If the write-up or the pick's line in it can't be found.
+    """
+    from src.review_job import find_transcript
+    from src.self_improving.records import parse_pick_lines
+
+    text_path, _ = find_transcript(pick, deep_dives_dir)
+    if text_path is None:
+        raise CorrectionError(f"No saved write-up found for {pick.away_team} at {pick.home_team}. Nothing was changed.")
+    lines = parse_pick_lines(text_path.read_text(), _WRITE_UP_LINES[field])
+    value = lines.get((pick.bet_type, pick.selection))
+    if not value:
+        raise CorrectionError(f"{text_path.name} has no {_WRITE_UP_LINES[field]} line for {pick.selection}. "
+                              "Nothing was changed.")
+    return value
+
+
+def correct_si_pick_extras(
+    pick_ids: list[str],
+    field: str,
+    reason: str,
+    db_path: Path,
+    deep_dives_dir: Path,
+    log_path: Path | None = None,
+) -> list[Correction]:
+    """
+    Correct a Self-Improving pick's PATTERN_CHECK or EST_WIN_PROB from its own write-up.
+
+    Recorded like every other correction: the `pick_corrections` table (in the
+    Self-Improving database) and data/archive/corrections_log.md. The picks
+    table itself is never touched.
+
+    Raises:
+        CorrectionError: If the field isn't one of SI_EXTRAS_FIELDS, the reason is
+            empty, a pick or its write-up can't be found. Nothing is changed then.
+    """
+    from src.pick_logger import _row_to_pick
+
+    if field not in SI_EXTRAS_FIELDS:
+        raise CorrectionError(f"'{field}' can't be corrected here. Allowed: {', '.join(sorted(SI_EXTRAS_FIELDS))}.")
+    if not reason.strip():
+        raise CorrectionError("A reason is required for every correction.")
+    if not pick_ids:
+        raise CorrectionError("No pick IDs were given.")
+
+    corrected_at = datetime.now(timezone.utc).isoformat()
+    corrections: list[Correction] = []
+    conn = _get_db_connection(db_path)
+    try:
+        conn.execute(CREATE_CORRECTIONS_TABLE)
+        planned = []
+        for pick_id in pick_ids:
+            row = conn.execute("SELECT * FROM picks WHERE pick_id = ?", (pick_id,)).fetchone()
+            extras = conn.execute("SELECT * FROM si_pick_extras WHERE pick_id = ?", (pick_id,)).fetchone()
+            if row is None or extras is None:
+                raise CorrectionError(f"No Self-Improving pick with extras has the ID '{pick_id}'. Nothing was changed.")
+            new_value = value_from_write_up(_row_to_pick(row), field, deep_dives_dir)
+            planned.append((row, extras[field], new_value))
+
+        with conn:
+            for row, old_value, new_value in planned:
+                changed = old_value != new_value
+                description = f"{row['away_team']} at {row['home_team']} — {row['selection']}"
+                if changed:
+                    conn.execute(f"UPDATE si_pick_extras SET {field} = ? WHERE pick_id = ?", (new_value, row["pick_id"]))
+                    conn.execute(
+                        "INSERT INTO pick_corrections (pick_id, field, old_value, new_value, reason, corrected_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (row["pick_id"], field, _text(old_value), new_value, reason, corrected_at),
+                    )
+                corrections.append(Correction(row["pick_id"], description, field, old_value, new_value, changed))
+    finally:
+        conn.close()
+
+    changed = [c for c in corrections if c.changed]
+    if changed:
+        _append_to_log(changed, reason, corrected_at, log_path or CORRECTIONS_LOG)
+        logger.info("Corrected %s on %d Self-Improving pick(s): %s", field, len(changed), reason)
+    return corrections
