@@ -888,6 +888,7 @@ def build_post_mortem_email(
     analyzed: list[AnalyzedGame] | None = None,
     arm_label: str = "",
     show_scan: bool = True,
+    extra_sections: list[tuple[str, list[str]]] | None = None,
 ) -> tuple[str, str, str]:
     """
     Build the post-mortem email.
@@ -910,6 +911,8 @@ def build_post_mortem_email(
             at the time of the pick.
         arm_label: 'Control' or 'Self-Improving', shown in the subject and heading.
         show_scan: False for the Self-Improving arm, which has no scan.
+        extra_sections: (title, lines) blocks shown after the results and
+            scan, as fixed-width text (the line path and benchmark).
 
     Returns:
         (subject, plain-text body, HTML body).
@@ -968,6 +971,8 @@ def build_post_mortem_email(
         lines += ["", "  Every in-scope game gets a deep dive; the scan's flag is only a label.", ""]
     else:
         lines.append("")
+    for title, section in extra_sections or []:
+        lines += ["-" * 50, title.upper(), "-" * 50] + [f"  {line}" for line in section] + [""]
     lines += CLV_PCT_EXPLANATION + ["", "— CFB Betting Analysis Agent", ""]
     text_body = "\n".join(lines)
 
@@ -1038,6 +1043,13 @@ def build_post_mortem_email(
         if show_scan else ""
     )
 
+    extra_html = "".join(
+        f"<h3 style='color:#888;margin-top:24px;'>{_escape(title)}</h3>"
+        f"<div style='overflow-x:auto;'><pre style='font-size:12px;line-height:1.4;color:#444;margin:0;'>"
+        f"{_escape(chr(10).join(section))}</pre></div>"
+        for title, section in extra_sections or []
+    )
+
     html_body = f"""\
 <!DOCTYPE html>
 <html>
@@ -1057,6 +1069,7 @@ def build_post_mortem_email(
     {results_html}
 
     {scan_block}
+    {extra_html}
 
     <p style="margin-top:20px;font-size:12px;color:#888;">{_escape(" ".join(CLV_PCT_EXPLANATION))}</p>
     <p style="margin-top:24px;color:#aaa;font-size:12px;">— CFB Betting Analysis Agent</p>
@@ -1159,6 +1172,7 @@ def run_results_job(
     reuse_saved_closing: bool = False,
     kickoff_check=None,
     recheck_clv: bool = False,
+    extra_sections=None,
 ) -> JobReport:
     """
     Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
@@ -1196,6 +1210,9 @@ def run_results_job(
             recorded, and take closing lines again where the recorded snapshot
             came after ESPN's kickoff (post_mortem.py --recheck-clv, after a
             fix to how closing prices are read). Only post-mortem fields change.
+        extra_sections: Optional function (week, that week's picks) -> list of
+            (title, lines) for the email (the line path and benchmark). A
+            failure there leaves those sections out; the email still goes.
 
     Returns:
         JobReport.
@@ -1361,6 +1378,7 @@ def run_results_job(
                 analyzed=week_games(week),
                 arm_label=arm_label,
                 show_scan=show_scan,
+                extra_sections=_sections(extra_sections, week, picks),
             )
         report.weeks.append(week_report)
 
@@ -1370,6 +1388,17 @@ def run_results_job(
         else:
             report.message = "Nothing to grade yet: no pick's game has kicked off. No API calls were made."
     return report
+
+
+def _sections(extra_sections, week: int, picks: list[Pick]) -> list[tuple[str, list[str]]]:
+    """The email's extra sections, or none if working them out fails (never stops the email)."""
+    if extra_sections is None:
+        return []
+    try:
+        return extra_sections(week, picks)
+    except Exception as e:
+        logger.warning("Extra email sections left out (%s: %s)", type(e).__name__, e)
+        return []
 
 
 def find_picks_for_team(
