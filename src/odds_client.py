@@ -317,6 +317,35 @@ class OddsClient:
             )
         return result
 
+    def fetch_event_odds(
+        self,
+        sport_alias: str,
+        event_id: str,
+        markets: list[str],
+        bookmakers: list[str] | None = None,
+    ) -> Optional[dict[str, Any]]:
+        """
+        Fetch one game's current odds for any market (e.g. alternate lines).
+
+        The live version of fetch_historical_event_odds, used by
+        scripts/current_clv.py. Costs 1 credit per market (up to 10 named
+        books). Nothing is saved.
+
+        Returns:
+            The game's dict (bookmakers filtered, fees added and fake prices
+            dropped, as in fetch_odds), or None if the API had no data.
+        """
+        sport_key = get_sport_key(self.config, sport_alias)
+        target_bookmakers = set(bookmakers or get_bookmakers(self.config))
+        url = f"{self.base_url}/sports/{sport_key}/events/{event_id}/odds"
+        params = {"apiKey": self.api_key, "markets": ",".join(markets), "oddsFormat": self.odds_format}
+        params.update(self._book_params(target_bookmakers))
+        logger.info("Fetching current game odds: event=%s, markets=%s", event_id, ",".join(markets))
+        response = self._get(url, params, what=f"current {','.join(markets)} for game {event_id}")
+        self._update_credits(response.headers)
+        body = response.json()
+        return self._filter_bookmakers([body], target_bookmakers)[0] if body else None
+
     def _save_json(self, directory: Path, name: str, payload: dict) -> Path:
         """Save a raw API response as a timestamped JSON file."""
         directory.mkdir(parents=True, exist_ok=True)
