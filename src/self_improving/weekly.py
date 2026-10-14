@@ -209,17 +209,21 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
     log_analyzed_games(report.analyzed, paths.db_path)
 
     report.logged = log_picks(report.picks, paths.db_path, paths.picks_dir)
-    checks: dict[tuple[str, str], str] = {}
-    probs: dict[tuple[str, str], str] = {}
+    # Each pick's lines come from its OWN game's write-up: two games can have the same
+    # selection text (e.g. "Under 43.5"), so lines are never pooled across games
+    checks: dict[str, dict[tuple[str, str], str]] = {}
+    probs: dict[str, dict[tuple[str, str], str]] = {}
     for dive in dives:
-        checks.update(parse_pattern_checks(dive.result.run.text))
-        probs.update(parse_pick_lines(dive.result.run.text, "EST_WIN_PROB"))
+        game_id = dive.game.get("id", "")
+        checks[game_id] = parse_pattern_checks(dive.result.run.text)
+        probs[game_id] = parse_pick_lines(dive.result.run.text, "EST_WIN_PROB")
     for pick in report.logged:
         key = (pick.bet_type, pick.selection)
-        for name, found in (("PATTERN_CHECK", checks), ("EST_WIN_PROB", probs)):
+        game_checks, game_probs = checks.get(pick.game_id, {}), probs.get(pick.game_id, {})
+        for name, found in (("PATTERN_CHECK", game_checks), ("EST_WIN_PROB", game_probs)):
             if key not in found:
                 report.notes.append(f"{pick.away_team} at {pick.home_team}: {pick.selection} has no {name} line.")
-        save_pick_extras(pick.pick_id, checks.get(key, ""), lessons.version, paths.db_path, probs.get(key, ""))
+        save_pick_extras(pick.pick_id, game_checks.get(key, ""), lessons.version, paths.db_path, game_probs.get(key, ""))
 
 
 def _research_section(dives: list[_Dive], report: SIReport) -> tuple[str, list[str]]:

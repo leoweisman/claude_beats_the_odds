@@ -180,3 +180,23 @@ def test_followup_decides_only_the_deferred_bet_with_three_point_movement(env):
     assert call["pull_timing"] == "followup"
     assert "Thursday follow-up" in call["prompt"] and "Thursday" in call["prompt"]
     assert report.stage == "followup"
+
+
+def test_two_games_with_the_same_selection_each_keep_their_own_pattern_check(env):
+    """Week 7, 2026: two 'Under 43.5' picks got each other's PATTERN_CHECK and EST_WIN_PROB."""
+    games = [GAMES[0], _game("g4", "Texas Longhorns", "Georgia Bulldogs", "2026-10-10T19:30:00Z")]
+
+    def dive(game, week, season, **kw):
+        text = (ANALYSIS + f"\n---\nGAME: x\nBET_TYPE: total\nSELECTION: Under 43.5\nEST_WIN_PROB: {game['id']} 53%\n"
+                f"PATTERN_CHECK: check for {game['id']}\nSOURCES: a\n---\n")
+        run = ClaudeRun(ok=True, text=text, searches=6, fetches=8, num_turns=20)
+        picks = [make_pick(game_id=game["id"], week=week, home_team=game["home_team"], away_team=game["away_team"],
+                           bet_type="total", selection="Under 43.5", selection_side="under", line=43.5)]
+        return DeepDiveResult(game=game, run=run, picks=picks, passes=[], deferrals=[])
+
+    report = run_tuesday(env, dive, client=FakeClient(games))
+    assert len(report.logged) == 2
+    extras = get_pick_extras(env.db_path)
+    for pick in report.logged:
+        assert extras[pick.pick_id]["pattern_check"] == f"check for {pick.game_id}"
+        assert extras[pick.pick_id]["est_win_prob"] == f"{pick.game_id} 53%"
