@@ -31,6 +31,7 @@ from src.breakdown import breakdown_lines, fair_line_lines, outlier_lines, revie
 from src.review_log import get_reviews
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
+from src.line_path import season_lines
 from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, pinnacle_summary, scan_split, summarize
 
 
@@ -93,6 +94,9 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
             f"{week_summary['pnl']:+.2f}u | {format_clv_pct(week_summary['clv_pct_consensus'])} | "
             f"{pinnacle_summary(week_summary) or 'n/a'} | {_clv_summary(week_summary, 'consensus')} |"
         )
+
+    if sport == "ncaaf":
+        lines += ["", "## Line path (CLV through the week)", ""] + season_lines(picks, season, load_config(), db)
 
     analyzed = get_analyzed_games(sport, season, db_path=db)
     lines += ["", "## CLV by category", ""] + breakdown_lines(picks, analyzed)

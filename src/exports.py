@@ -263,7 +263,8 @@ def write_exports(
     out_dir: Path | None = None,
 ) -> tuple[Path, Path]:
     """
-    Rewrite the season's two CSV files from the database.
+    Rewrite the season's CSV files from the database (picks, games, and for
+    college football each pick's CLV at every line-path checkpoint).
 
     Returns:
         (picks CSV path, games CSV path)
@@ -285,5 +286,8 @@ def write_exports(
         rows.append(row)
     _write(picks_path, PICK_COLUMNS, rows)
     _write(games_path, GAME_COLUMNS, [game_row(g, picks) for g in games])
+    if sport == "ncaaf":
+        from src.line_path import EXPORT_COLUMNS, export_rows   # imported here to keep this module light
+        _write(directory / f"{sport}_{season}_clv_path.csv", EXPORT_COLUMNS, export_rows(picks, db_path))
     logger.info("Exports updated: %s (%d picks), %s (%d games)", picks_path, len(picks), games_path, len(games))
     return picks_path, games_path
