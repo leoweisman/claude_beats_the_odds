@@ -67,7 +67,7 @@ from src.grading import (
 )
 from src.odds_client import CLOSING_SNAPSHOTS_DIR
 from src.pick_logger import get_picks
-from src.results_job import closing_books
+from src.results_job import EmailSection, EmailTable, closing_books
 from src.results_scorer import calculate_pnl
 
 logger = logging.getLogger(__name__)
@@ -490,9 +490,9 @@ def _at(pick: Pick, path: dict[str, PathRow], label: str, kind: str) -> Optional
     return row.clv_pct_pinnacle if kind == "pinnacle" else row.clv_pct_consensus
 
 
-def split_lines(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> list[str]:
-    """Shopping edge (at the pick) vs. what the market did afterwards (pick to close)."""
-    lines = []
+def _split_values(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> list[tuple[str, tuple, tuple, tuple]]:
+    """For Pinnacle fair and the median: (name, at the pick, at the close, pick to close), each (value, count)."""
+    out = []
     for kind, name in (("pinnacle", "Pinnacle fair"), ("consensus", "median")):
         at_pick, at_close, moved = [], [], []
         for p in picks:
@@ -501,14 +501,32 @@ def split_lines(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> list
             at_pick.append((start, p.unit_size))
             at_close.append((end, p.unit_size))
             moved.append((None if start is None or end is None else end - start, p.unit_size))
-        (a, na), (c, nc), (m, nm) = _weighted(at_pick), _weighted(at_close), _weighted(moved)
-        lines.append(f"vs {name}: at the pick {_pct(a)} ({na} of {len(picks)}), at the close {_pct(c)} "
-                     f"({nc} of {len(picks)}); pick to close {_pct(m)} ({nm} with both)")
-    return lines
+        out.append((name, _weighted(at_pick), _weighted(at_close), _weighted(moved)))
+    return out
 
 
-def path_table(picks: list[Pick], paths: dict[str, dict[str, PathRow]], kind: str = "pinnacle") -> list[str]:
-    """Fixed-width table: one row per pick, one column per checkpoint plus the close. '*' marks the pick."""
+def split_lines(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> list[str]:
+    """Shopping edge (at the pick) vs. what the market did afterwards (pick to close)."""
+    return [f"vs {name}: at the pick {_pct(a)} ({na} of {len(picks)}), at the close {_pct(c)} "
+            f"({nc} of {len(picks)}); pick to close {_pct(m)} ({nm} with both)"
+            for name, (a, na), (c, nc), (m, nm) in _split_values(picks, paths)]
+
+
+def split_cells(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> tuple[list[str], list[list[str]]]:
+    """The same as split_lines, as a table: (header, rows)."""
+    header = ["Measured against", "At the pick", "At the close", "Pick to close"]
+    rows = [[name[0].upper() + name[1:], f"{_pct(a)} ({na} of {len(picks)})", f"{_pct(c)} ({nc} of {len(picks)})",
+             f"{_pct(m)} ({nm} with both)"]
+            for name, (a, na), (c, nc), (m, nm) in _split_values(picks, paths)]
+    return header, rows
+
+
+def path_cells(picks: list[Pick], paths: dict[str, dict[str, PathRow]],
+               kind: str = "pinnacle") -> tuple[list[str], list[list[str]], list[str]]:
+    """
+    The line-path table as cells: (header, one row per pick in kickoff order,
+    the unit-weighted average row). '*' marks the pick moment; '·' no data.
+    """
     labels = [label for label, _ in CHECKPOINTS
               if label != "thu_pull" or any("thu_pull" in paths.get(p.pick_id, {}) for p in picks)]
     header = ["Pick"] + [CHECKPOINT_NAMES[label] for label in labels] + ["Close"]
@@ -527,11 +545,16 @@ def path_table(picks: list[Pick], paths: dict[str, dict[str, PathRow]], kind: st
     for label in labels + ["close"]:
         value, n = _weighted([(_at(p, paths.get(p.pick_id, {}), label, kind), p.unit_size) for p in picks])
         average.append(_pct(value) if n else "·")
-    cells.append(average)
-    widths = [max(len(c[i]) for c in [header] + cells) for i in range(len(header))]
+    return header, cells, average
+
+
+def path_table(picks: list[Pick], paths: dict[str, dict[str, PathRow]], kind: str = "pinnacle") -> list[str]:
+    """Fixed-width table: one row per pick, one column per checkpoint plus the close. '*' marks the pick."""
+    header, cells, average = path_cells(picks, paths, kind)
+    widths = [max(len(c[i]) for c in [header] + cells + [average]) for i in range(len(header))]
     render = lambda c: "  ".join(v.ljust(w) if i == 0 else v.rjust(w) for i, (v, w) in enumerate(zip(c, widths)))
-    return [render(header), "  ".join("-" * w for w in widths)] + [render(c) for c in cells[:-1]] + \
-        ["  ".join("-" * w for w in widths), render(cells[-1])]
+    rule = "  ".join("-" * w for w in widths)
+    return [render(header), rule] + [render(c) for c in cells] + [rule, render(average)]
 
 
 PATH_EXPLANATION = [
@@ -665,46 +688,87 @@ def screen_bets(week: int, season: int, config: dict, db_path: Path | None = Non
     return bets
 
 
-def screen_summary(bets: Optional[list[ScreenBet]]) -> list[str]:
-    """A few lines on the benchmark's bets (all at 1 unit, so averages are plain averages)."""
-    if bets is None:
-        return ["No Tuesday line-path checkpoint for this week, so no benchmark."]
-    if not bets:
-        return ["No in-scope bet had a NY book beating Pinnacle's fair price at the Tuesday pull."]
+def _screen_numbers(bets: list[ScreenBet]) -> dict:
+    """The benchmark's headline numbers (all at 1 unit, so averages are plain averages)."""
     mean = lambda xs: statistics.mean(xs) if xs else None
     pin = [b.clv_pct_pinnacle for b in bets if b.clv_pct_pinnacle is not None]
     med = [b.clv_pct_consensus for b in bets if b.clv_pct_consensus is not None]
     graded = [b for b in bets if b.result]
-    wins = sum(b.result == "win" for b in graded)
-    losses = sum(b.result == "loss" for b in graded)
-    pushes = sum(b.result == "push" for b in graded)
-    pnl = sum(b.pnl or 0 for b in graded)
     by_book: dict[str, int] = {}
     for b in bets:
         by_book[b.book] = by_book.get(b.book, 0) + 1
-    books = ", ".join(f"{k} {v}" for k, v in sorted(by_book.items(), key=lambda kv: -kv[1]))
+    record = (f"{sum(b.result == 'win' for b in graded)}-{sum(b.result == 'loss' for b in graded)}-"
+              f"{sum(b.result == 'push' for b in graded)}, {sum(b.pnl or 0 for b in graded):+.2f}u")
+    return {
+        "count": len(bets),
+        "books": ", ".join(f"{k} {v}" for k, v in sorted(by_book.items(), key=lambda kv: -kv[1])),
+        "ev": _pct(mean([b.ev_at_pull for b in bets])),
+        "pin": f"{_pct(mean(pin))} ({len(pin)} of {len(bets)})",
+        "med": f"{_pct(mean(med))} ({len(med)} of {len(bets)})",
+        "record": record + (f" ({len(bets) - len(graded)} not graded)" if len(graded) < len(bets) else ""),
+    }
+
+
+def _screen_empty(bets: Optional[list[ScreenBet]]) -> Optional[str]:
+    if bets is None:
+        return "No Tuesday line-path checkpoint for this week, so no benchmark."
+    if not bets:
+        return "No in-scope bet had a NY book beating Pinnacle's fair price at the Tuesday pull."
+    return None
+
+
+def screen_summary(bets: Optional[list[ScreenBet]]) -> list[str]:
+    """A few lines on the benchmark's bets (all at 1 unit, so averages are plain averages)."""
+    if (empty := _screen_empty(bets)) is not None:
+        return [empty]
+    n = _screen_numbers(bets)
+    pin, med = n["pin"].replace(" (", " vs Pinnacle fair ("), n["med"].replace(" (", " vs median (")
     return [
-        f"{len(bets)} bet(s) where a NY book beat Pinnacle's fair price at the Tuesday pull (best book each; {books}).",
-        f"Average EV at the pull: {_pct(mean([b.ev_at_pull for b in bets]))}. At the close: {_pct(mean(pin))} vs "
-        f"Pinnacle fair ({len(pin)} of {len(bets)}), {_pct(mean(med))} vs median ({len(med)} of {len(bets)}).",
-        f"Record at 1 unit each: {wins}-{losses}-{pushes}, {pnl:+.2f}u"
-        + (f" ({len(bets) - len(graded)} not graded)" if len(graded) < len(bets) else "") + ".",
+        f"{n['count']} bet(s) where a NY book beat Pinnacle's fair price at the Tuesday pull "
+        f"(best book each; {n['books']}).",
+        f"Average EV at the pull: {n['ev']}. At the close: {pin}, {med}.",
+        f"Record at 1 unit each: {n['record']}.",
+    ]
+
+
+def screen_stats(bets: Optional[list[ScreenBet]]) -> Optional[list[tuple[str, str]]]:
+    """The benchmark as (name, value) pairs for the results email; None when there is nothing to show."""
+    if _screen_empty(bets) is not None:
+        return None
+    n = _screen_numbers(bets)
+    return [
+        ("Bets", f"{n['count']} (best NY book each: {n['books']})"),
+        ("EV at the pull", f"{n['ev']} vs Pinnacle fair"),
+        ("CLV at the close", f"{n['pin']} vs Pinnacle fair"),
+        ("", f"{n['med']} vs median"),
+        ("Record (1u each)", n["record"]),
     ]
 
 
 def email_sections(week: int, season: int, picks: list[Pick], config: dict, db_path: Path | None = None,
-                   control_db: Path | None = None) -> list[tuple[str, list[str]]]:
+                   control_db: Path | None = None) -> list[EmailSection]:
     """The results email's line-path and benchmark sections for one arm's week."""
     if week < FIRST_WEEK.get(season, 0) or not picks:
         return []
     paths = get_path(db_path, [p.pick_id for p in picks])
     sections = []
     if paths:
-        sections.append(("Line path — CLV through the week",
-                         path_table(picks, paths) + [""] + PATH_EXPLANATION + [""] + split_lines(picks, paths)))
-    sections.append(("Analysis-free benchmark",
-                     screen_summary(screen_bets(week, season, config, control_db))
-                     + ["Same for both arms: a price-shopping baseline the analysis has to beat."]))
+        header, rows, average = path_cells(picks, paths)
+        split_header, split_rows = split_cells(picks, paths)
+        sections.append(EmailSection("Line path — CLV through the week", [
+            "EV vs Pinnacle's fair price at each checkpoint.",
+            EmailTable(header, rows, total=average, highlight="*"),
+            " ".join(PATH_EXPLANATION),
+            EmailTable(split_header, split_rows, caption="Shopping edge vs. market movement"),
+        ]))
+    bets = screen_bets(week, season, config, control_db)
+    stats = screen_stats(bets)
+    sections.append(EmailSection("Analysis-free benchmark", [
+        "Every in-scope bet where a NY book's price beat Pinnacle's fair price at the same line at the "
+        "Tuesday pull (main lines; best book per side).",
+        stats if stats is not None else _screen_empty(bets),
+        "Same for both arms: a price-shopping baseline the analysis has to beat.",
+    ]))
     return sections
 
 

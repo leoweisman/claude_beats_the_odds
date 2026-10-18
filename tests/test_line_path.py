@@ -186,12 +186,19 @@ def test_screen_bets_find_ny_prices_beating_pinnacle_fair(env, tmp_path):
 
 
 def test_extra_sections_appear_in_the_results_email():
+    from src.results_job import EmailSection, EmailTable
     pick = make_pick(week=7, result="win")
-    subject, text, html = build_post_mortem_email(
-        [pick], [pick], [], "ncaaf", 7, 2026, final=False,
-        extra_sections=[("Line path — CLV through the week", ["Pick  Tue", "Auburn +10.5  -4.5%*"])])
-    assert "LINE PATH — CLV THROUGH THE WEEK" in text and "-4.5%*" in text
-    assert "Line path — CLV through the week" in html and "<pre" in html
+    section = EmailSection("Line path — CLV through the week", [
+        "EV vs Pinnacle's fair price.",
+        EmailTable(["Pick", "Tue", "Close"], [["Auburn +10.5", "-4.5%*", "+1.0%"]],
+                   total=["Average (by units)", "-4.5%", "+1.0%"], highlight="*"),
+        [("Bets", "3"), ("Record (1u each)", "2-1-0, +0.90u")],
+    ])
+    subject, text, html = build_post_mortem_email([pick], [pick], [], "ncaaf", 7, 2026, final=False,
+                                                  extra_sections=[section])
+    assert "LINE PATH — CLV THROUGH THE WEEK" in text and "-4.5%*" in text and "Record (1u each):" in text
+    assert "Line path — CLV through the week" in html and "<pre" not in html      # a real table, not raw text
+    assert "font-weight:700;'>-4.5%*</td>" in html and "Average (by units)" in html and "2-1-0, +0.90u" in html
 
 
 def test_followup_will_run_only_with_a_pending_deferral(tmp_path, monkeypatch):

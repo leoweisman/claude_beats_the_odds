@@ -27,6 +27,7 @@ every week's has, it stops straight away — no backup, no API calls):
 import json
 import logging
 import statistics
+import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -875,6 +876,88 @@ def _headline(summary: dict[str, Any], season: bool = False) -> list[tuple[str, 
          if pinnacle_summary(summary) else [])
 
 
+@dataclass
+class EmailTable:
+    """A table in an extra results-email section: first column left-aligned, the rest right-aligned."""
+    header: list[str]
+    rows: list[list[str]]
+    total: list[str] | None = None      # a summary row, set off by a rule and shown bold
+    caption: str = ""                   # small heading above the table
+    highlight: str = ""                 # cells ending with this marker are shown bold
+
+
+@dataclass
+class EmailSection:
+    """
+    An extra block in the results email (the line path, the benchmark). Each
+    item in `blocks` is a paragraph (str), a table (EmailTable), or a list of
+    (name, value) pairs shown like the headline numbers.
+    """
+    title: str
+    blocks: list = field(default_factory=list)
+
+
+def _section_text(section: EmailSection) -> list[str]:
+    """Plain-text version of an extra section (fixed-width tables, wrapped paragraphs)."""
+    lines = ["-" * 50, section.title.upper(), "-" * 50]
+    for block in section.blocks:
+        if isinstance(block, EmailTable):
+            every = [block.header] + block.rows + ([block.total] if block.total else [])
+            widths = [max(len(r[i]) for r in every) for i in range(len(block.header))]
+            render = lambda r: "  " + "  ".join(v.ljust(w) if i == 0 else v.rjust(w)
+                                                for i, (v, w) in enumerate(zip(r, widths)))
+            rule = "  " + "  ".join("-" * w for w in widths)
+            if block.caption:
+                lines.append(f"  {block.caption}:")
+            lines += [render(block.header), rule] + [render(r) for r in block.rows]
+            if block.total:
+                lines += [rule, render(block.total)]
+        elif isinstance(block, str):
+            lines += textwrap.wrap(block, 96, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False)
+        else:
+            width = max(len(name) for name, _ in block) + 2
+            lines += [f"  {(name + ':') if name else '':<{width}}{value}" for name, value in block]
+        lines.append("")
+    return lines
+
+
+def _section_html(section: EmailSection) -> str:
+    """HTML version of an extra section, styled like the results table."""
+    cell = "padding:6px 8px;border-bottom:1px solid #e5e5e5;vertical-align:top;"
+    parts = [f"<h3 style='color:#888;margin-top:24px;margin-bottom:8px;'>{_escape(section.title)}</h3>"]
+    for block in section.blocks:
+        if isinstance(block, EmailTable):
+            align = lambda i: "text-align:left;" if i == 0 else "text-align:right;white-space:nowrap;"
+            head = "".join(f"<th style='{cell}{align(i)}font-size:12px;color:#666;font-weight:600;'>{_escape(c)}</th>"
+                           for i, c in enumerate(block.header))
+
+            def row_html(row: list[str], total: bool = False) -> str:
+                extra = "font-weight:700;border-top:2px solid #ccc;" if total else ""
+                tds = ""
+                for i, value in enumerate(row):
+                    bold = "font-weight:700;" if block.highlight and value.endswith(block.highlight) else ""
+                    muted = "color:#aaa;" if value in ("·", "NM") else ""
+                    tds += f"<td style='{cell}{align(i)}{extra}{bold}{muted}'>{_escape(value)}</td>"
+                return f"<tr>{tds}</tr>"
+
+            body = "".join(row_html(r) for r in block.rows) + (row_html(block.total, True) if block.total else "")
+            caption = (f"<div style='margin:12px 0 4px 0;font-size:13px;font-weight:600;color:#666;'>"
+                       f"{_escape(block.caption)}</div>" if block.caption else "")
+            parts.append(f"{caption}<div style='overflow-x:auto;'><table style='border-collapse:collapse;"
+                         f"width:100%;font-size:13px;'><thead><tr>{head}</tr></thead><tbody>{body}</tbody>"
+                         f"</table></div>")
+        elif isinstance(block, str):
+            parts.append(f"<div style='margin:6px 0;font-size:12px;color:#888;'>{_escape(block)}</div>")
+        else:
+            items = "".join(
+                f"<tr><td style='padding:2px 12px 2px 0;color:#666;white-space:nowrap;'>{_escape(name)}</td>"
+                f"<td style='padding:2px 0;font-weight:600;'>{_escape(value)}</td></tr>"
+                for name, value in block)
+            parts.append(f"<div style='background:#f0f4f8;border-radius:8px;padding:12px 14px;margin:8px 0;'>"
+                         f"<table style='font-size:14px;border-collapse:collapse;'>{items}</table></div>")
+    return "".join(parts)
+
+
 def build_post_mortem_email(
     week_picks: list[Pick],
     season_picks: list[Pick],
@@ -888,7 +971,7 @@ def build_post_mortem_email(
     analyzed: list[AnalyzedGame] | None = None,
     arm_label: str = "",
     show_scan: bool = True,
-    extra_sections: list[tuple[str, list[str]]] | None = None,
+    extra_sections: list[EmailSection] | None = None,
 ) -> tuple[str, str, str]:
     """
     Build the post-mortem email.
@@ -911,8 +994,8 @@ def build_post_mortem_email(
             at the time of the pick.
         arm_label: 'Control' or 'Self-Improving', shown in the subject and heading.
         show_scan: False for the Self-Improving arm, which has no scan.
-        extra_sections: (title, lines) blocks shown after the results and
-            scan, as fixed-width text (the line path and benchmark).
+        extra_sections: EmailSection blocks shown after the results and
+            scan (the line path and benchmark).
 
     Returns:
         (subject, plain-text body, HTML body).
@@ -971,8 +1054,8 @@ def build_post_mortem_email(
         lines += ["", "  Every in-scope game gets a deep dive; the scan's flag is only a label.", ""]
     else:
         lines.append("")
-    for title, section in extra_sections or []:
-        lines += ["-" * 50, title.upper(), "-" * 50] + [f"  {line}" for line in section] + [""]
+    for section in extra_sections or []:
+        lines += _section_text(section)
     lines += CLV_PCT_EXPLANATION + ["", "— CFB Betting Analysis Agent", ""]
     text_body = "\n".join(lines)
 
@@ -1043,12 +1126,7 @@ def build_post_mortem_email(
         if show_scan else ""
     )
 
-    extra_html = "".join(
-        f"<h3 style='color:#888;margin-top:24px;'>{_escape(title)}</h3>"
-        f"<div style='overflow-x:auto;'><pre style='font-size:12px;line-height:1.4;color:#444;margin:0;'>"
-        f"{_escape(chr(10).join(section))}</pre></div>"
-        for title, section in extra_sections or []
-    )
+    extra_html = "".join(_section_html(section) for section in extra_sections or [])
 
     html_body = f"""\
 <!DOCTYPE html>
@@ -1211,7 +1289,7 @@ def run_results_job(
             came after ESPN's kickoff (post_mortem.py --recheck-clv, after a
             fix to how closing prices are read). Only post-mortem fields change.
         extra_sections: Optional function (week, that week's picks) -> list of
-            (title, lines) for the email (the line path and benchmark). A
+            EmailSection blocks for the email (the line path and benchmark). A
             failure there leaves those sections out; the email still goes.
 
     Returns:
@@ -1390,7 +1468,7 @@ def run_results_job(
     return report
 
 
-def _sections(extra_sections, week: int, picks: list[Pick]) -> list[tuple[str, list[str]]]:
+def _sections(extra_sections, week: int, picks: list[Pick]) -> list[EmailSection]:
     """The email's extra sections, or none if working them out fails (never stops the email)."""
     if extra_sections is None:
         return []
