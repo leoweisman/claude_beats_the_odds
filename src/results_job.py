@@ -743,13 +743,25 @@ def build_flags(
                 flags.append(f"NO CLV %: {what}. Reason: {price_problems[pick.pick_id]}.")
         elif pick.clv_pct_consensus is None:
             flags.append(f"CLV % BLANK: {what}. No configured book had a closing price at the pick's line.")
-        elif pick.clv_pct_same_book is None:
+        elif pick.clv_pct_same_book is None and not _no_alternates_book(pick):
             book = pick.bookmaker or "the pick's book"
             flags.append(
                 f"SAME-BOOK CLV % BLANK: {what}. {book} had no closing price at the pick's line; "
                 f"consensus CLV % is {format_clv_pct(pick.clv_pct_consensus)}."
             )
     return flags
+
+
+# Books whose alternate lines The-Odds-API doesn't carry (live or historical):
+# once the line moves off a pick's number, their closing price at that line
+# can't be found. Expected, so a footnote rather than a "needs attention" flag.
+NO_ALTERNATES_BOOKS = {"williamhill_us"}       # Caesars
+
+
+def _no_alternates_book(pick: Pick) -> bool:
+    """A same-book CLV % that is blank only because the pick's book publishes no alternate lines."""
+    return (pick.bookmaker_key in NO_ALTERNATES_BOOKS and pick.clv_pct_same_book is None
+            and pick.clv_pct_consensus is not None)
 
 
 # ---------------------------------------------------------------------------
@@ -1019,6 +1031,9 @@ def build_post_mortem_email(
     grade_command = 'python scripts/grade_pick.py --team "Team Name" --home-score 27 --away-score 24'
     few_note = (f"* Median from fewer than {MIN_CONSENSUS_BOOKS} books — treat with care."
                 if any(r.few_books for r in rows) else "")
+    no_alt_books = sorted({p.bookmaker or p.bookmaker_key for p in week_picks if _no_alternates_book(p)})
+    alt_note = (f"{' and '.join(no_alt_books)} publishes no alternate lines, so where the line moved off the "
+                f"pick's number, same-book CLV % is n/a; the median is shown." if no_alt_books else "")
 
     subject = (
         f"[{label}] Results — Week {week}, {season}: "
@@ -1051,6 +1066,8 @@ def build_post_mortem_email(
         lines.append("  (Final score is away team first.)")
         if few_note:
             lines.append(f"  {few_note}")
+        if alt_note:
+            lines.append(f"  {alt_note}")
     else:
         lines.append("  No picks this week.")
 
@@ -1111,8 +1128,8 @@ def build_post_mortem_email(
                 f"<td style='{cell}white-space:nowrap;color:#666;'>{_escape(r.pinnacle)}</td>"
                 "</tr>"
             )
-        note = (f"<div style='font-size:12px;color:#888;margin-top:6px;'>{_escape(few_note)}</div>"
-                if few_note else "")
+        note = "".join(f"<div style='font-size:12px;color:#888;margin-top:6px;'>{_escape(n)}</div>"
+                       for n in (few_note, alt_note) if n)
         results_html = (
             "<div style='overflow-x:auto;'><table style='border-collapse:collapse;width:100%;font-size:13px;'>"
             f"<thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>{note}"

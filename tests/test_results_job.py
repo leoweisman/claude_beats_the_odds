@@ -484,6 +484,18 @@ class TestClvPercent:
         text = report.weeks[0].email[1]
         assert "n/a / +4.9%*" in text and "* Median from fewer than 3 books" in text
 
+    def test_caesars_without_the_line_is_a_footnote_not_a_flag(self, env):
+        """Caesars publishes no alternate lines, so a moved line can't be priced there: expected, not flagged."""
+        env.log(bookmaker="Caesars", bookmaker_key="williamhill_us")
+        alts = alternate_game(spreads={"draftkings": [(10.5, -122)], "fanduel": [(10.5, -120)]})
+        report = env.run(FakeClient(scores=[GEORGIA_FINAL], alt_games={"evt_georgia_auburn": alts}),
+                         SATURDAY_NIGHT)
+        assert env.picks()[0].clv_pct_same_book is None and env.picks()[0].clv_pct_consensus is not None
+        assert not any("SAME-BOOK CLV % BLANK" in f for f in report.weeks[0].flags)
+        text, html = report.weeks[0].email[1], report.weeks[0].email[2]
+        assert "Caesars publishes no alternate lines" in text and "Caesars publishes no alternate lines" in html
+        assert "Needs attention" not in html
+
 
 class TestAnalyzedGames:
     """Closing lines and scores for every analyzed game, passes included."""
