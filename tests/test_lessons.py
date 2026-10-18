@@ -133,3 +133,15 @@ def test_the_approved_seed_week_is_never_rebuilt(seeded):
         report = L.rebuild_lessons(6, 2026, db_path=db, directory=folder)
     claude.assert_not_called()
     assert report.method == "kept" and L.load_lessons(6, 2026, folder).card_ids == ["seed-pick"]
+
+
+def test_cards_carry_pinnacle_only_as_its_ev_figure():
+    """Case cards show CLV % at the book / median / Pinnacle fair, and never a Pinnacle price."""
+    pick = make_pick(pick_id="pin-1", clv_pct_same_book=0.148, clv_pct_consensus=0.144, clv_pct_pinnacle=0.149,
+                     pinnacle_price_at_line=-187, pinnacle_other_price=163)
+    review = PickReview(pick_id="pin-1", sport="ncaaf", season=2026, week=7, result="loss", verdict="bad_beat",
+                        confidence="medium", summary="Sound bet.", key_evidence=["Close moved a point our way."])
+    card, material = L.mechanical_card(pick, review), L.review_material(pick, review)
+    assert "+14.8% / +14.4% / +14.9%" in card and "+14.8% / +14.4% / +14.9%" in material
+    assert "-187" not in card + material and "163" not in card + material
+    assert "Pinnacle fair" in L.CARDS_INTRO and "Never write Pinnacle's" in L.BUILDER_PROMPT

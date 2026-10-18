@@ -147,7 +147,8 @@ def test_prompt_has_the_rules_the_facts_and_the_cfbd_summary(env):
     prompt = runner.prompts[0]
     assert "Judge the decision, not the outcome" in prompt
     assert "published BEFORE" in prompt
-    assert "This bet's CLV: +5.0% at its own book, +6.0% against the median" in prompt
+    assert "**At its own book: +5.0%.**" in prompt and "**Against the median of books: +6.0%.**" in prompt
+    assert "**Against Pinnacle's fair price: NM.**" in prompt                 # no Pinnacle number recorded
     assert "Auburn at Georgia" in prompt and "FINAL SCORE" in prompt          # CFBD game facts
     assert "the full write-up wasn't found" in prompt                         # no transcript in this test
 
@@ -189,3 +190,14 @@ def test_season_report_section_and_csv_columns(env):
     picks_csv, _ = write_exports("ncaaf", 2026, db_path=env.db, out_dir=env.tmp / "exports")
     rows = list(csv.DictReader(open(picks_csv)))
     assert {r["review_verdict"] for r in rows} == {"variance"}
+
+
+def test_pinnacle_reaches_the_review_only_as_its_ev_figure(env):
+    """The reviewer sees Pinnacle's fair CLV % but never Pinnacle's prices or line."""
+    pick = env.graded()
+    update_pick_post_mortem(pick.pick_id, db_path=env.db, clv_pct_pinnacle=0.149, pinnacle_price_at_line=-187,
+                            pinnacle_other_price=+163, pinnacle_fair_probability=0.6321)
+    _, runner = env.run()
+    prompt = runner.prompts[0]
+    assert "**Against Pinnacle's fair price: +14.9%.**" in prompt
+    assert "-187" not in prompt and "+163" not in prompt and "0.6321" not in prompt and "63.2" not in prompt

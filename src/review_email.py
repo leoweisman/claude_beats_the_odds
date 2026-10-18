@@ -40,6 +40,11 @@ logger = logging.getLogger(__name__)
 FIRST_EMAILED_WEEK = {2026: 6}   # earlier weeks were reviewed before this email existed
 
 
+
+def _pinnacle(pick) -> str:
+    """The pick's Pinnacle fair-price CLV % (estimated EV; NM when Pinnacle had no price at the line)."""
+    return "NM" if pick.clv_pct_pinnacle is None else format_clv_pct(pick.clv_pct_pinnacle)
+
 def _marker(sport: str, week: int, season: int, results_dir: Path | None) -> Path:
     return (results_dir or RESULTS_DIR) / f"{sport}_week_{week}_{season}_reviews_emailed.json"
 
@@ -114,14 +119,15 @@ def build_review_email(
     for r in ordered:
         p = picks[r.pick_id]
         lines.append(f"  {p.selection} — {_result_text(p)} — CLV {format_clv_pct(p.clv_pct_same_book)} / "
-                     f"{format_clv_pct(p.clv_pct_consensus)} — {r.verdict}")
+                     f"{format_clv_pct(p.clv_pct_consensus)} / {_pinnacle(p)} — {r.verdict}")
     for r in ordered:
         p = picks[r.pick_id]
         sd = f"{r.surprise_sd:+.1f} SD vs the {r.surprise_basis}" if r.surprise_sd is not None else "n/a"
         lines += ["", "-" * 50, f"{_matchup(p, games)} — {p.selection}", "",
                   f"Result:   {_result_text(p)} — final {p.away_team} {p.away_score}, {p.home_team} {p.home_score}",
                   f"Bet:      {p.selection} ({p.bet_type}) at {p.bookmaker} {p.odds:+d}, {p.unit_size:g}u [{p.confidence}]",
-                  f"CLV:      {format_clv_pct(p.clv_pct_same_book)} at its book / {format_clv_pct(p.clv_pct_consensus)} vs median",
+                  f"CLV:      {format_clv_pct(p.clv_pct_same_book)} at its book / {format_clv_pct(p.clv_pct_consensus)} vs median"
+                  f" / {_pinnacle(p)} vs Pinnacle fair",
                   f"Surprise: {sd}",
                   f"Verdict:  {r.verdict} — {VERDICTS.get(r.verdict, '')} (confidence: {r.confidence or 'n/a'})",
                   "", r.summary or "(no summary)", "", "Key evidence:", *[f"  - {e}" for e in r.key_evidence],
@@ -136,12 +142,13 @@ def build_review_email(
     # --- HTML ---
     cell = "padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top;"
     head = "".join(f"<th style='{cell}text-align:left;color:#666;font-weight:600;'>{h}</th>"
-                   for h in ("Pick", "Result", "CLV % (book / median)", "Verdict"))
+                   for h in ("Pick", "Result", "CLV % (book / median)", "Pinnacle", "Verdict"))
     rows = "".join(
         f"<tr><td style='{cell}'>{escape(picks[r.pick_id].selection)}</td>"
         f"<td style='{cell}white-space:nowrap;'>{escape(_result_text(picks[r.pick_id]))}</td>"
         f"<td style='{cell}white-space:nowrap;'>{format_clv_pct(picks[r.pick_id].clv_pct_same_book)} / "
         f"{format_clv_pct(picks[r.pick_id].clv_pct_consensus)}</td>"
+        f"<td style='{cell}white-space:nowrap;color:#666;'>{_pinnacle(picks[r.pick_id])}</td>"
         f"<td style='{cell}'>{escape(r.verdict.replace('_', ' '))}</td></tr>"
         for r in ordered
     )
@@ -152,7 +159,8 @@ def build_review_email(
         facts = [
             ("Result", f"{_result_text(p)} — final {p.away_team} {p.away_score}, {p.home_team} {p.home_score}"),
             ("Bet", f"{p.selection} ({p.bet_type}) at {p.bookmaker} {p.odds:+d}, {p.unit_size:g}u [{p.confidence}]"),
-            ("CLV", f"{format_clv_pct(p.clv_pct_same_book)} at its book / {format_clv_pct(p.clv_pct_consensus)} vs median"),
+            ("CLV", f"{format_clv_pct(p.clv_pct_same_book)} at its book / {format_clv_pct(p.clv_pct_consensus)} vs median"
+                    f" / {_pinnacle(p)} vs Pinnacle fair"),
             ("Surprise", sd),
         ]
         facts_html = "".join(f"<div style='font-size:13px;color:#555;'><b>{k}:</b> {escape(v)}</div>" for k, v in facts)

@@ -46,7 +46,9 @@ OWN_SOURCE = "self-improving"
 
 CARDS_INTRO = (
     "One card per reviewed pick. \"Verdict\" is the reviewer's judgment of the decision, not the outcome. "
-    "CLV is the pick's price against the closing price at the same line (at its book / median across books)."
+    "CLV % is the pick's price against the closing price at the same line: at its book / median across books / "
+    "Pinnacle fair — the last is the bet's estimated expected value against Pinnacle's closing price with its "
+    "margin removed (0 = break-even; NM = no Pinnacle price). Cards from before Week 7 show only the first two."
 )
 LESSONS_TAIL = (
     "They are patterns to check your reasoning against, not rules, and they come from a small sample. "
@@ -207,7 +209,8 @@ analyst word for word, so write plainly and precisely.
 ## Task 1 — write a case card for each NEW reviewed pick below
 
 Use exactly the format of the existing cards. Do not mention the result (win, loss, push) or the \
-final score of that pick's game; the verdict and CLV carry the judgment. Facts about other games \
+final score of that pick's game; the verdict and CLV carry the judgment. Never write Pinnacle's \
+prices or lines in a card or lesson; use only the Pinnacle fair CLV % given. Facts about other games \
 (for example a team's earlier scores) are fine when the review relies on them. Reasoning: 3-4 \
 sentences. Review finding: the review's main point in 2-4 sentences.
 
@@ -220,7 +223,7 @@ CARD: <pick id>
 - **Verdict:** <verdict> — <plain meaning> (<review confidence> confidence).
 - **Review finding:** ...
 - **What would have changed the decision:** ...
-- **CLV:** <book> / <median>
+- **CLV %:** <book> / <median> / <Pinnacle fair>
 END_CARD
 
 ## Task 2 — rewrite the lessons list from ALL the cards (existing and new)
@@ -262,6 +265,11 @@ VERDICT_MEANINGS = {
 }
 
 
+def _pinnacle(pick: Pick) -> str:
+    """Pinnacle fair CLV % (the bet's estimated EV; never Pinnacle's prices or line)."""
+    return "NM" if pick.clv_pct_pinnacle is None else format_clv_pct(pick.clv_pct_pinnacle)
+
+
 def review_material(pick: Pick, review: PickReview) -> str:
     """What the builder gets for one new reviewed pick."""
     return "\n".join([
@@ -274,7 +282,8 @@ def review_material(pick: Pick, review: PickReview) -> str:
         "Key evidence: " + " | ".join(review.key_evidence or []),
         f"What would have changed the decision: {review.would_have_changed}",
         f"Review summary: {review.summary}",
-        f"CLV: {format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}",
+        f"CLV % (book / median / Pinnacle fair): {format_clv_pct(pick.clv_pct_same_book)} / "
+        f"{format_clv_pct(pick.clv_pct_consensus)} / {_pinnacle(pick)}",
     ])
 
 
@@ -290,7 +299,8 @@ def mechanical_card(pick: Pick, review: PickReview) -> str:
         f"({review.confidence or 'unknown'} confidence).",
         "- **Review finding:** " + "; ".join(review.key_evidence or [review.summary]),
         f"- **What would have changed the decision:** {review.would_have_changed or 'Nothing'}",
-        f"- **CLV:** {format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}",
+        f"- **CLV %:** {format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)} / "
+        f"{_pinnacle(pick)}",
     ])
 
 

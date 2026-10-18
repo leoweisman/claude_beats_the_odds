@@ -176,12 +176,16 @@ def context_text(pick: Pick, game: Optional[AnalyzedGame]) -> str:
     return "\n".join(lines) or "(no context recorded)"
 
 
-def clv_line(pick: Pick) -> str:
-    if pick.clv_pct_consensus is None and pick.clv_pct_same_book is None:
-        return "This bet's CLV wasn't recorded."
-    return (f"This bet's CLV: {format_clv_pct(pick.clv_pct_same_book)} at its own book, "
-            f"{format_clv_pct(pick.clv_pct_consensus)} against the median of books "
-            f"(positive = the price beat the close).")
+def clv_values(pick: Pick) -> dict[str, str]:
+    """
+    The three CLV % numbers the review prompt shows. Pinnacle appears only as
+    the fair-price EV figure, never its prices or line (they never reach a review).
+    """
+    return {
+        "clv_book": format_clv_pct(pick.clv_pct_same_book),
+        "clv_median": format_clv_pct(pick.clv_pct_consensus),
+        "clv_pinnacle": "NM" if pick.clv_pct_pinnacle is None else format_clv_pct(pick.clv_pct_pinnacle),
+    }
 
 
 def build_review_prompt(pick: Pick, game: Optional[AnalyzedGame], facts: str, analysis: str, research: str) -> str:
@@ -195,7 +199,7 @@ def build_review_prompt(pick: Pick, game: Optional[AnalyzedGame], facts: str, an
         result_line=f"{(pick.result or 'not graded').upper()} {pnl}. {score}",
         pick_time=_et(pick.timestamp),
         kickoff=_et(pick.commence_time),
-        clv_line=clv_line(pick),
+        **clv_values(pick),
         surprise_line=surprise["text"],
         pick_detail=pick_detail(pick),
         analysis_text=analysis[:MAX_ANALYSIS_CHARS] if analysis else "(the full write-up wasn't found)",
@@ -404,7 +408,8 @@ def write_week_file(sport: str, season: int, week: int, db_path: Path | None = N
             f"({p.pnl_units:+.2f}u) — final {p.away_team} {p.away_score}, {p.home_team} {p.home_score}"
             if p.pnl_units is not None else f"- **Result:** {p.result}",
             f"- **Bet:** {p.selection} ({p.bet_type}) at {p.bookmaker} {p.odds:+d}, {p.unit_size:g}u [{p.confidence}]",
-            f"- **CLV:** {format_clv_pct(p.clv_pct_same_book)} at its book / {format_clv_pct(p.clv_pct_consensus)} vs median",
+            f"- **CLV:** {format_clv_pct(p.clv_pct_same_book)} at its book / {format_clv_pct(p.clv_pct_consensus)} vs median"
+            f" / {clv_values(p)['clv_pinnacle']} vs Pinnacle fair",
             f"- **Surprise:** {sd}",
             f"- **Verdict:** **{r.verdict}** — {VERDICTS.get(r.verdict, '')} (confidence: {r.confidence or 'n/a'})",
             "",

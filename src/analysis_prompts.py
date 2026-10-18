@@ -518,9 +518,25 @@ flawed analysis; a loss can be a sound bet.
 2. **Only what was knowable before the pick counts as "missed".** You may call information \
 missed only if you can cite a source published BEFORE {pick_time} Eastern that the analysis \
 didn't use or misread. Anything that came out after the pick is news_after_pick, not a miss.
-3. **Closing line value is your anchor.** {clv_line} If the market moved toward the bet, lean \
-toward the bet having been reasonable; if it moved against it, ask what the market knew. If \
-your verdict goes against the CLV evidence, say why.
+3. **Closing line value is your anchor.** Three measures of this bet's price against the closing \
+market, each at the bet's exact line (positive = better than the close):
+   - **At its own book: {clv_book}.** The bet's decimal odds ÷ that book's closing decimal odds, − 1. \
+Both prices include the book's margin.
+   - **Against the median of books: {clv_median}.** The same, against the median closing price across \
+our New York books. The bet usually took the best price on offer, so part of this is price shopping \
+rather than the read on the game.
+   - **Against Pinnacle's fair price: {clv_pinnacle}.** Pinnacle's two closing prices for this bet's \
+line are turned into implied probabilities and scaled to sum to 100%, which removes its margin. This \
+number is the bet's decimal odds × that fair probability, − 1: its estimated expected value. \
+0 = break-even; a −110 bet whose line never moved shows about −4.5%. NM = Pinnacle had no two-sided \
+price at this line.
+
+   Use the Pinnacle number to judge whether the bet was +EV, and the other two for the shopping edge \
+and how the line moved. That rests on an assumption: that Pinnacle's close, the sharpest widely used \
+market, is the fair price. The assumption is well supported, but it is not a fact, and any single \
+game's close can be off. If Pinnacle is NM, use the median instead. If the market moved toward the \
+bet, lean toward it having been reasonable; if it moved against, ask what the market knew. If your \
+verdict goes against the CLV evidence, say why.
 4. **Size the surprise.** {surprise_line} About two-thirds of results land within 1 SD of the \
 expected number; a result within 1 SD is ordinary noise.
 5. **Don't build a story from the box score.** "They threw three interceptions" explains the \
@@ -576,7 +592,8 @@ decision, wasn't found or was misread. Requires PRE_PICK_SOURCES.
 - **misjudged**: the analysis had the relevant information but weighed it wrongly (for example \
 over-trusted a rating or misread a matchup).
 - **poor_number**: the read on the game was reasonable but the price or number gave little or \
-no edge — often shown by negative CLV.
+no edge — usually shown by a Pinnacle fair number at or below 0 (or negative median CLV where \
+Pinnacle is NM).
 """
 
 # Added when a review's first answer broke one of the block rules
