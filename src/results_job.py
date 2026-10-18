@@ -884,6 +884,7 @@ class EmailTable:
     total: list[str] | None = None      # a summary row, set off by a rule and shown bold
     caption: str = ""                   # small heading above the table
     highlight: str = ""                 # cells ending with this marker are shown bold
+    subtitles: list[str] | None = None  # small grey line under each row's first cell (e.g. the matchup)
 
 
 @dataclass
@@ -902,14 +903,16 @@ def _section_text(section: EmailSection) -> list[str]:
     lines = ["-" * 50, section.title.upper(), "-" * 50]
     for block in section.blocks:
         if isinstance(block, EmailTable):
-            every = [block.header] + block.rows + ([block.total] if block.total else [])
+            rows = [[f"{r[0]} ({sub})" if sub else r[0]] + r[1:]
+                    for r, sub in zip(block.rows, block.subtitles or [""] * len(block.rows))]
+            every = [block.header] + rows + ([block.total] if block.total else [])
             widths = [max(len(r[i]) for r in every) for i in range(len(block.header))]
             render = lambda r: "  " + "  ".join(v.ljust(w) if i == 0 else v.rjust(w)
                                                 for i, (v, w) in enumerate(zip(r, widths)))
             rule = "  " + "  ".join("-" * w for w in widths)
             if block.caption:
                 lines.append(f"  {block.caption}:")
-            lines += [render(block.header), rule] + [render(r) for r in block.rows]
+            lines += [render(block.header), rule] + [render(r) for r in rows]
             if block.total:
                 lines += [rule, render(block.total)]
         elif isinstance(block, str):
@@ -931,16 +934,20 @@ def _section_html(section: EmailSection) -> str:
             head = "".join(f"<th style='{cell}{align(i)}font-size:12px;color:#666;font-weight:600;'>{_escape(c)}</th>"
                            for i, c in enumerate(block.header))
 
-            def row_html(row: list[str], total: bool = False) -> str:
+            def row_html(row: list[str], total: bool = False, subtitle: str = "") -> str:
                 extra = "font-weight:700;border-top:2px solid #ccc;" if total else ""
                 tds = ""
                 for i, value in enumerate(row):
                     bold = "font-weight:700;" if block.highlight and value.endswith(block.highlight) else ""
                     muted = "color:#aaa;" if value in ("·", "NM") else ""
-                    tds += f"<td style='{cell}{align(i)}{extra}{bold}{muted}'>{_escape(value)}</td>"
+                    sub = (f"<div style='font-size:12px;color:#888;margin-top:2px;font-weight:400;'>"
+                           f"{_escape(subtitle)}</div>" if i == 0 and subtitle else "")
+                    tds += f"<td style='{cell}{align(i)}{extra}{bold}{muted}'>{_escape(value)}{sub}</td>"
                 return f"<tr>{tds}</tr>"
 
-            body = "".join(row_html(r) for r in block.rows) + (row_html(block.total, True) if block.total else "")
+            subtitles = block.subtitles or [""] * len(block.rows)
+            body = ("".join(row_html(r, subtitle=sub) for r, sub in zip(block.rows, subtitles))
+                    + (row_html(block.total, True) if block.total else ""))
             caption = (f"<div style='margin:12px 0 4px 0;font-size:13px;font-weight:600;color:#666;'>"
                        f"{_escape(block.caption)}</div>" if block.caption else "")
             parts.append(f"{caption}<div style='overflow-x:auto;'><table style='border-collapse:collapse;"

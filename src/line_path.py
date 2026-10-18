@@ -51,7 +51,7 @@ from typing import Any, Iterable, Optional
 
 from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import AnalyzedGame, Pick
-from src.game_context import short_selection
+from src.game_context import short_matchup, short_selection
 from src.game_filter import EASTERN
 from src.game_log import get_analyzed_games
 from src.grading import (
@@ -521,6 +521,11 @@ def split_cells(picks: list[Pick], paths: dict[str, dict[str, PathRow]]) -> tupl
     return header, rows
 
 
+def kickoff_order(picks: list[Pick]) -> list[Pick]:
+    """Picks in kickoff order (the line-path table's row order)."""
+    return sorted(picks, key=lambda x: (x.commence_time or datetime.max.replace(tzinfo=timezone.utc), x.selection))
+
+
 def path_cells(picks: list[Pick], paths: dict[str, dict[str, PathRow]],
                kind: str = "pinnacle") -> tuple[list[str], list[list[str]], list[str]]:
     """
@@ -531,7 +536,7 @@ def path_cells(picks: list[Pick], paths: dict[str, dict[str, PathRow]],
               if label != "thu_pull" or any("thu_pull" in paths.get(p.pick_id, {}) for p in picks)]
     header = ["Pick"] + [CHECKPOINT_NAMES[label] for label in labels] + ["Close"]
     cells = []
-    for p in sorted(picks, key=lambda x: (x.commence_time or datetime.max.replace(tzinfo=timezone.utc), x.selection)):
+    for p in kickoff_order(picks):
         path = paths.get(p.pick_id, {})
         row = [short_selection(p)[:24]]
         for label in labels:
@@ -757,7 +762,8 @@ def email_sections(week: int, season: int, picks: list[Pick], config: dict, db_p
         split_header, split_rows = split_cells(picks, paths)
         sections.append(EmailSection("Line path — CLV through the week", [
             "EV vs Pinnacle's fair price at each checkpoint.",
-            EmailTable(header, rows, total=average, highlight="*"),
+            EmailTable(header, rows, total=average, highlight="*",
+                       subtitles=[short_matchup(p.away_team, p.home_team) for p in kickoff_order(picks)]),
             " ".join(PATH_EXPLANATION),
             EmailTable(split_header, split_rows, caption="Shopping edge vs. market movement"),
         ]))
