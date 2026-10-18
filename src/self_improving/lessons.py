@@ -10,7 +10,11 @@ of this.
 
 Storage (data/self_improving/lessons/):
   - cards.json: one case card per reviewed pick, written once and then kept
-    word for word ({pick_id: {"week", "source", "card"}}).
+    word for word ({pick_id: {"week", "source", "card"}}). The one exception:
+    when a week's reviews are re-run under a new review prompt, the operator
+    may retire that week's cards (`retire_cards`), and the next rebuild writes
+    them again from the newest reviews. Retired cards are moved to
+    cards_retired.json, never deleted. The seed cards are never retired.
   - ncaaf_2026_week_N.json: the lessons list the Week N deep dives see, with
     the card ids in use, how it was built, and a version tag.
 
@@ -48,7 +52,7 @@ CARDS_INTRO = (
     "One card per reviewed pick. \"Verdict\" is the reviewer's judgment of the decision, not the outcome. "
     "CLV % is the pick's price against the closing price at the same line: at its book / median across books / "
     "Pinnacle fair — the last is the bet's estimated expected value against Pinnacle's closing price with its "
-    "margin removed (0 = break-even; NM = no Pinnacle price). Cards from before Week 7 show only the first two."
+    "margin removed (0 = break-even; NM = no Pinnacle price). Week 5 cards show only the first two."
 )
 LESSONS_TAIL = (
     "They are patterns to check your reasoning against, not rules, and they come from a small sample. "
@@ -86,6 +90,31 @@ def save_cards(cards: dict[str, dict], directory: Path | None = None) -> None:
     path = _cards_path(directory)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cards, indent=2))
+
+
+def retire_cards(week: int, reason: str, directory: Path | None = None) -> list[str]:
+    """
+    Take a week's own cards out of use so the next rebuild writes them again
+    from the newest reviews (after that week's reviews were re-run under a new
+    review prompt; only with the operator's OK). The cards are moved to
+    cards_retired.json with the time and reason, never deleted. Seed cards
+    are refused. Returns the retired pick ids.
+    """
+    if not reason.strip():
+        raise ValueError("A reason is required to retire cards.")
+    cards = load_cards(directory)
+    ids = [i for i, c in cards.items() if c.get("week") == week]
+    if any(cards[i].get("source") == SEED_SOURCE for i in ids):
+        raise ValueError(f"Week {week} holds the operator-approved seed cards, which are never retired.")
+    if not ids:
+        return []
+    path = (directory or SI_LESSONS_DIR) / "cards_retired.json"
+    retired = json.loads(path.read_text()) if path.exists() else []
+    stamp = datetime.now(timezone.utc).isoformat()
+    retired += [{"pick_id": i, **cards[i], "retired_at": stamp, "reason": reason.strip()} for i in ids]
+    path.write_text(json.dumps(retired, indent=2))      # saved before the cards are removed
+    save_cards({i: c for i, c in cards.items() if i not in ids}, directory)
+    return ids
 
 
 def lessons_intro(cards: dict[str, dict], card_ids: list[str]) -> str:

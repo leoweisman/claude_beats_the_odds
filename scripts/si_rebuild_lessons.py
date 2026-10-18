@@ -14,6 +14,10 @@ starting Claude. Read the result in data/self_improving/lessons/.
 Usage:
   python scripts/si_rebuild_lessons.py                 # this week
   python scripts/si_rebuild_lessons.py --week 7
+
+  # After a week's reviews were re-run under a new review prompt (operator's OK only):
+  # retire that week's cards (archived in cards_retired.json); the next rebuild writes them again
+  python scripts/si_rebuild_lessons.py --retire-cards-week 6 --reason "why"
 """
 
 import argparse
@@ -28,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.weekly_job import load_env_file
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, find_claude
 from src.config_loader import load_config
-from src.self_improving.lessons import rebuild_lessons
+from src.self_improving.lessons import rebuild_lessons, retire_cards
 from src.weekly_job import current_week
 
 logging.basicConfig(
@@ -44,7 +48,20 @@ def main() -> int:
     parser.add_argument("--week", type=int, default=None, help="The week whose deep dives will use them (default: this week)")
     parser.add_argument("--season", type=int, default=None)
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--retire-cards-week", type=int, default=None,
+                        help="Only retire this week's cards (no rebuild); the next rebuild writes them again")
+    parser.add_argument("--reason", default="", help="Required with --retire-cards-week")
     args = parser.parse_args()
+
+    if args.retire_cards_week is not None:
+        try:
+            ids = retire_cards(args.retire_cards_week, args.reason)
+        except ValueError as e:
+            print(f"\nERROR: {e}")
+            return 1
+        print(f"\n  Retired {len(ids)} Week {args.retire_cards_week} card(s) (kept in cards_retired.json); "
+              "the next rebuild writes them again from the newest reviews.")
+        return 0
 
     load_env_file()
     try:

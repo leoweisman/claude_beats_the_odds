@@ -1,5 +1,6 @@
 """Tests for the Self-Improving lessons and case cards. Claude is mocked."""
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -145,3 +146,34 @@ def test_cards_carry_pinnacle_only_as_its_ev_figure():
     assert "+14.8% / +14.4% / +14.9%" in card and "+14.8% / +14.4% / +14.9%" in material
     assert "-187" not in card + material and "163" not in card + material
     assert "Pinnacle fair" in L.CARDS_INTRO and "Never write Pinnacle's" in L.BUILDER_PROMPT
+
+
+def test_retired_cards_are_archived_and_written_again_from_the_newest_review(seeded):
+    folder, db, _ = seeded
+    own_pick(db)
+    with patch("src.self_improving.lessons.run_claude",
+               return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))):
+        L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    old_card = L.load_cards(folder)["own-1"]["card"]
+    save_review(PickReview(pick_id="own-1", sport="ncaaf", season=2026, week=6, result="win",
+                           verdict="poor_number", confidence="medium", summary="Rerun."), db)
+
+    assert L.retire_cards(6, "re-reviewed under the new prompt", folder) == ["own-1"]
+    assert "own-1" not in L.load_cards(folder) and "seed-pick" in L.load_cards(folder)
+    [archived] = json.loads((folder / "cards_retired.json").read_text())
+    assert archived["card"] == old_card and archived["reason"] == "re-reviewed under the new prompt"
+
+    with patch("src.self_improving.lessons.run_claude",
+               return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))) as claude:
+        report = L.rebuild_lessons(8, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    assert report.new_cards == 1 and "Verdict: poor_number" in claude.call_args.args[0]
+    assert L.load_lessons(8, 2026, folder).card_ids == ["seed-pick", "own-1"]
+
+
+def test_seed_cards_are_never_retired(seeded):
+    folder, _, _ = seeded
+    with pytest.raises(ValueError, match="seed"):
+        L.retire_cards(5, "no", folder)
+    with pytest.raises(ValueError, match="reason"):
+        L.retire_cards(6, " ", folder)
+    assert "seed-pick" in L.load_cards(folder)
