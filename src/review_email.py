@@ -87,6 +87,17 @@ def _glance_pick(pick: Pick) -> str:
     return short_selection(pick)
 
 
+def _final_text(pick: Pick) -> str:
+    """How the game ended for this bet: 'lost by 4' (the picked team's margin) or '41 total'."""
+    if pick.home_score is None or pick.away_score is None:
+        return ""
+    if pick.bet_type == "total":
+        return f"{pick.home_score + pick.away_score} total"
+    margin = pick.home_score - pick.away_score
+    margin = margin if pick.selection_side == "home" else -margin
+    return "tied" if margin == 0 else f"{'won' if margin > 0 else 'lost'} by {abs(margin)}"
+
+
 def _total_rows(week: int, week_picks: list[Pick], season_picks: list[Pick]) -> list[tuple[str, str, str, str]]:
     """
     The two rows under the at-a-glance table: this week and the season to date
@@ -102,7 +113,7 @@ def _total_rows(week: int, week_picks: list[Pick], season_picks: list[Pick]) -> 
         s = summarize(graded)
         pinnacle = format_clv_pct(s["clv_pct_pinnacle"]) if s["clv_pct_pinnacle"] is not None else "NM"
         if s["clv_pct_pinnacle"] is not None and s["pinnacle_picks"] < len(graded):
-            pinnacle += f" ({s['pinnacle_picks']} of {len(graded)})"
+            pinnacle += f" ({s['pinnacle_picks']}/{len(graded)})"
         rows.append((f"{label} ({len(graded)} picks)", f"{s['record']} ({s['pnl']:+.2f}u)",
                      f"{format_clv_pct(s['clv_pct_same_book'])} / {format_clv_pct(s['clv_pct_consensus'])}", pinnacle))
     return rows
@@ -151,8 +162,8 @@ def build_review_email(
         lines.append(f"  {_glance_pick(p)} — {_result_text(p)} — CLV {format_clv_pct(p.clv_pct_same_book)} / "
                      f"{format_clv_pct(p.clv_pct_consensus)} / {_pinnacle(p)} — {r.verdict}")
     totals = _total_rows(week, list(picks.values()), season_picks if season_picks is not None else list(picks.values()))
-    for label, record, clv, pinnacle in totals:
-        lines.append(f"  {label} — {record} — CLV {clv} / {pinnacle} (unit-weighted average)")
+    for row_label, record, clv, pinnacle in totals:
+        lines.append(f"  {row_label} — {record} — CLV {clv} / {pinnacle} (unit-weighted average)")
     for r in ordered:
         p = picks[r.pick_id]
         sd = f"{r.surprise_sd:+.1f} SD vs the {r.surprise_basis}" if r.surprise_sd is not None else "n/a"
@@ -173,27 +184,29 @@ def build_review_email(
     text_body = "\n".join(lines)
 
     # --- HTML ---
-    cell = "padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top;"
+    # One line per row: every cell stays on one line (the table scrolls sideways on a narrow phone)
+    cell = "padding:6px 7px;border-bottom:1px solid #eee;vertical-align:top;white-space:nowrap;"
     head = "".join(f"<th style='{cell}text-align:left;color:#666;font-weight:600;'>{h}</th>"
-                   for h in ("Pick", "Result", "CLV % (book / median)", "Pinnacle", "Verdict"))
-    rows = "".join(
-        f"<tr><td style='{cell}'>{escape(_glance_pick(picks[r.pick_id]))}</td>"
-        f"<td style='{cell}white-space:nowrap;color:{RESULT_COLORS.get(picks[r.pick_id].result or '', '#333')};"
-        f"font-weight:600;'>{escape(_result_text(picks[r.pick_id]))}</td>"
-        f"<td style='{cell}white-space:nowrap;'>{format_clv_pct(picks[r.pick_id].clv_pct_same_book)} / "
-        f"{format_clv_pct(picks[r.pick_id].clv_pct_consensus)}</td>"
-        f"<td style='{cell}white-space:nowrap;color:#666;'>{_pinnacle(picks[r.pick_id])}</td>"
-        f"<td style='{cell}'>{escape(r.verdict.replace('_', ' '))}</td></tr>"
-        for r in ordered
-    )
-    for i, (label, record, clv, pinnacle) in enumerate(totals):
+                   for h in ("Pick", "Final", "Result", "CLV % book / median", "Pinnacle", "Verdict"))
+    rows = ""
+    for r in ordered:
+        p = picks[r.pick_id]
+        result = (p.result or "?").upper() + (f" {p.pnl_units:+.2f}u" if p.pnl_units is not None else "")
+        rows += (f"<tr><td style='{cell}'>{escape(_glance_pick(p))}</td>"
+                 f"<td style='{cell}color:#555;'>{escape(_final_text(p))}</td>"
+                 f"<td style='{cell}color:{RESULT_COLORS.get(p.result or '', '#333')};font-weight:600;'>{escape(result)}</td>"
+                 f"<td style='{cell}'>{format_clv_pct(p.clv_pct_same_book)} / {format_clv_pct(p.clv_pct_consensus)}</td>"
+                 f"<td style='{cell}color:#666;'>{_pinnacle(p)}</td>"
+                 f"<td style='{cell}'>{escape(r.verdict.replace('_', ' '))}</td></tr>")
+    for i, (row_label, record, clv, pinnacle) in enumerate(totals):
         top = "border-top:2px solid #ccc;" if i == 0 else ""
-        rows += (f"<tr style='font-weight:600;background:#f7f7f7;'><td style='{cell}{top}'>{escape(label)}</td>"
-                 f"<td style='{cell}{top}white-space:nowrap;'>{escape(record)}</td>"
-                 f"<td style='{cell}{top}white-space:nowrap;'>{clv}</td>"
-                 f"<td style='{cell}{top}white-space:nowrap;'>{escape(pinnacle)}</td><td style='{cell}{top}'></td></tr>")
+        rows += (f"<tr style='font-weight:600;background:#f7f7f7;'><td style='{cell}{top}'>{escape(row_label)}</td>"
+                 f"<td style='{cell}{top}'></td><td style='{cell}{top}'>{escape(record)}</td>"
+                 f"<td style='{cell}{top}'>{clv}</td><td style='{cell}{top}'>{escape(pinnacle)}</td>"
+                 f"<td style='{cell}{top}'></td></tr>")
     totals_note = (" The bottom rows cover every graded pick (this week, and the season through this week), "
                    "with CLV % as the unit-weighted average.") if totals else ""
+    totals_note += " 'Final' is the picked team's margin, or the combined score for a total."
     cards = []
     for r in ordered:
         p = picks[r.pick_id]
@@ -233,11 +246,11 @@ def build_review_email(
 <!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:640px;margin:0 auto;padding:16px;color:#333;">
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:760px;margin:0 auto;padding:16px;color:#333;">
     <h2 style="margin:0 0 4px 0;">{escape(label)} After-Action Reviews</h2>
     <p style="margin:0 0 12px 0;color:#777;font-size:14px;">Week {week}, {season} · {len(ordered)} pick(s): {escape(_verdict_tally(ordered))}</p>
     {earlier}
-    <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-size:13px;">
+    <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-size:12.5px;">
         <thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>
     <p style="font-size:12px;color:#888;margin-top:8px;">{escape(intro + totals_note)}</p>
     {''.join(cards)}

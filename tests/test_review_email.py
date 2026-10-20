@@ -124,6 +124,18 @@ def test_week_and_season_rows_and_result_colors():
     review = PickReview(pick_id="w", sport="ncaaf", season=2026, week=7, result="win", verdict="variance")
     _, text, html = build_review_email("ncaaf", 2026, 7, [review], {"w": win, "l": loss}, [],
                                        season_picks=[win, loss, earlier])
-    assert "Week 7 (2 picks) — 1-1-0 (+0.66u) — CLV +2.4% / +1.6% / +1.0% (1 of 2)" in text   # unit-weighted
+    assert "Week 7 (2 picks) — 1-1-0 (+0.66u) — CLV +2.4% / +1.6% / +1.0% (1/2)" in text   # unit-weighted
     assert "Season to date (3 picks) — 1-2-0 (-0.34u)" in text
     assert "color:#2e7d32" in html and "Season to date (3 picks)" in html
+    assert "CFB After-Action Reviews — Week 7, 2026" in text and "<h2 style=\"margin:0 0 4px 0;\">CFB After-Action Reviews</h2>" in html
+
+
+def test_final_column_is_the_picked_side_margin_or_the_total():
+    from src.review_email import _final_text
+    from tests.test_pick_logger import make_pick
+    away = make_pick(selection_side="away", away_score=19, home_score=15)          # Auburn (away) +10.5
+    assert _final_text(away) == "won by 4"
+    assert _final_text(make_pick(selection_side="home", away_score=19, home_score=15)) == "lost by 4"
+    total = make_pick(bet_type="total", selection="Under 47.5", selection_side="under", line=47.5,
+                      away_score=10, home_score=26)
+    assert _final_text(total) == "36 total" and _final_text(make_pick()) == ""
