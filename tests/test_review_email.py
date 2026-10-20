@@ -109,3 +109,21 @@ def test_glance_table_uses_short_names_and_names_the_game_for_totals():
     total = make_pick(bet_type="total", selection="Under 47.5", selection_side="under", line=47.5)
     assert _glance_pick(spread) == "Auburn +10.5"
     assert _glance_pick(total) == "Auburn/Georgia Under 47.5"
+
+
+def test_week_and_season_rows_and_result_colors():
+    from src.data_models import PickReview
+    from src.review_email import build_review_email
+    from tests.test_pick_logger import make_pick
+    win = make_pick(pick_id="w", week=7, result="win", pnl_units=0.91, clv_pct_same_book=0.04,
+                    clv_pct_consensus=0.02, clv_pct_pinnacle=0.01, unit_size=1.0)
+    loss = make_pick(pick_id="l", week=7, game_id="g2", result="loss", pnl_units=-0.25, clv_pct_same_book=-0.04,
+                     clv_pct_consensus=0.0, clv_pct_pinnacle=None, unit_size=0.25)
+    earlier = make_pick(pick_id="e", week=6, game_id="g3", result="loss", pnl_units=-1.0, clv_pct_same_book=0.0,
+                        clv_pct_consensus=0.0, clv_pct_pinnacle=0.0, unit_size=1.0)
+    review = PickReview(pick_id="w", sport="ncaaf", season=2026, week=7, result="win", verdict="variance")
+    _, text, html = build_review_email("ncaaf", 2026, 7, [review], {"w": win, "l": loss}, [],
+                                       season_picks=[win, loss, earlier])
+    assert "Week 7 (2 picks) — 1-1-0 (+0.66u) — CLV +2.4% / +1.6% / +1.0% (1 of 2)" in text   # unit-weighted
+    assert "Season to date (3 picks) — 1-2-0 (-0.34u)" in text
+    assert "color:#2e7d32" in html and "Season to date (3 picks)" in html

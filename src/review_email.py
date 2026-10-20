@@ -32,7 +32,7 @@ from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.notifier import send_email
 from src.pick_logger import get_picks
-from src.results_job import RESULTS_DIR, SPORT_NAMES, post_mortem_sent
+from src.results_job import RESULT_COLORS, RESULTS_DIR, SPORT_NAMES, post_mortem_sent, summarize
 from src.review_log import VERDICTS, get_reviews
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,27 @@ def _glance_pick(pick: Pick) -> str:
     return short_selection(pick)
 
 
+def _total_rows(week: int, week_picks: list[Pick], season_picks: list[Pick]) -> list[tuple[str, str, str, str]]:
+    """
+    The two rows under the at-a-glance table: this week and the season to date
+    (all graded picks, not just this email's), as (label, record and P/L,
+    CLV % book / median, Pinnacle). CLV % is the unit-weighted average, as in
+    the results email; Pinnacle shows its coverage when some picks are NM.
+    """
+    rows = []
+    for label, group in ((f"Week {week}", week_picks), ("Season to date", season_picks)):
+        graded = [p for p in group if p.result is not None]
+        if not graded:
+            continue
+        s = summarize(graded)
+        pinnacle = format_clv_pct(s["clv_pct_pinnacle"]) if s["clv_pct_pinnacle"] is not None else "NM"
+        if s["clv_pct_pinnacle"] is not None and s["pinnacle_picks"] < len(graded):
+            pinnacle += f" ({s['pinnacle_picks']} of {len(graded)})"
+        rows.append((f"{label} ({len(graded)} picks)", f"{s['record']} ({s['pnl']:+.2f}u)",
+                     f"{format_clv_pct(s['clv_pct_same_book'])} / {format_clv_pct(s['clv_pct_consensus'])}", pinnacle))
+    return rows
+
+
 def _result_text(pick: Pick) -> str:
     if pick.pnl_units is None:
         return (pick.result or "?").upper()
@@ -95,7 +116,7 @@ def _result_text(pick: Pick) -> str:
 
 def build_review_email(
     sport: str, season: int, week: int, reviews: list[PickReview], picks: dict[str, Pick], games,
-    arm_label: str = "", earlier_sent: int = 0,
+    arm_label: str = "", earlier_sent: int = 0, season_picks: list[Pick] | None = None,
 ) -> tuple[str, str, str]:
     """
     The review email for one week: (subject, plain-text body, HTML body).
@@ -107,6 +128,8 @@ def build_review_email(
         arm_label: 'Control' or 'Self-Improving'.
         earlier_sent: How many of this week's reviews were already emailed
             (a later batch says so in its subject).
+        season_picks: The season's picks through this week, for the
+            season-to-date row (default: just this week's).
     """
     label = SPORT_NAMES.get(sport, sport.upper()) + (f" {arm_label}" if arm_label else "")
     ordered = sorted(reviews, key=lambda r: (picks[r.pick_id].commence_time.isoformat()
@@ -127,6 +150,9 @@ def build_review_email(
         p = picks[r.pick_id]
         lines.append(f"  {_glance_pick(p)} — {_result_text(p)} — CLV {format_clv_pct(p.clv_pct_same_book)} / "
                      f"{format_clv_pct(p.clv_pct_consensus)} / {_pinnacle(p)} — {r.verdict}")
+    totals = _total_rows(week, list(picks.values()), season_picks if season_picks is not None else list(picks.values()))
+    for label, record, clv, pinnacle in totals:
+        lines.append(f"  {label} — {record} — CLV {clv} / {pinnacle} (unit-weighted average)")
     for r in ordered:
         p = picks[r.pick_id]
         sd = f"{r.surprise_sd:+.1f} SD vs the {r.surprise_basis}" if r.surprise_sd is not None else "n/a"
@@ -152,13 +178,22 @@ def build_review_email(
                    for h in ("Pick", "Result", "CLV % (book / median)", "Pinnacle", "Verdict"))
     rows = "".join(
         f"<tr><td style='{cell}'>{escape(_glance_pick(picks[r.pick_id]))}</td>"
-        f"<td style='{cell}white-space:nowrap;'>{escape(_result_text(picks[r.pick_id]))}</td>"
+        f"<td style='{cell}white-space:nowrap;color:{RESULT_COLORS.get(picks[r.pick_id].result or '', '#333')};"
+        f"font-weight:600;'>{escape(_result_text(picks[r.pick_id]))}</td>"
         f"<td style='{cell}white-space:nowrap;'>{format_clv_pct(picks[r.pick_id].clv_pct_same_book)} / "
         f"{format_clv_pct(picks[r.pick_id].clv_pct_consensus)}</td>"
         f"<td style='{cell}white-space:nowrap;color:#666;'>{_pinnacle(picks[r.pick_id])}</td>"
         f"<td style='{cell}'>{escape(r.verdict.replace('_', ' '))}</td></tr>"
         for r in ordered
     )
+    for i, (label, record, clv, pinnacle) in enumerate(totals):
+        top = "border-top:2px solid #ccc;" if i == 0 else ""
+        rows += (f"<tr style='font-weight:600;background:#f7f7f7;'><td style='{cell}{top}'>{escape(label)}</td>"
+                 f"<td style='{cell}{top}white-space:nowrap;'>{escape(record)}</td>"
+                 f"<td style='{cell}{top}white-space:nowrap;'>{clv}</td>"
+                 f"<td style='{cell}{top}white-space:nowrap;'>{escape(pinnacle)}</td><td style='{cell}{top}'></td></tr>")
+    totals_note = (" The bottom rows cover every graded pick (this week, and the season through this week), "
+                   "with CLV % as the unit-weighted average.") if totals else ""
     cards = []
     for r in ordered:
         p = picks[r.pick_id]
@@ -204,7 +239,7 @@ def build_review_email(
     {earlier}
     <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-size:13px;">
         <thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>
-    <p style="font-size:12px;color:#888;margin-top:8px;">{escape(intro)}</p>
+    <p style="font-size:12px;color:#888;margin-top:8px;">{escape(intro + totals_note)}</p>
     {''.join(cards)}
     <p style="margin-top:24px;color:#aaa;font-size:12px;">— CFB Betting Analysis Agent</p>
 </body>
@@ -256,9 +291,10 @@ def send_review_emails(
         if not pending:
             continue
         earlier = len({k.split("@")[0] for k in emailed})
+        season_picks = [p for p in get_picks(sport=sport, season=season, db_path=db_path) if p.week <= wk]
         subject, text, html = build_review_email(sport, season, wk, pending, picks,
                                                  get_analyzed_games(sport, season, wk, db_path),
-                                                 arm_label=arm_label, earlier_sent=earlier)
+                                                 arm_label=arm_label, earlier_sent=earlier, season_picks=season_picks)
         if dry_run:
             print(f"\n--- review email (not sent) ---\nSubject: {subject}\n\n{text}\n")
             messages.append(f"Week {wk}: review email printed (dry run): {subject}")
