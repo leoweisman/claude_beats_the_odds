@@ -27,7 +27,7 @@ from typing import Callable, Optional
 
 from src.data_models import Pick, PickReview
 from src.exports import find_game
-from src.game_context import game_heading
+from src.game_context import game_heading, short_selection, short_team_name
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.notifier import send_email
@@ -80,6 +80,13 @@ def _matchup(pick: Pick, games) -> str:
     return game_heading(record) if record else f"{pick.away_team} at {pick.home_team}"
 
 
+def _glance_pick(pick: Pick) -> str:
+    """The pick in the at-a-glance table, with short team names: 'Nebraska +7.5', 'UCF/Alabama Under 47.5'."""
+    if pick.bet_type == "total":
+        return f"{short_team_name(pick.away_team)}/{short_team_name(pick.home_team)} {pick.selection}"
+    return short_selection(pick)
+
+
 def _result_text(pick: Pick) -> str:
     if pick.pnl_units is None:
         return (pick.result or "?").upper()
@@ -118,7 +125,7 @@ def build_review_email(
     lines += ["", intro, "", "AT A GLANCE"]
     for r in ordered:
         p = picks[r.pick_id]
-        lines.append(f"  {p.selection} — {_result_text(p)} — CLV {format_clv_pct(p.clv_pct_same_book)} / "
+        lines.append(f"  {_glance_pick(p)} — {_result_text(p)} — CLV {format_clv_pct(p.clv_pct_same_book)} / "
                      f"{format_clv_pct(p.clv_pct_consensus)} / {_pinnacle(p)} — {r.verdict}")
     for r in ordered:
         p = picks[r.pick_id]
@@ -144,7 +151,7 @@ def build_review_email(
     head = "".join(f"<th style='{cell}text-align:left;color:#666;font-weight:600;'>{h}</th>"
                    for h in ("Pick", "Result", "CLV % (book / median)", "Pinnacle", "Verdict"))
     rows = "".join(
-        f"<tr><td style='{cell}'>{escape(picks[r.pick_id].selection)}</td>"
+        f"<tr><td style='{cell}'>{escape(_glance_pick(picks[r.pick_id]))}</td>"
         f"<td style='{cell}white-space:nowrap;'>{escape(_result_text(picks[r.pick_id]))}</td>"
         f"<td style='{cell}white-space:nowrap;'>{format_clv_pct(picks[r.pick_id].clv_pct_same_book)} / "
         f"{format_clv_pct(picks[r.pick_id].clv_pct_consensus)}</td>"

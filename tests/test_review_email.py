@@ -100,3 +100,12 @@ def test_email_turned_off_records_nothing(env):
     messages = _send(env, lambda *a: False)
     assert "turned off" in messages[0]
     assert not (env.tmp / "results" / "ncaaf_week_6_2026_reviews_emailed.json").exists()
+
+
+def test_glance_table_uses_short_names_and_names_the_game_for_totals():
+    from src.review_email import _glance_pick
+    from tests.test_pick_logger import make_pick
+    spread = make_pick(selection="Auburn Tigers +10.5")                  # Auburn at Georgia
+    total = make_pick(bet_type="total", selection="Under 47.5", selection_side="under", line=47.5)
+    assert _glance_pick(spread) == "Auburn +10.5"
+    assert _glance_pick(total) == "Auburn/Georgia Under 47.5"
