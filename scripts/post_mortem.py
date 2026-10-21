@@ -53,8 +53,10 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.breakdown import total_lean_section
 from src.config_loader import load_config
 from src.exports import write_exports
+from src.game_log import get_analyzed_games
 from src.notifier import send_email
 from src.odds_client import OddsClient
 from src.arms import CONTROL, get_arm
@@ -126,6 +128,14 @@ def print_recheck(before: dict, after: list) -> None:
     week = summarize(after)
     print(f"    Week (weighted by units): CLV % {format_clv_pct(week['clv_pct_same_book'])} at our book / "
           f"{format_clv_pct(week['clv_pct_consensus'])} median; vs. Pinnacle {pinnacle_summary(week) or 'n/a'}")
+
+
+def results_sections(week: int, season: int, picks: list, config: dict, db_path) -> list:
+    """The results email's extra sections: the line path, the benchmark and the fair-total check."""
+    sections = email_sections(week, season, picks, config, db_path, CONTROL.db_path)
+    lean = total_lean_section(week, get_analyzed_games("ncaaf", season, week, db_path),
+                              get_analyzed_games("ncaaf", season, db_path=db_path))
+    return sections + ([lean] if lean else [])
 
 
 def line_path_step(args, config: dict, season: int, client, arm, db_path, results_dir) -> None:
@@ -215,7 +225,7 @@ def main() -> int:
             show_scan=arm.is_control,
             reuse_saved_closing=not arm.is_control,
             recheck_clv=args.recheck_clv,
-            extra_sections=(lambda week, picks: email_sections(week, season, picks, config, db_path, CONTROL.db_path))
+            extra_sections=(lambda week, picks: results_sections(week, season, picks, config, db_path))
             if args.sport == "ncaaf" else None,
         )
     except Exception as e:

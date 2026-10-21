@@ -18,6 +18,7 @@ from typing import Optional
 from src.data_models import AnalyzedGame, Pick
 from src.exports import find_game, pick_categories
 from src.grading import format_clv_pct
+from src.results_job import EmailSection, EmailTable
 
 # Groups smaller than this are marked "too few to judge"
 MIN_GROUP = 10
@@ -145,6 +146,64 @@ def breakdown_lines(picks: list[Pick], games: list[AnalyzedGame]) -> list[str]:
     return lines
 
 
+@dataclass
+class TotalLean:
+    """How the deep dives' fair totals sit against the market total (a check for a lean to one side)."""
+    games: int
+    below: int
+    above: int
+    same: int
+    average: Optional[float]        # fair total minus market total, signed; negative leans to unders
+
+
+def total_lean(games: list[AnalyzedGame]) -> TotalLean:
+    """
+    Fair total minus market total over the main runs' analyzed games (passes
+    included; Thursday follow-up rows left out, since the game already has a
+    Tuesday row). Near zero, with below and above roughly even, is what an
+    unbiased process looks like.
+    """
+    gaps = [g.fair_total - g.market_total for g in games
+            if g.pull_timing != "followup" and g.fair_total is not None and g.market_total is not None]
+    return TotalLean(
+        games=len(gaps),
+        below=sum(1 for d in gaps if d < 0),
+        above=sum(1 for d in gaps if d > 0),
+        same=sum(1 for d in gaps if d == 0),
+        average=sum(gaps) / len(gaps) if gaps else None,
+    )
+
+
+def format_total_lean(lean: TotalLean) -> str:
+    """'-0.9 pts (below 38, above 11, same 3)', or 'n/a' with no fair totals."""
+    if lean.average is None:
+        return "n/a"
+    return f"{lean.average:+.1f} pts (below {lean.below}, above {lean.above}, same {lean.same})"
+
+
+TOTAL_LEAN_NOTE = ("Fair total minus market total, over every game the deep dives analyzed (passes included). "
+                   "Negative means the fair totals sit below the market, which leans the picks to unders; "
+                   "near zero, with below and above roughly even, is what an unbiased process looks like.")
+
+
+def total_lean_section(week: int, week_games: list[AnalyzedGame],
+                       season_games: list[AnalyzedGame]) -> EmailSection | None:
+    """The results email's fair-total check: this week and the season to date (None if no fair totals)."""
+    season_games = [g for g in season_games if g.week <= week]
+    rows = []
+    for label, games in ((f"Week {week}", week_games), ("Season to date", season_games)):
+        lean = total_lean(games)
+        if lean.average is not None:
+            rows.append([label, str(lean.games), f"{lean.average:+.1f} pts",
+                         str(lean.below), str(lean.above), str(lean.same)])
+    if not rows:
+        return None
+    return EmailSection("Fair total vs. market", [
+        EmailTable(["", "Games", "Fair − market", "Below", "Above", "Same"], rows),
+        TOTAL_LEAN_NOTE,
+    ])
+
+
 def fair_line_lines(picks: list[Pick], games: list[AnalyzedGame]) -> list[str]:
     """How the deep dives' fair lines compare with the market and the close."""
     with_fair = [g for g in games if g.fair_home_spread is not None or g.fair_total is not None]
@@ -183,6 +242,8 @@ def fair_line_lines(picks: list[Pick], games: list[AnalyzedGame]) -> list[str]:
         f"{tally([toward(g.fair_home_spread, g.market_home_spread, g.closing_home_spread) for g in with_fair])}",
         f"- Did the market move toward the fair total by kickoff? "
         f"{tally([toward(g.fair_total, g.market_total, g.closing_total) for g in with_fair])}",
+        f"- Fair total minus market total (signed average; negative leans to unders): "
+        f"{format_total_lean(total_lean(with_fair))}",
     ]
 
     # Picks grouped by how far their own fair line was from the line taken
