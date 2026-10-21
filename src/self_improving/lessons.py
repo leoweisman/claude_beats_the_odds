@@ -264,7 +264,10 @@ Rewrite the list from scratch, keeping wording from last week's list where it is
 comes from by game. Lessons are patterns to check reasoning against, not rules. Keep the list balanced: at least two lessons describe what the picks with closing-line support did \
 well, as patterns worth repeating, held to the same standard of counts and named cards as the cautions. \
 A cautionary lesson names the cases where the same setup worked as well as where it failed, with counts \
-both ways, so it never reads as one-sided when the record is mixed. Judge price quality by the Pinnacle \
+both ways, so it never reads as one-sided when the record is mixed. When the examples behind a lesson, \
+or the list as a whole, lean heavily to one side of the total (mostly unders or mostly overs), say so, \
+with the count each way and how each side has done against the close, so a run of picks on one side \
+is never read as evidence that side is better. Judge price quality by the Pinnacle \
 fair CLV % on the cards; the analyst cannot see Pinnacle, so never tell them to treat any book or \
 exchange they can see as the fair price. Never tell the analyst which side to take. Merge lessons that \
 say the same thing; drop one that no card supports any more.

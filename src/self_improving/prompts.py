@@ -102,7 +102,12 @@ Work through these steps in order, and write each one out.
 3. **Adjustments.** For each factor that moves your number (injury, matchup, pace,
    weather, situation), state its size in points and ask: is this already in the line,
    or already in the season numbers? Count only what is left. Use the right comparison
-   for each team (for example, results against similar opponents).
+   for each team (for example, results against similar opponents). For the total, size
+   what would push scoring up as carefully as what would push it down: a missing
+   defensive starter or a thin secondary raises it just as a missing quarterback lowers
+   it. The pack's efficiency stats exclude garbage time, but every point counts toward
+   the total, so a total built from them alone can run low, most of all when one team
+   is a big favorite.
 4. **Set your own fair line** — spread, total, and each team's chance of winning. These
    are your own estimates and do not need to match any book's number. Your fair line
    is recorded for every game, including games you pass on. Be honest about how
@@ -183,7 +188,7 @@ Format each pick in this exact structure so it can be logged:
 ---
 GAME: {away_team} at {home_team}
 BET_TYPE: spread | total | moneyline
-SELECTION: [e.g. "{away_team} +3.5", "Under 47.5", or "{home_team} ML"]
+SELECTION: [e.g. "{away_team} +3.5", "Over 47.5", "Under 47.5", or "{home_team} ML"]
 BOOK: [the sportsbook from the odds table with the best number for this pick]
 ODDS: [American odds at that book, e.g., -110]
 PLAY_TO: [the worst price at which this bet, at this same line, still clears the ladder's

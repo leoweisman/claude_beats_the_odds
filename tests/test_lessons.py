@@ -188,3 +188,11 @@ def test_lessons_are_framed_both_ways_and_the_builder_asks_for_balance():
 def test_si_prompt_makes_the_ladder_binding():
     from src.self_improving.prompts import SI_DEEP_DIVE
     assert "never pass a\n   bet whose stated EV clears 1%" in SI_DEEP_DIVE and "Adjust once" in SI_DEEP_DIVE
+
+
+def test_totals_are_sized_both_ways():
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    assert '"Over 47.5", "Under 47.5"' in SI_DEEP_DIVE                 # no one-sided format example
+    assert "push scoring up as carefully as what would push it down" in SI_DEEP_DIVE
+    assert "exclude garbage time, but every point counts toward\n   the total" in SI_DEEP_DIVE
+    assert "lean heavily to one side of the total" in L.BUILDER_PROMPT
