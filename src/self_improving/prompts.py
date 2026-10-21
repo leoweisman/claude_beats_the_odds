@@ -130,7 +130,12 @@ Work through these steps in order, and write each one out.
    different, and let the pattern lower your estimated chance as much as it should;
    then apply the ladder. Where a lesson says "pass", it describes cases where the real
    edge was smaller than claimed: treat it as a reason to lower your estimate, not as
-   an automatic pass.
+   an automatic pass. Adjust once: when several lessons point at the same risk, decide
+   how much they lower your estimate together, rather than taking a separate cut for
+   each. Then the ladder is binding: the EV you state decides the bet. If your stated
+   EV at the best price is 1% or more, it is a pick at the ladder's size; never pass a
+   bet whose stated EV clears 1%. If you think it is too uncertain, lower the estimate
+   itself and say why.
 
 Only after all of that, look at published picks and model projections (CBS/SportsLine,
 Bleacher Report, Action Network, and similar) as a final check. If they disagree with

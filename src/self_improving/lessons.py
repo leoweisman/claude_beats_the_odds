@@ -55,8 +55,9 @@ CARDS_INTRO = (
     "margin removed (0 = break-even; NM = no Pinnacle price). Week 5 cards show only the first two."
 )
 LESSONS_TAIL = (
-    "They are patterns to check your reasoning against, not rules, and they come from a small sample. "
-    "A lesson tells you where reasoning has gone wrong before; it never tells you which side to take in this game."
+    "They describe patterns from past picks, both what has gone wrong and what has worked, to check your "
+    "reasoning against. They are not rules, and they come from a small sample; no lesson tells you which side "
+    "to take in this game."
 )
 
 
@@ -260,9 +261,13 @@ END_CARD
 Rewrite the list from scratch, keeping wording from last week's list where it is still right. \
 4 to 8 numbered lessons. Each lesson: a bold one-line title, then the count in the form \
 "({{n}} of {total})" where {total} is the number of cards, then 2-5 sentences naming the cards it \
-comes from by game. Lessons are patterns to check reasoning against, not rules; include what the \
-picks with closing-line support had in common, not only mistakes. Never tell the analyst which \
-side to take. Merge lessons that say the same thing; drop one that no card supports any more.
+comes from by game. Lessons are patterns to check reasoning against, not rules. Keep the list balanced: at least two lessons describe what the picks with closing-line support did \
+well, as patterns worth repeating, held to the same standard of counts and named cards as the cautions. \
+A cautionary lesson names the cases where the same setup worked as well as where it failed, with counts \
+both ways, so it never reads as one-sided when the record is mixed. Judge price quality by the Pinnacle \
+fair CLV % on the cards; the analyst cannot see Pinnacle, so never tell them to treat any book or \
+exchange they can see as the fair price. Never tell the analyst which side to take. Merge lessons that \
+say the same thing; drop one that no card supports any more.
 
 Format:
 

@@ -177,3 +177,14 @@ def test_seed_cards_are_never_retired(seeded):
     with pytest.raises(ValueError, match="reason"):
         L.retire_cards(6, " ", folder)
     assert "seed-pick" in L.load_cards(folder)
+
+
+def test_lessons_are_framed_both_ways_and_the_builder_asks_for_balance():
+    assert "both what has gone wrong and what has worked" in L.LESSONS_TAIL
+    assert "at least two lessons describe what the picks with closing-line support did well" in L.BUILDER_PROMPT
+    assert "never tell them to treat any book or exchange they can see as the fair price" in L.BUILDER_PROMPT
+
+
+def test_si_prompt_makes_the_ladder_binding():
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    assert "never pass a\n   bet whose stated EV clears 1%" in SI_DEEP_DIVE and "Adjust once" in SI_DEEP_DIVE
