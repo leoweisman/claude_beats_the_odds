@@ -56,6 +56,7 @@ def archive_picks(
     picks_dir: Path | None = None,
     results_dir: Path | None = None,
     deep_dives_dir: Path | None = None,
+    extra_dirs: list[tuple[Path, str]] | None = None,
 ) -> ArchiveResult:
     """
     Move one week's picks and files into the archive.
@@ -70,6 +71,12 @@ def archive_picks(
         picks_dir: Optional override for data/picks/.
         results_dir: Optional override for data/results/.
         deep_dives_dir: Optional override for data/deep_dives/.
+        extra_dirs: More (folder, archive subfolder) pairs whose files or
+            folders for the week move too (the Self-Improving data packs).
+
+    The pick's line-path rows (`clv_path`) and, in the Self-Improving
+    database, its `si_pick_extras` and the week's `si_game_extras` rows move
+    to `<table>_archive` in the same transaction, where those tables exist.
 
     Returns:
         ArchiveResult.
@@ -87,6 +94,14 @@ def archive_picks(
         archived_at = datetime.now(timezone.utc).isoformat()
         # One transaction: either every row is copied AND removed, or nothing changes
         with conn:
+            tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            by_pick = f"pick_id IN (SELECT pick_id FROM picks WHERE {where})"
+            for table in ("clv_path", "si_pick_extras"):       # before the picks they point to move
+                if table in tables:
+                    _move_rows(conn, table, f"{table}_archive", by_pick, params, archived_at, reason)
+            if "si_game_extras" in tables:
+                _move_rows(conn, "si_game_extras", "si_game_extras_archive", "season = ? AND week = ?",
+                           (season, week), archived_at, reason)
             result.picks_archived = _move_rows(conn, "picks", "picks_archive", where, params, archived_at, reason)
             result.games_archived = _move_rows(
                 conn, GAMES_TABLE, f"{GAMES_TABLE}_archive", where, params, archived_at, reason
@@ -100,7 +115,7 @@ def archive_picks(
         (picks_dir or PICKS_DIR, f"{prefix}*", "picks"),
         (results_dir or RESULTS_DIR, f"{prefix}*", "results"),
         (deep_dives_dir or DEEP_DIVES_DIR, prefix, "deep_dives"),
-    ]
+    ] + [(directory, prefix, subfolder) for directory, subfolder in (extra_dirs or [])]
     for source_dir, pattern, subfolder in moves:
         if not source_dir.exists():
             continue

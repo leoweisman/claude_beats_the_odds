@@ -122,3 +122,27 @@ def test_analyzed_games_move_with_the_week_so_a_rerun_starts_clean(env):
     assert archived == [("evt_georgia_auburn", "test reset")]
     # A fresh run of the week can now record the game again
     assert log_analyzed_games([game()], env.db) == 1
+
+
+def test_self_improving_extras_line_path_rows_and_data_packs_move_too(env):
+    from src.self_improving.records import save_pick_extras
+    pick = get_picks(sport="ncaaf", season=2026, week=5, db_path=env.db)[0]
+    save_pick_extras(pick.pick_id, "none — test", "lessons-x", db_path=env.db)
+    conn = sqlite3.connect(env.db)
+    conn.execute("INSERT INTO si_game_extras (game_id, season, week, pull_timing) "
+                 "VALUES ('evt_0', 2026, 5, 'main'), ('evt_wk6', 2026, 6, 'main')")
+    conn.execute("CREATE TABLE clv_path (pick_id TEXT, checkpoint TEXT)")
+    conn.execute("INSERT INTO clv_path VALUES (?, 'tue_pull')", (pick.pick_id,))
+    conn.commit(); conn.close()
+    (env.tmp / "packs" / "ncaaf_week_5_2026").mkdir(parents=True)
+
+    archive_picks("ncaaf", 2026, 5, "rerun", env.tmp / "archive" / "x", db_path=env.db, picks_dir=env.picks_dir,
+                  results_dir=env.tmp / "results", deep_dives_dir=env.tmp / "dd",
+                  extra_dirs=[(env.tmp / "packs", "data_packs")])
+    conn = sqlite3.connect(env.db)
+    count = lambda t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+    assert (count("si_pick_extras"), count("si_pick_extras_archive")) == (0, 1)
+    assert (count("clv_path"), count("clv_path_archive")) == (0, 1)
+    assert (count("si_game_extras"), count("si_game_extras_archive")) == (1, 1)      # week 6 stays
+    conn.close()
+    assert (env.tmp / "archive" / "x" / "data_packs" / "ncaaf_week_5_2026").is_dir()
