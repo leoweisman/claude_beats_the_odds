@@ -60,9 +60,10 @@ what it does not cover, and to check anything that looks stale:
 defensive players
 - Any suspensions, transfers, or eligibility issues?
 - Depth chart changes or position battles?
-- For any player who is out or doubtful, use the pack's player usage and QB game log to
-  size how much of the offense he represents, and whether games without him are already
-  in the season numbers.
+- For any player who is out or doubtful, on either side of the ball, size how much he
+  matters: the pack's player usage and QB game log cover the offense; for a defender, use
+  the depth chart and his role. Check whether games without him are already in the
+  season numbers.
 
 ### 2. Matchup Dynamics
 - Compare each offense with the opposing defense using the pack's side-by-side ranks
@@ -102,12 +103,13 @@ Work through these steps in order, and write each one out.
 3. **Adjustments.** For each factor that moves your number (injury, matchup, pace,
    weather, situation), state its size in points and ask: is this already in the line,
    or already in the season numbers? Count only what is left. Use the right comparison
-   for each team (for example, results against similar opponents). For the total, size
-   what would push scoring up as carefully as what would push it down: a missing
-   defensive starter or a thin secondary raises it just as a missing quarterback lowers
-   it. The pack's efficiency stats exclude garbage time, but every point counts toward
-   the total, so a total built from them alone can run low, most of all when one team
-   is a big favorite.
+   for each team: each offense against defenses like this one and each defense against
+   offenses like this one, remembering that the ratings and the line already account for
+   opponent strength. For the total, size what would push scoring up as carefully as what
+   would push it down: a missing defensive starter or a thin secondary raises it just as
+   a missing quarterback lowers it. The pack's efficiency stats exclude garbage time, but
+   every point counts toward the total; if the game could get lopsided, decide whether
+   late-game scoring is in your number, in either direction.
 4. **Set your own fair line** — spread, total, and each team's chance of winning. These
    are your own estimates and do not need to match any book's number. Your fair line
    is recorded for every game, including games you pass on. Be honest about how

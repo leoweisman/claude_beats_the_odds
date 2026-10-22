@@ -193,6 +193,9 @@ def test_si_prompt_makes_the_ladder_binding():
 def test_totals_are_sized_both_ways():
     from src.self_improving.prompts import SI_DEEP_DIVE
     assert '"Over 47.5", "Under 47.5"' in SI_DEEP_DIVE                 # no one-sided format example
-    assert "push scoring up as carefully as what would push it down" in SI_DEEP_DIVE
-    assert "exclude garbage time, but every point counts toward\n   the total" in SI_DEEP_DIVE
+    assert "push scoring up as carefully as what\n   would push it down" in SI_DEEP_DIVE
+    assert "late-game scoring is in your number, in either direction" in SI_DEEP_DIVE
+    assert "can run low" not in SI_DEEP_DIVE                          # no lean toward overs
+    assert "on either side of the ball" in SI_DEEP_DIVE
+    assert "each defense against\n   offenses like this one" in SI_DEEP_DIVE
     assert "lean heavily to one side of the total" in L.BUILDER_PROMPT
