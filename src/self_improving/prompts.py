@@ -65,6 +65,12 @@ defensive players
   matters: the pack's player usage and QB game log cover the offense; for a defender, use
   the depth chart and his role. Check whether games without him are already in the
   season numbers.
+- Confirm each team's expected starting quarterback from a current source: the coach's
+  comments, beat reporters, or the latest availability report. The pack's QB log shows
+  who has started, not who will. A benching may be described as an injury, or not
+  reported at all; if the starter is unclear, say so and treat it as a real uncertainty.
+- The pack lists when each team's official availability reports are due. Before betting
+  on a player's status, note whether a report is due before kickoff that could settle it.
 
 ### 2. Matchup Dynamics
 - Compare each offense with the opposing defense using the pack's side-by-side ranks

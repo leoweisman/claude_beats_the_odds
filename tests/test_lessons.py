@@ -205,3 +205,10 @@ def test_si_prompt_names_the_nws_forecast_as_primary():
     from src.self_improving.prompts import SI_DEEP_DIVE
     assert "National Weather Service's hourly forecast for the stadium" in SI_DEEP_DIVE
     assert "Treat it as your primary forecast" in SI_DEEP_DIVE
+
+
+def test_si_prompt_confirms_the_starting_qb_and_report_timing():
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    assert "Confirm each team's expected starting quarterback from a current source" in SI_DEEP_DIVE
+    assert "A benching may be described as an injury" in SI_DEEP_DIVE
+    assert "The pack lists when each team's official availability reports are due" in SI_DEEP_DIVE

@@ -19,6 +19,7 @@ October 2026):
   7. Kicking and special teams.
   8. Weather forecast: the National Weather Service's hourly forecast at the
      stadium (nws_weather.py), or CFBD's forecast when the NWS has none.
+  9. When each team's official availability reports are due (availability.py).
 
 The line movement section (Sunday → Tuesday → Thursday) is built from our
 own odds pulls in line_movement.py, not from CFBD.
@@ -39,6 +40,7 @@ from src.arms import SI_DATA_PACKS_DIR
 from src.cfbd_client import CFBDClient, CFBDError
 from src.game_facts import _names_match, find_cfbd_game
 from src.game_filter import EASTERN
+from src.self_improving.availability import report_schedule
 from src.self_improving.nws_weather import NWSClient, NWSError, format_forecast
 
 logger = logging.getLogger(__name__)
@@ -526,6 +528,9 @@ class PackBuilder:
         if weather_problem:
             problems.append(weather_problem)
         out += ["", "== 8. Weather forecast ==", weather]
+        out += ["", "== 9. Official availability reports (when they are due) ==",
+                report_schedule(cfbd_game.get("homeConference") or "", cfbd_game.get("conferenceGame"),
+                                kickoff, self.now)]
         return DataPack(text="\n".join(out), cfbd_game_id=cfbd_game.get("id"), home_school=home,
                         away_school=away, problems=problems)
 
