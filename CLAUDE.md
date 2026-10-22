@@ -6,6 +6,27 @@ This is a college football betting analysis system that uses Claude (via Claude 
 
 The operator (user) is not a professional software developer. They have limited Python experience in a data science context. Code should be clean, well-commented, and easy to follow. Error messages should be descriptive and actionable.
 
+## Working with the operator
+
+Standing rules from the operator (most also appear in context below):
+
+- **Never ask the operator to paste API keys or tokens into chat**, and never print a secret. `config/config.yaml` and `.env` are never committed. The CFBD key never reaches the model.
+- **"Answer in here" or "no code changes" means exactly that:** reply in chat and change nothing.
+- **Push to GitHub only when the operator asks.** GitHub is a snapshot; local commits are normal.
+- **Don't edit files a scheduled job uses while it is running** (check `pgrep -fl scripts/` and the schedule first).
+- **Minimize credits** (The-Odds-API and CFBD): estimate before buying, reuse saved data.
+- **Remind the operator to keep the laptop open and plugged in on job nights** (Tuesday 11 PM, Thursday 9 PM, Sunday/Monday early morning).
+- **Hypotheticals and opinions stay in chat;** they never go into prompts, lessons, cards or data unless the operator approves a change.
+- **Don't raise parked ideas unprompted** (`PROJECT_SPEC.md`, "Proposed future updates"), except where an entry states the condition for raising it and that condition is met.
+
+## Session handoff
+
+`HANDOFF.md` holds the current state: versions in use, what's coming up, watch items, recent decisions, unpushed commits. It is loaded into every session here:
+
+@HANDOFF.md
+
+**Keep it current as work happens, not only at the end of a session:** whenever a decision is made, a piece of work is finished, a watch item is added or resolved, or a run's results come in, rewrite the affected part of `HANDOFF.md` and commit it along with the related change. Keep it to one or two screens, and drop older decisions once they are recorded below or in git. Standing rules go in this file, not in `HANDOFF.md`. After a compaction (a hook adds a reminder), check `HANDOFF.md` against the conversation summary and fill in anything missing.
+
 ## Git Discipline
 
 This is critical — the operator is not experienced with version control, so Claude Code must handle git proactively:

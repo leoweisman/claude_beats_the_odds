@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'The conversation was just compacted. Before continuing, compare HANDOFF.md with the summary above: add any decision, finished work, watch item or pending question that the summary mentions but HANDOFF.md does not, then commit it (see \"Session handoff\" in CLAUDE.md).'"
+          }
+        ]
+      }
+    ]
+  }
+}

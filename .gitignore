@@ -11,8 +11,9 @@ data/
 logs/
 *.log
 
-# Claude Code local settings and notes
-.claude/
+# Claude Code local settings and notes (the shared project settings file is kept)
+.claude/*
+!.claude/settings.json
 
 # SQLite databases
 *.db
