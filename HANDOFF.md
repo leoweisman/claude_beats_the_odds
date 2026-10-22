@@ -63,5 +63,5 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 ## Git
 
-- Commits up to `e2aea97` were pushed Oct 22.
-- Everything after is local only. Push only when the operator asks.
+- All commits through `7ed121d` were pushed Oct 22.
+- Anything after that is local only. Push only when the operator asks.
