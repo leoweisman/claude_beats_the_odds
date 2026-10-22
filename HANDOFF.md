@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Thu Oct 22, 2026 (afternoon).*
+*Last updated: Thu Oct 22, 2026 (evening).*
 
 ## Current state
 
@@ -25,11 +25,13 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - The "Fair total vs. market" check is in the results emails and season report.
   - Thursday follow-ups moved to **9:00 PM ET** (launchd reinstalled Oct 22).
 - **Models:** every agent runs `claude-opus-5-5` with the 1M window (the default; verified in the session logs). Jobs run at xhigh effort, on Claude Code 2.1.299.
+  - **The Control's scan is now pinned at medium** (Oct 22). The operator changed their own default to high, and the scan was the only call without an explicit effort. Deep dives, follow-ups, reviews and the lessons rebuild were already pinned at xhigh.
 
 ## Coming up
 
 | When (ET) | What |
 |---|---|
+| Thu Oct 22 & Fri Oct 23, 9:00 PM | Line-path checkpoints (both arms); no follow-ups this week |
 | Sat Oct 24 | Week 8 games |
 | Sun Oct 25, 2:00 / 2:15 AM | Results for both arms (first emails with the fair-total table) |
 | Sun Oct 25, 10:00 / 10:15 AM | Reviews |
@@ -64,4 +66,4 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 ## Git
 
 - All commits through `7ed121d` were pushed Oct 22.
-- Anything after that is local only. Push only when the operator asks.
+- Local only: `8c81373` (handoff git note) and the scan-effort pin. Push only when the operator asks.

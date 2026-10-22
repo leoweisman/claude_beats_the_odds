@@ -236,6 +236,11 @@ class TestEveryGameGetsADeepDive:
         assert len(report.logged) == 2
         assert len(get_picks(db_path=job.tmp / "t.db")) == 2
 
+    def test_scan_runs_at_pinned_medium_effort(self, job):
+        # Pinned so the operator's own /effort default can't change the Control's scan
+        _, scan_mock, _ = job()
+        assert scan_mock.call_args.kwargs["effort"] == "medium"
+
     def test_scan_failure_does_not_stop_the_deep_dives(self, job):
         report, _, dives = job(scan=scan_run(ok=False, error="Claude hit the turn limit before finishing its analysis"))
         assert len(dives.calls) == 4

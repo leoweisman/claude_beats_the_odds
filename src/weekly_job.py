@@ -69,6 +69,11 @@ SPORT = "ncaaf"
 # The scan looks at every in-scope game, so it gets more turns than a deep dive
 SCAN_MAX_TURNS = 80
 
+# The scan's effort level, set explicitly so the operator's own Claude Code
+# default (saved by /effort) can't change it. Weeks 6-8, 2026 ran unpinned,
+# on the operator's default of medium (pinned: the operator's choice, October 2026).
+SCAN_EFFORT = "medium"
+
 # Safety limit on deep dives per run, and how many run at the same time.
 # Both can be set in config.yaml under `analysis` (deep_dive_cap, deep_dive_batch_size).
 DEFAULT_DEEP_DIVE_CAP = 25
@@ -336,6 +341,7 @@ def run_weekly_job(
             model=model,
             max_turns=SCAN_MAX_TURNS,
             claude_path=claude_path,
+            effort=SCAN_EFFORT,
             save_stream_to=transcripts / f"{stamp}_scan.jsonl",
         )
     report.total_turns += scan.num_turns
