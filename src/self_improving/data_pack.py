@@ -17,7 +17,8 @@ October 2026):
      against each. FCS opponents are listed and marked.
   6. Quarterback game log and key players (usage and efficiency).
   7. Kicking and special teams.
-  8. Weather forecast.
+  8. Weather forecast: the National Weather Service's hourly forecast at the
+     stadium (nws_weather.py), or CFBD's forecast when the NWS has none.
 
 The line movement section (Sunday → Tuesday → Thursday) is built from our
 own odds pulls in line_movement.py, not from CFBD.
@@ -38,10 +39,14 @@ from src.arms import SI_DATA_PACKS_DIR
 from src.cfbd_client import CFBDClient, CFBDError
 from src.game_facts import _names_match, find_cfbd_game
 from src.game_filter import EASTERN
+from src.self_improving.nws_weather import NWSClient, NWSError, format_forecast
 
 logger = logging.getLogger(__name__)
 
 PREFERRED_LINE_PROVIDERS = ("DraftKings", "Bovada")
+
+# CFBD venues listed as domes that are open-air (checked October 2026)
+OPEN_AIR_VENUES = {11589, 5403}   # Hinchliffe Stadium; Orlando City Stadium (Inter&Co Stadium)
 
 
 # ---------------------------------------------------------------------------
@@ -337,8 +342,10 @@ class DataPack:
 class PackBuilder:
     """Fetches a week's CFBD data once, then builds a pack for each game."""
 
-    def __init__(self, cfbd: CFBDClient, season: int, week: int, now: datetime | None = None):
+    def __init__(self, cfbd: CFBDClient, season: int, week: int, now: datetime | None = None,
+                 nws: Optional[NWSClient] = None):
         self.cfbd = cfbd
+        self.nws = nws if nws is not None else NWSClient()
         self.season = season
         self.week = week
         self.now = now or datetime.now(timezone.utc)
@@ -380,6 +387,8 @@ class PackBuilder:
         self.season_stats = self._fetch("season stats", lambda: c.get("/stats/season", year=y, **fresh), [])
         self.weather = {row.get("id"): row for row in self._fetch("weather forecast", lambda: c.get(
             "/games/weather", seasonType="regular", year=y, week=self.week, **fresh), [])}
+        # Stadium locations and roofs, for the NWS forecast (rarely changes: cached)
+        self.venues = {row.get("id"): row for row in self._fetch("venues", lambda: c.get("/venues"), [])}
 
         completed_weeks = sorted({g.get("week") for g in self.games if g.get("completed") and g.get("week") is not None})
         latest = max(completed_weeks) if completed_weeks else None
@@ -513,7 +522,10 @@ class PackBuilder:
             out += [f"{team} passers by week (5+ attempts, or the leader):"] + ([f"  {l}" for l in qb] or ["  n/a"])
         out += self._key_players(preview, away, home)
         out += ["", "== 7. Kicking and special teams ==", self._kicking_table(away, home)]
-        out += ["", "== 8. Weather forecast ==", self._weather_text(cfbd_game)]
+        weather, weather_problem = self._weather_section(cfbd_game, kickoff)
+        if weather_problem:
+            problems.append(weather_problem)
+        out += ["", "== 8. Weather forecast ==", weather]
         return DataPack(text="\n".join(out), cfbd_game_id=cfbd_game.get("id"), home_school=home,
                         away_school=away, problems=problems)
 
@@ -588,6 +600,30 @@ class PackBuilder:
     @staticmethod
     def _preview_team_name(preview: dict, side: str) -> str:
         return (((preview.get("game") or {}).get(f"{side}Team") or {}).get("name")) or ""
+
+    def _weather_section(self, cfbd_game: dict, kickoff: Optional[datetime]) -> tuple[str, Optional[str]]:
+        """The NWS hourly forecast at the stadium; CFBD's forecast if the NWS has none (with the reason)."""
+        venue = getattr(self, "venues", {}).get(cfbd_game.get("venueId")) or {}
+        name = venue.get("name") or cfbd_game.get("venue") or ""
+        roof = venue.get("dome") and venue.get("id") not in OPEN_AIR_VENUES
+        if roof or (self.weather.get(cfbd_game.get("id")) or {}).get("gameIndoors"):
+            return (f"Indoors: {name or 'the stadium'} has a roof, so weather should not matter "
+                    f"(unless a retractable roof is open).", None)
+        if venue.get("latitude") is None or venue.get("longitude") is None:
+            reason = "no stadium location"
+        elif (venue.get("countryCode") or "US") != "US":
+            reason = "the game is outside the US"
+        elif kickoff is None:
+            reason = "no kickoff time"
+        else:
+            try:
+                return format_forecast(self.nws.kickoff_forecast(
+                    venue["latitude"], venue["longitude"], kickoff, name)), None
+            except NWSError as e:
+                reason = str(e)
+                logger.warning("NWS forecast for %s failed: %s", name, e)
+        return (f"(National Weather Service forecast not available: {reason}.) " + self._weather_text(cfbd_game),
+                f"NWS forecast: {reason}")
 
     def _weather_text(self, cfbd_game: dict) -> str:
         w = self.weather.get(cfbd_game.get("id"))
