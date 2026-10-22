@@ -46,7 +46,8 @@ from the first pull that had it.)
 The data below comes from CollegeFootballData.com as of {pack_time}. Efficiency stats
 count FBS opponents only and exclude garbage time; ranks are out of {fbs_count} FBS teams.
 Treat it as your baseline for team statistics: it is more reliable than numbers found
-in web articles. It does NOT include injuries, suspensions, depth charts or news.
+in web articles. Its weather section is the National Weather Service forecast. It does
+NOT include injuries, suspensions, depth charts or news.
 
 {data_pack}
 
@@ -78,7 +79,9 @@ defensive players
 - Look-ahead spot? (Does the favored team have a marquee game next week?)
 - Letdown spot? (Is the favored team coming off a big emotional win?)
 - Travel and time zone impact for the away team?
-- Weather: the pack has a forecast from {pack_time}; check for an update. (Wind and
+- Weather: the pack has the National Weather Service's hourly forecast for the stadium,
+  with the time it was issued. Treat it as your primary forecast; use the web only for
+  anything issued after that time, or local reporting on a storm. (Wind and
   precipitation matter more than temperature for totals.)
 - Bye week advantage? (Fresh vs. rusty?)
 

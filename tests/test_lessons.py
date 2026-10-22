@@ -199,3 +199,9 @@ def test_totals_are_sized_both_ways():
     assert "on either side of the ball" in SI_DEEP_DIVE
     assert "each defense against\n   offenses like this one" in SI_DEEP_DIVE
     assert "lean heavily to one side of the total" in L.BUILDER_PROMPT
+
+
+def test_si_prompt_names_the_nws_forecast_as_primary():
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    assert "National Weather Service's hourly forecast for the stadium" in SI_DEEP_DIVE
+    assert "Treat it as your primary forecast" in SI_DEEP_DIVE
