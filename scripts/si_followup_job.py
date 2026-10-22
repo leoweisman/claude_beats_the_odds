@@ -3,7 +3,7 @@
 Self-Improving Thursday Follow-up — CFB Betting Analysis Agent
 
 A second look at what the Self-Improving Tuesday run deferred (scheduled
-Thursday 8:00 PM ET, alongside the Control's). Does nothing at all — no API
+Thursday 9:00 PM ET, alongside the Control's). Does nothing at all — no API
 calls, no Claude, no email — if nothing was deferred. Otherwise pulls fresh
 odds, rebuilds the data pack, shows Sunday → Tuesday → Thursday line
 movement, re-runs the deep dive on only the deferred bet types, logs, and

@@ -6,7 +6,7 @@ Sets up the scheduled jobs on this Mac using launchd (macOS's built-in
 scheduler). Control arm (unchanged):
 
   Weekly analysis   Tuesday 11:00 PM      scripts/weekly_job.py
-  Follow-up         Thursday 8:00 PM      scripts/followup_job.py
+  Follow-up         Thursday 9:00 PM      scripts/followup_job.py
   Results           Sunday 2:00 AM        scripts/post_mortem.py
   Results (final)   Monday 2:00 AM        scripts/post_mortem.py --final
   Reviews           Sun & Mon 10:00 AM    scripts/review_job.py
@@ -15,7 +15,7 @@ Self-Improving arm (from Week 6, 2026):
 
   Sunday lines      Sunday 12:00 PM       scripts/sunday_lines.py
   Weekly analysis   Tuesday 11:00 PM      scripts/si_weekly_job.py
-  Follow-up         Thursday 8:00 PM      scripts/si_followup_job.py
+  Follow-up         Thursday 9:00 PM      scripts/si_followup_job.py
   Results           Sunday 2:15 AM        scripts/post_mortem.py --arm self_improving
   Results (final)   Monday 2:15 AM        scripts/post_mortem.py --final --arm self_improving
   Reviews           Sun & Mon 10:15 AM    scripts/review_job.py --arm self_improving
@@ -115,10 +115,10 @@ JOBS = [
     },
     {
         "label": "com.cfbagent.followup",
-        "description": "Follow-up on deferred decisions (only if any) — Thursday 8:00 PM",
+        "description": "Follow-up on deferred decisions (only if any) — Thursday 9:00 PM",
         "script": "followup_job.py",
         "args": [],
-        "when": [{"Weekday": 4, "Hour": 20, "Minute": 0}],
+        "when": [{"Weekday": 4, "Hour": 21, "Minute": 0}],
         "log": "followup_job.log",
     },
     {
@@ -148,10 +148,10 @@ JOBS = [
     },
     {
         "label": "com.cfbagent.si-followup",
-        "description": "Self-Improving: follow-up on deferred decisions (only if any) — Thursday 8:00 PM",
+        "description": "Self-Improving: follow-up on deferred decisions (only if any) — Thursday 9:00 PM",
         "script": "si_followup_job.py",
         "args": [],
-        "when": [{"Weekday": 4, "Hour": 20, "Minute": 0}],
+        "when": [{"Weekday": 4, "Hour": 21, "Minute": 0}],
         "log": "self_improving_followup_job.log",
     },
     {

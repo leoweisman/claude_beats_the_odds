@@ -3,7 +3,7 @@
 Thursday Follow-up — CFB Betting Analysis Agent
 
 A second look at decisions the Tuesday run deferred (player availability
-or weather news expected by Thursday). Scheduled Thursday 8:00 PM ET.
+or weather news expected by Thursday). Scheduled Thursday 9:00 PM ET (after the SEC and Big Ten 8 PM availability-report deadline).
 
   - If nothing was deferred on Tuesday, it stops at once: no API calls,
     no Claude, no email.
