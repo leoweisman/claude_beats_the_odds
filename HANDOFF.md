@@ -2,14 +2,23 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Thu Oct 22, 2026 (evening).*
+*Last updated: Sun Oct 25, 2026 (evening).*
 
 ## Current state
 
-- **Season:** 2026, Week 8 picks logged; games Sat Oct 24.
-  - Control: 10 picks.
-  - Self-Improving: 4 picks, from the re-run. The first run (1 pick, 1 deferral) was archived in `data/self_improving/archive/2026-10-20_week8-rerun-after-lessons-fix/`.
-  - Neither arm deferred anything, so there are no Week 8 follow-ups.
+- **Season:** 2026, Week 8 graded; both arms' results and review emails sent. Week 9 runs Tue Oct 27.
+  - Control: 5-5-0, −0.24u (10 picks).
+  - Self-Improving: 1-3-0, −0.74u (4 picks, from the re-run). The first run (1 pick, 1 deferral) was archived in `data/self_improving/archive/2026-10-20_week8-rerun-after-lessons-fix/`.
+  - Neither arm deferred anything, so there were no Week 8 follow-ups.
+- **Week 8 results fix-up (Oct 25, by hand, the operator's OK):**
+  - At 2 AM, The-Odds-API timed out on the noon games' closing pull, so 5 Control picks had no closing lines and the Control email was held.
+  - The line-path step timed out in both arms.
+  - The Friday 9 PM checkpoint was missed: the laptop had no internet at 9 PM.
+  - The Control's 10 AM reviews ran without CLV on those 5 picks. They weren't emailed.
+  - Evening, in this order: `line_path.py --fill --week 8` (~440 credits), `post_mortem.py` (70 credits; email sent), `review_job.py --week 8 --rerun` (10 new reviews; only the new ones were emailed).
+  - The re-run changed 3 verdicts: LSU −7.5 variance → poor_number; BYU–UCF Under 43.5 poor_number → misjudged; Pitt–Miami Under 50.5 confidence low → medium.
+  - Credits left: 13,912.
+  - The Self-Improving results email went out before the line path was filled, so its line-path section is incomplete. The database, CSV and season report are complete.
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
   - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 is the first run on `si-deep-dive-d36c1a0b`.** The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
@@ -31,11 +40,8 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 | When (ET) | What |
 |---|---|
-| Thu Oct 22 & Fri Oct 23, 9:00 PM | Line-path checkpoints (both arms); no follow-ups this week |
-| Sat Oct 24 | Week 8 games |
-| Sun Oct 25, 2:00 / 2:15 AM | Results for both arms (first emails with the fair-total table) |
-| Sun Oct 25, 10:00 / 10:15 AM | Reviews |
-| Sun Oct 25, 12:00 PM | Sunday-noon lines for Week 9 |
+| Mon Oct 26, 2:00 / 2:15 AM | Final results runs; both should stop at once (emails already sent) |
+| Mon Oct 26, 10:00 / 10:15 AM | Review runs; nothing should be due |
 | Mon Oct 26, 12:00 PM | Self-Improving lessons and cards rebuild for Week 9 (4 new cards) |
 | Tue Oct 27, 11:00 PM | Week 9, both arms |
 | Thu Oct 29, 9:00 PM | Follow-ups, only if something was deferred |
@@ -53,6 +59,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 5. **Prompt size.** Week 9 is estimated at about 90k characters (about 22–25k tokens). Confirm with `python scripts/token_usage.py --week 9 --arm self_improving`.
 6. **Card count.** Revisit around Weeks 10–11; each reviewed pick adds about 1.3k characters.
 7. **Kalshi and Novig** NY availability.
+8. **Odds-API timeouts at 2 AM** (Oct 25). If they happen again, the results job may need a retry built in. That needs the operator's OK. Also, the job's "waiting for the remaining games" message showed when every pick was graded but closing lines were missing, so it was misleading.
 
 ## Recent decisions (Oct 19–22)
 
@@ -66,4 +73,4 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 ## Git
 
 - All commits through `7ed121d` were pushed Oct 22.
-- Local only: `8c81373` (handoff git note) and the scan-effort pin. Push only when the operator asks.
+- Local only: `8c81373` (handoff git note), `01e488e` (the scan-effort pin) and the handoff updates after it. Push only when the operator asks.
