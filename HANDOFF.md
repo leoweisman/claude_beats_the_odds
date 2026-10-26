@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Sun Oct 25, 2026 (evening).*
+*Last updated: Mon Oct 26, 2026 (afternoon).*
 
 ## Current state
 
@@ -22,7 +22,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
   - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 is the first run on `si-deep-dive-d36c1a0b`.** The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
-  - Week 8 lessons: `lessons-52891e49` (hand-edited).
+  - Week 8 lessons: `lessons-52891e49` (hand-edited). Week 9 lessons: `lessons-b13c6ebd` (built Oct 26).
   - Review prompt: `cfb-review-bfd7d913`.
 - **New for Week 9 (Self-Improving only):**
   - **Totals sized both ways:** defensive injuries count too, offenses and defenses are compared with similar opponents in both directions, and the garbage-time note is neutral.
@@ -33,16 +33,14 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **New for both arms:**
   - The "Fair total vs. market" check is in the results emails and season report.
   - Thursday follow-ups moved to **9:00 PM ET** (launchd reinstalled Oct 22).
-- **Models:** every agent runs `claude-opus-5-5` with the 1M window (the default; verified in the session logs). Jobs run at xhigh effort, on Claude Code 2.1.299.
+- **Models:** every agent runs `claude-opus-5-5` with the 1M window (the default; verified in the session logs). Jobs run at xhigh effort. Claude Code auto-updated to 2.1.309 (Week 8 reviews onward; Week 8 picks ran on 2.1.299). Each pick and review records its version.
   - **The Control's scan is now pinned at medium** (Oct 22). The operator changed their own default to high, and the scan was the only call without an explicit effort. Deep dives, follow-ups, reviews and the lessons rebuild were already pinned at xhigh.
 
 ## Coming up
 
 | When (ET) | What |
 |---|---|
-| Mon Oct 26, 2:00 / 2:15 AM | Final results runs; both should stop at once (emails already sent) |
-| Mon Oct 26, 10:00 / 10:15 AM | Review runs; nothing should be due |
-| Mon Oct 26, 12:00 PM | Self-Improving lessons and cards rebuild for Week 9 (4 new cards) |
+| Mon Oct 26 | Done: final results runs and review runs had nothing to do (as expected). Lessons rebuilt at 12:15 PM: `lessons-b13c6ebd`, 8 lessons, 4 new cards (33 in total), with the new over/under counts. |
 | Tue Oct 27, 11:00 PM | Week 9, both arms |
 | Thu Oct 29, 9:00 PM | Follow-ups, only if something was deferred |
 
