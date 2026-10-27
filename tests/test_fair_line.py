@@ -33,6 +33,13 @@ class TestParseFairLine:
         fair = parse_fair_line(block(spread="Auburn +3", prob="Georgia 60"), HOME, AWAY)
         assert (fair.home_spread, fair.home_win_pct) == (-3.0, 60.0)
 
+    def test_typographic_minus_and_en_dash_are_minus_signs(self):
+        # "Georgia Bulldogs −7.5" (U+2212) once read as +7.5
+        assert parse_fair_line(block(spread="Georgia Bulldogs −7.5"), HOME, AWAY).home_spread == -7.5
+        assert parse_fair_line(block(spread="Georgia Bulldogs – 7.5"), HOME, AWAY).home_spread == -7.5
+        fair = parse_fair_line(block(spread="Auburn Tigers −3", prob="Auburn Tigers 60%"), HOME, AWAY)
+        assert fair.home_spread == 3.0 and not fair.problems
+
     def test_pickem(self):
         assert parse_fair_line(block(spread="PK", prob="Georgia Bulldogs 50%"), HOME, AWAY).home_spread == 0.0
 

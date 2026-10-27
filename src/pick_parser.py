@@ -631,7 +631,12 @@ def parse_fair_line(text: str, home_team: str, away_team: str) -> Optional[FairL
 
     def field_text(name: str) -> str:
         match = re.search(rf"^\s*{name}:\s*(.+?)\s*$", body, flags=re.MULTILINE)
-        return match.group(1).strip().strip("*").strip() if match else ""
+        if not match:
+            return ""
+        # A typographic minus ("−", U+2212) or en dash ("–") before a number is a
+        # minus sign; left as is, "Notre Dame −30" read as +30 (Week 9, 2026 test)
+        value = re.sub(r"[−–]\s*(?=\d)", "-", match.group(1))
+        return value.strip().strip("*").strip()
 
     # Spread: "<team> -3.5" (or "PK" / "pick'em" for zero)
     spread_text = field_text("FAIR_SPREAD")
