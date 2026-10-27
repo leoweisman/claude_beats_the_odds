@@ -20,8 +20,10 @@ Storage (data/self_improving/lessons/):
 
 The weekly rebuild (Monday noon, after the Sunday and Monday reviews) adds
 cards for newly reviewed picks and rewrites the lessons list from all the
-cards, with counts. It uses one headless Claude session with no data beyond
-the cards and reviews. If that fails twice, simple cards are made straight
+cards, with counts, and with how the market closed on every bet the arm
+analyzed, picks and passes (so caution is judged by the passes it caused too).
+It uses one headless Claude session with no data beyond the cards, reviews and
+the arm's own analyzed-game records. If that fails twice, simple cards are made straight
 from the reviews and last week's lessons list is kept, with a note.
 """
 
@@ -36,7 +38,8 @@ from typing import Optional
 
 from src.arms import SELF_IMPROVING, SI_LESSONS_DIR
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, run_claude
-from src.data_models import Pick, PickReview
+from src.data_models import AnalyzedGame, Pick, PickReview
+from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.pick_logger import get_picks
 from src.review_log import get_reviews
@@ -141,7 +144,7 @@ def compose(week: int, season: int, numbered_lessons: str, cards: dict[str, dict
 
 
 def save_week(lesson_set: LessonSet, numbered_lessons: str, method: str, sources: list[str],
-              directory: Path | None = None) -> Path:
+              directory: Path | None = None, rebuild_reason: str = "") -> Path:
     path = _week_path(lesson_set.week, lesson_set.season, directory)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
@@ -149,6 +152,7 @@ def save_week(lesson_set: LessonSet, numbered_lessons: str, method: str, sources
         "built_at": datetime.now(timezone.utc).isoformat(), "method": method,
         "numbered_lessons": numbered_lessons.strip(), "card_ids": lesson_set.card_ids,
         "review_sources": sources, "note": lesson_set.note,
+        **({"rebuild_reason": rebuild_reason} if rebuild_reason else {}),
     }, indent=2))
     return path
 
@@ -272,6 +276,18 @@ fair CLV % on the cards; the analyst cannot see Pinnacle, so never tell them to 
 exchange they can see as the fair price. Never tell the analyst which side to take. Merge lessons that \
 say the same thing; drop one that no card supports any more.
 
+Passes are evidence too. The last section below shows, for every bet the analyst decided in earlier \
+weeks, picks and passes alike, whether the closing line moved toward the analysis's fair line (its \
+number after blending toward the market) from the market it analyzed. When the close often moved \
+toward the fair line on games the analyst passed, the caution behind those passes cost value. So any \
+lesson that recommends caution (passing, shrinking toward the market, waiting for news) must say how \
+the passes have closed, with counts, next to how the picks closed. A habit becomes advice only when \
+the record supports it: the picks or passes that followed it closed better than those that didn't, \
+with counts both ways. If the record doesn't show that, describe it as a habit that hasn't yet shown \
+an effect. Never set a number for how far to blend toward the market, nor any other fixed weight, cut \
+or threshold beyond the sizing ladder the analyst already has; the analyst chooses the blend for each \
+game, so describe what past analyses did, not a standard to follow.
+
 Format:
 
 LESSONS
@@ -292,6 +308,10 @@ END_LESSONS
 ## New reviewed picks (write a card for each)
 
 {new_material}
+
+## How the market closed on every bet analyzed, picks and passes
+
+{market_outcomes}
 """
 
 VERDICT_MEANINGS = {
@@ -363,6 +383,120 @@ def parse_builder_output(text: str, new_ids: list[str], total: int) -> tuple[dic
     return {i: c for i, c in cards.items() if i in new_ids}, lessons, problems
 
 
+# ---------------------------------------------------------------------------
+# How the market closed on every analyzed bet (picks and passes)
+# ---------------------------------------------------------------------------
+
+BET_FIELDS = {   # bet type: (market, fair, close, decision) columns of games_analyzed
+    "spread": ("market_home_spread", "fair_home_spread", "closing_home_spread", "spread_decision"),
+    "total": ("market_total", "fair_total", "closing_total", "total_decision"),
+}
+
+
+@dataclass
+class BetOutcome:
+    """One decided bet: where the market was, the fair line, and where it closed (in points)."""
+
+    game: AnalyzedGame
+    bet_type: str
+    decision: str            # "pick" or "pass"
+    market: float
+    fair: float
+    close: float
+
+    @property
+    def toward_fair(self) -> Optional[float]:
+        """Points the close moved toward the fair line (negative: away); None if fair = market."""
+        gap = self.fair - self.market
+        if gap == 0:
+            return None
+        return (self.close - self.market) * (1 if gap > 0 else -1)
+
+
+def decided_bets(week: int, season: int, db_path: Path | None = None) -> list[BetOutcome]:
+    """
+    Every spread and total the deep dives picked or passed before `week`, with a
+    fair line and a close. A bet deferred on Tuesday counts with its Thursday
+    decision. Moneylines are left out: their close is a price, not a line.
+    """
+    games: dict[str, dict[str, AnalyzedGame]] = {}
+    for game in get_analyzed_games(sport=SPORT, season=season, db_path=db_path):
+        if game.week < week:
+            games.setdefault(game.game_id, {})[game.pull_timing] = game
+    bets = []
+    for by_timing in games.values():
+        if "standard" not in by_timing:
+            continue
+        for bet_type, (market_f, fair_f, close_f, decision_f) in BET_FIELDS.items():
+            game = by_timing["standard"]
+            if getattr(game, decision_f) == "defer" and "followup" in by_timing:
+                game = by_timing["followup"]
+            decision = getattr(game, decision_f).split(":")[0].strip()
+            values = [getattr(game, f) for f in (market_f, fair_f, close_f)]
+            if decision in ("pick", "pass") and None not in values:
+                bets.append(BetOutcome(game, bet_type, decision, *values))
+    return sorted(bets, key=lambda b: (b.game.week, b.game.commence_time, b.game.home_team, b.bet_type))
+
+
+def _summary_line(label: str, bets: list[BetOutcome]) -> str:
+    moved = [b.toward_fair for b in bets if b.toward_fair is not None]
+    same = len(bets) - len(moved)
+    if not moved:
+        return f"- {label}: {len(bets)}, all with the fair line the same as the market."
+    toward, away = sum(1 for m in moved if m > 0), sum(1 for m in moved if m < 0)
+    return (f"- {label}: {len(bets)}. Of the {len(moved)} where the fair line differed from the market, the close "
+            f"moved toward it in {toward}, away from it in {away} and not at all in {len(moved) - toward - away} "
+            f"(on average {sum(moved) / len(moved):+.2f} points toward it); {same} had the fair line the same as "
+            "the market.")
+
+
+def _bet_line(b: BetOutcome) -> str:
+    g = b.game
+    what = "picked" if b.decision == "pick" else "passed"
+    if b.bet_type == "spread":
+        numbers = f"market {g.home_team} {b.market:+g}, fair {b.fair:+g}, close {b.close:+g}"
+    else:
+        numbers = f"market {b.market:g}, fair {b.fair:g}, close {b.close:g}"
+    move = b.toward_fair
+    if move is None:
+        verdict = "fair line the same as the market"
+    elif move == 0:
+        verdict = "the close didn't move"
+    else:
+        verdict = f"moved {abs(move):g} {'toward' if move > 0 else 'away from'} the fair line"
+        if move > abs(b.fair - b.market):
+            verdict += ", past it"
+    return f"- Week {g.week}, {g.away_team} at {g.home_team}, {b.bet_type} ({what}): {numbers} — {verdict}"
+
+
+def market_outcomes(week: int, season: int, db_path: Path | None = None) -> str:
+    """
+    The builder's section on how the market closed on every analyzed bet, so
+    passes count as evidence alongside the reviewed picks. Uses only the
+    market, the deep dive's own fair line and the close (the median of our
+    books, never Pinnacle) from the arm's own analyzed-game records.
+    """
+    bets = decided_bets(week, season, db_path)
+    if not bets:
+        return "No analyzed games with a fair line and a close yet."
+    lines = [
+        "Lines are from the median of the analyst's own books: the market when the game was analyzed, the "
+        "analysis's fair line (after blending toward the market) and the close. Spreads are the home team's. "
+        "Moneylines are not included.",
+        "",
+    ]
+    for bet_type in BET_FIELDS:
+        for decision, label in (("pick", "picks"), ("pass", "passes")):
+            lines.append(_summary_line(f"{bet_type.capitalize()} {label}",
+                                       [b for b in bets if b.bet_type == bet_type and b.decision == decision]))
+    for side, label in ((-1, "below"), (1, "above")):
+        group = [b for b in bets if b.bet_type == "total" and (b.fair - b.market) * side > 0]
+        if group:
+            lines.append(_summary_line(f"Totals with the fair total {label} the market (picks and passes)", group))
+    lines += ["", "Every bet:"] + [_bet_line(b) for b in bets]
+    return "\n".join(lines)
+
+
 @dataclass
 class RebuildReport:
     week: int
@@ -376,13 +510,20 @@ class RebuildReport:
 def rebuild_lessons(
     week: int, season: int, model: str = DEFAULT_MODEL, effort: str = DEFAULT_DEEP_DIVE_EFFORT,
     claude_path: str = "", db_path: Path | None = None, directory: Path | None = None,
-    save_dir: Path | None = None,
+    save_dir: Path | None = None, rebuild_reason: str = "",
 ) -> RebuildReport:
     """
     Build the lessons for Week `week`'s deep dives from the seed cards plus every
-    review of the Self-Improving arm's own picks from earlier weeks.
+    review of the Self-Improving arm's own picks from earlier weeks, and how the
+    market closed on every bet the arm analyzed (picks and passes).
 
-    Reads reviews from the Self-Improving database ONLY (never the Control's).
+    Reads reviews and analyzed games from the Self-Improving database ONLY
+    (never the Control's).
+
+    rebuild_reason: rebuild the week's lessons list again even when there are no
+    new reviews (the operator's OK only, e.g. after the builder's rules
+    changed). The week's existing file is moved to lessons/superseded/, and is
+    left untouched if the rebuild fails.
     """
     db_path = db_path or SELF_IMPROVING.db_path
     report = RebuildReport(week=week)
@@ -407,7 +548,7 @@ def rebuild_lessons(
     previous_numbered = re.sub(r"^These come from reviews.*?\n\n", "", previous.lessons, count=1, flags=re.DOTALL)
     sources = [f"{SEED_SOURCE}:{i}" if cards.get(i, {}).get("source") == SEED_SOURCE else f"{OWN_SOURCE}:{i}" for i in card_ids]
 
-    if not new_ids:
+    if not new_ids and not rebuild_reason.strip():
         lesson_set = compose(week, season, previous_numbered, cards, card_ids)
         report.path = save_week(lesson_set, previous_numbered, "carried over (no new reviews)", sources, directory)
         report.method, report.message = "carried over", "No new reviews: last week's lessons and cards carried over."
@@ -418,7 +559,9 @@ def rebuild_lessons(
         total=total,
         previous_lessons=previous_numbered,
         existing_cards="\n\n".join(cards[i]["card"] for i in card_ids),
-        new_material="\n\n".join(review_material(picks[i], reviews[i]) for i in new_ids),
+        new_material="\n\n".join(review_material(picks[i], reviews[i]) for i in new_ids)
+        or "None: every reviewed pick already has a card.",
+        market_outcomes=market_outcomes(week, season, db_path),
     )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     folder = save_dir or ((directory or SI_LESSONS_DIR) / "sessions")
@@ -438,6 +581,12 @@ def rebuild_lessons(
         if not problems:
             break
 
+    if problems and rebuild_reason.strip():
+        report.problems = problems
+        report.method = "failed"
+        report.message = (f"The Week {week} rebuild failed ({'; '.join(problems)}); the existing lessons "
+                          "and cards were left as they were.")
+        return report
     if problems:
         report.problems = problems
         for i in new_ids:
@@ -455,7 +604,14 @@ def rebuild_lessons(
     all_ids = card_ids + new_ids
     sources += [f"{OWN_SOURCE}:{i}" for i in new_ids]
     lesson_set = compose(week, season, numbered, cards, all_ids, note)
-    report.path = save_week(lesson_set, numbered, report.method, sources, directory)
+    if rebuild_reason.strip() and existing.exists():
+        old_version = json.loads(existing.read_text()).get("version", "unknown")
+        superseded = existing.parent / "superseded" / f"{existing.stem}_{old_version}.json"
+        superseded.parent.mkdir(parents=True, exist_ok=True)
+        existing.rename(superseded)
+        report.method = "rebuilt again"
+    report.path = save_week(lesson_set, numbered, report.method, sources, directory,
+                            rebuild_reason=rebuild_reason.strip())
     report.new_cards = len(new_ids)
     report.message = (f"Week {week} lessons {report.method}: {len(new_ids)} new card(s), {len(all_ids)} in total."
                       + (f" {note}" if note else ""))

@@ -18,6 +18,10 @@ Usage:
   # After a week's reviews were re-run under a new review prompt (operator's OK only):
   # retire that week's cards (archived in cards_retired.json); the next rebuild writes them again
   python scripts/si_rebuild_lessons.py --retire-cards-week 6 --reason "why"
+
+  # Rebuild a week's lessons list again although nothing new was reviewed, e.g. after the
+  # builder's rules changed (operator's OK only); the old file goes to lessons/superseded/
+  python scripts/si_rebuild_lessons.py --week 9 --rebuild --reason "why"
 """
 
 import argparse
@@ -50,7 +54,9 @@ def main() -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--retire-cards-week", type=int, default=None,
                         help="Only retire this week's cards (no rebuild); the next rebuild writes them again")
-    parser.add_argument("--reason", default="", help="Required with --retire-cards-week")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="Rebuild the week's lessons again even with no new reviews (needs --reason)")
+    parser.add_argument("--reason", default="", help="Required with --retire-cards-week and --rebuild")
     args = parser.parse_args()
 
     if args.retire_cards_week is not None:
@@ -62,6 +68,10 @@ def main() -> int:
         print(f"\n  Retired {len(ids)} Week {args.retire_cards_week} card(s) (kept in cards_retired.json); "
               "the next rebuild writes them again from the newest reviews.")
         return 0
+
+    if args.rebuild and not args.reason.strip():
+        print("\nERROR: --rebuild needs a --reason.")
+        return 1
 
     load_env_file()
     try:
@@ -77,6 +87,7 @@ def main() -> int:
         week, season, model=args.model,
         effort=config.get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT),
         claude_path=find_claude(config.get("claude", {}).get("path", "")) or "",
+        rebuild_reason=args.reason if args.rebuild else "",
     )
     print(f"\n  {report.message}")
     for problem in report.problems:

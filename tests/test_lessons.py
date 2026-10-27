@@ -240,3 +240,68 @@ def test_si_prompt_confirms_the_starting_qb_and_report_timing():
     assert "Confirm each team's expected starting quarterback from a current source" in SI_DEEP_DIVE
     assert "A benching may be described as an injury" in SI_DEEP_DIVE
     assert "The pack lists when each team's official availability reports are due" in SI_DEEP_DIVE
+
+
+def analyzed(db, week=6, timing="standard", **fields):
+    from src.data_models import AnalyzedGame
+    from src.game_log import log_analyzed_games
+    base = dict(game_id="g1", sport="ncaaf", season=2026, week=week, pull_timing=timing,
+                home_team="Georgia Bulldogs", away_team="Auburn Tigers", commence_time="2026-10-10T19:30:00Z",
+                market_home_spread=-7.0, fair_home_spread=-8.0, closing_home_spread=-9.0, spread_decision="pass",
+                market_total=50.0, fair_total=49.0, closing_total=51.0, total_decision="pick: Under 50")
+    log_analyzed_games([AnalyzedGame(**{**base, **fields})], db_path=db)
+
+
+def test_market_outcomes_count_passes_toward_and_away_from_the_fair_line(seeded):
+    _, db, _ = seeded
+    analyzed(db)
+    text = L.market_outcomes(7, 2026, db)
+    assert "spread (passed): market Georgia Bulldogs -7, fair -8, close -9 — moved 2 toward the fair line, past it" in text
+    assert "total (picked): market 50, fair 49, close 51 — moved 1 away from the fair line" in text
+    assert "Spread passes: 1. Of the 1 where the fair line differed from the market, the close moved toward it in 1" in text
+    assert "Pinnacle" not in text
+    assert L.market_outcomes(6, 2026, db).startswith("No analyzed games")     # only earlier weeks
+
+
+def test_a_deferred_bet_counts_with_its_thursday_decision(seeded):
+    _, db, _ = seeded
+    analyzed(db, spread_decision="defer")
+    analyzed(db, timing="followup", market_home_spread=-7.5, spread_decision="pass", total_decision="")
+    spreads = [b for b in L.decided_bets(7, 2026, db) if b.bet_type == "spread"]
+    assert len(spreads) == 1 and spreads[0].market == -7.5 and spreads[0].decision == "pass"
+
+
+def test_builder_gets_the_market_outcomes_and_the_new_rules(seeded):
+    folder, db, _ = seeded
+    own_pick(db)
+    analyzed(db)
+    with patch("src.self_improving.lessons.run_claude",
+               return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))) as claude:
+        L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    prompt = " ".join(claude.call_args.args[0].split())
+    assert "## How the market closed on every bet analyzed, picks and passes" in prompt
+    assert "Auburn Tigers at Georgia Bulldogs, spread (passed)" in prompt
+    assert "Never set a number for how far to blend toward the market" in prompt
+    assert "A habit becomes advice only when the record supports it" in prompt
+
+
+def test_rebuild_again_supersedes_the_old_file_and_keeps_it_on_failure(seeded):
+    folder, db, _ = seeded
+    own_pick(db)
+    with patch("src.self_improving.lessons.run_claude",
+               return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))):
+        L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    old = L.load_lessons(7, 2026, folder).version
+    bad = ClaudeRun(ok=True, text="nothing usable")
+    with patch("src.self_improving.lessons.run_claude", side_effect=[bad, bad]):
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s", rebuild_reason="test")
+    assert report.method == "failed" and L.load_lessons(7, 2026, folder).version == old
+    again = "LESSONS\n**1. Rewritten lesson.** (2 of 2)\nText.\nEND_LESSONS\n"
+    with patch("src.self_improving.lessons.run_claude", return_value=ClaudeRun(ok=True, text=again)) as claude:
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s", rebuild_reason="test")
+    assert "None: every reviewed pick already has a card." in claude.call_args.args[0]
+    assert report.method == "rebuilt again"
+    assert (folder / "superseded" / f"ncaaf_2026_week_7_{old}.json").exists()
+    saved = json.loads((folder / "ncaaf_2026_week_7.json").read_text())
+    assert saved["rebuild_reason"] == "test" and "Rewritten lesson" in saved["numbered_lessons"]
+    assert L.load_lessons(7, 2026, folder).card_ids == ["seed-pick", "own-1"]
