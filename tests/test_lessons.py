@@ -185,20 +185,48 @@ def test_lessons_are_framed_both_ways_and_the_builder_asks_for_balance():
     assert "never tell them to treat any book or exchange they can see as the fair price" in L.BUILDER_PROMPT
 
 
+def _flat(text: str) -> str:
+    """The prompt with its line wrapping removed, so wording checks don't depend on it."""
+    return " ".join(text.split())
+
+
 def test_si_prompt_makes_the_ladder_binding():
     from src.self_improving.prompts import SI_DEEP_DIVE
-    assert "never pass a\n   bet whose stated EV clears 1%" in SI_DEEP_DIVE and "Adjust once" in SI_DEEP_DIVE
+    assert "never pass a bet whose stated EV clears 1%" in _flat(SI_DEEP_DIVE) and "Adjust once" in SI_DEEP_DIVE
 
 
 def test_totals_are_sized_both_ways():
     from src.self_improving.prompts import SI_DEEP_DIVE
-    assert '"Over 47.5", "Under 47.5"' in SI_DEEP_DIVE                 # no one-sided format example
-    assert "push scoring up as carefully as what\n   would push it down" in SI_DEEP_DIVE
-    assert "late-game scoring is in your number, in either direction" in SI_DEEP_DIVE
-    assert "can run low" not in SI_DEEP_DIVE                          # no lean toward overs
-    assert "on either side of the ball" in SI_DEEP_DIVE
-    assert "each defense against\n   offenses like this one" in SI_DEEP_DIVE
+    prompt = _flat(SI_DEEP_DIVE)
+    assert '"Over 47.5", "Under 47.5"' in prompt                      # no one-sided format example
+    assert "push scoring up as carefully as what would push it down" in prompt
+    assert "late-game scoring is in your number, in either direction" in prompt
+    assert "can run low" not in prompt                                # no lean toward overs
+    assert "on either side of the ball" in prompt
+    assert "each defense against offenses like this one" in prompt
     assert "lean heavily to one side of the total" in L.BUILDER_PROMPT
+
+
+def test_si_prompt_counts_every_point_in_the_total():
+    # The operator's change, October 2026, after the Week 9 test run's own projections sat
+    # about 1.3 points under the market
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    prompt = _flat(SI_DEEP_DIVE)
+    assert "overtime, defensive and return touchdowns" in prompt
+    assert "don't set aside a high-scoring game as a fluke unless you set aside low-scoring flukes" in prompt
+    assert "not only the better defenses it has faced" in prompt
+
+
+def test_si_prompt_blends_toward_the_market_once():
+    # The operator's change, October 2026, after the Week 9 test run made 1 pick in 18 games
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    prompt = _flat(SI_DEEP_DIVE)
+    assert "Write down your own number first, before any blending" in prompt
+    assert "there is no standard weight" in prompt
+    assert "your blend in step 4 is that adjustment" in prompt
+    assert "Treat movement as evidence to weigh, not as a verdict" in prompt
+    assert "a better price at a low-margin book or exchange is part of the edge" in prompt
+    assert "the closer your estimate should sit to the market's" not in prompt
 
 
 def test_si_prompt_names_the_nws_forecast_as_primary():

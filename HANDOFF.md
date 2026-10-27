@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Mon Oct 26, 2026 (afternoon).*
+*Last updated: Tue Oct 27, 2026 (early morning).*
 
 ## Current state
 
@@ -21,7 +21,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - The Self-Improving results email went out before the line path was filled, so its line-path section is incomplete. The database, CSV and season report are complete.
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
-  - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 is the first run on `si-deep-dive-d36c1a0b`.** The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
+  - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 will run on `si-deep-dive-a3cc188d`** (follow-up `si-deep-dive-5ece3189-followup`), made Oct 27. `d36c1a0b` ran only in the Oct 26 full test (dry run, nothing logged). The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
   - Week 8 lessons: `lessons-52891e49` (hand-edited). Week 9 lessons: `lessons-b13c6ebd` (built Oct 26).
   - Review prompt: `cfb-review-bfd7d913`.
 - **New for Week 9 (Self-Improving only):**
@@ -30,6 +30,23 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - **Weather:** the NWS hourly forecast at the stadium is in pack section 8, with CFBD as the fallback, and the prompt names it as the primary source.
   - **Availability:** pack section 9 lists when each team's availability reports are due, and the prompt asks the analyst to confirm the starting QB from a current source.
   - **Lessons builder:** flags when a lesson's examples lean to one side of the total. First used at the Monday Oct 26 rebuild.
+- **Week 9 test run and the caution fix (Oct 26–27):**
+  - **The test:** a full Self-Improving dry run on `d36c1a0b` (Mon Oct 26, current lines, emailed as a rehearsal to both recipients) made 1 pick in 18 games: Under 44.5 in Nevada–UCLA, 0.25u. It had 51 passes and 2 deferrals.
+  - **Its fair totals:** −0.36 below the market on average (12 below, 1 above, 5 the same).
+  - **The test files:** `/private/tmp/claude-501/…/scratchpad/si_test_week9/`, a temporary folder.
+  - **What the write-ups showed (the operator's request):**
+    - The analysts' own totals ran about 1.3 points under the market before a 65–80% blend toward the market. They compared offenses with "decent defenses" only, used regulation-only scores, set aside high-scoring games as flukes, and left defensive and return points out of drive-by-drive estimates.
+    - Caution came from layered adjustments: the blend (which the lessons had turned into a 60–80% rule), then further pattern cuts, line movement read as a reason to pass in every direction, and edges available only at low-margin books discounted.
+    - 18 passed bets stated EV between +0.1% and +0.8%.
+  - **The fix (the operator's OK):** prompt `si-deep-dive-a3cc188d` (see CLAUDE.md). The Control is unchanged.
+  - **The operator's goal:** about 7+ picks a week arrived at naturally, with no quota of any kind.
+  - **Next, Tue Oct 27, with the operator in the morning:**
+    1. Lessons: rebuild with new builder rules. No numeric blend, and a habit becomes a rule only if picks that followed it closed better. Keep `lessons-b13c6ebd` in `lessons/superseded/`.
+    2. Reviews and cards: give the builder pass outcomes, using fair line vs. close from `games_analyzed`.
+    3. A full test run.
+    4. Then the 11 PM real run.
+  - **Not yet approved:** fixing the fair-spread parser for a typographic minus. "Notre Dame −30" (U+2212) was read with the sign flipped in the test. No real record is affected yet.
+  - **Open for later:** how the fair total is built (from scratch vs. from the market-implied total; drive-by-drive).
 - **New for both arms:**
   - The "Fair total vs. market" check is in the results emails and season report.
   - Thursday follow-ups moved to **9:00 PM ET** (launchd reinstalled Oct 22).

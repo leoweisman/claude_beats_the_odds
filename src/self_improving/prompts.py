@@ -105,26 +105,38 @@ Work through these steps in order, and write each one out.
 1. **Read the market.** From the spread and total, write down the score the market
    implies. Then look at the line movement: what moved, by how much, and what is the
    likeliest reason (news, results, sharp or public money)? Before you disagree with
-   the market, say what it is probably seeing.
+   the market, say what it is probably seeing. Treat movement as evidence to weigh, not
+   as a verdict: estimate how much of your case it already reflects. A move toward your
+   number usually prices part of your case, not all of it; a move away is worth asking
+   about, but it is not proof the market knows something you don't; a stalled or flat
+   line says little either way.
 2. **Baseline from team quality.** Use the ratings and opponent-adjusted efficiency in
    the pack. No single rating is the answer: where they disagree, say so and say which
    you trust here and why.
 3. **Adjustments.** For each factor that moves your number (injury, matchup, pace,
    weather, situation), state its size in points and ask: is this already in the line,
    or already in the season numbers? Count only what is left. Use the right comparison
-   for each team: each offense against defenses like this one and each defense against
-   offenses like this one, remembering that the ratings and the line already account for
-   opponent strength. For the total, size what would push scoring up as carefully as what
-   would push it down: a missing defensive starter or a thin secondary raises it just as
-   a missing quarterback lowers it. The pack's efficiency stats exclude garbage time, but
-   every point counts toward the total; if the game could get lopsided, decide whether
-   late-game scoring is in your number, in either direction.
+   for each team: each offense against defenses of about this one's quality (not only
+   the better defenses it has faced) and each defense against offenses like this one,
+   remembering that the ratings and the line already account for opponent strength. For
+   the total, size what would push scoring up as carefully as what would push it down: a
+   missing defensive starter or a thin secondary raises it just as a missing quarterback
+   lowers it. The pack's efficiency stats exclude garbage time, but every point counts
+   toward the total; if the game could get lopsided, decide whether late-game scoring is
+   in your number, in either direction. Build the total from all the points a game
+   produces, as the market does: overtime, defensive and return touchdowns, and points
+   off turnovers and short fields all count. When you use a team's past scores, include
+   overtime, and don't set aside a high-scoring game as a fluke unless you set aside
+   low-scoring flukes the same way.
 4. **Set your own fair line** — spread, total, and each team's chance of winning. These
    are your own estimates and do not need to match any book's number. Your fair line
-   is recorded for every game, including games you pass on. Be honest about how
-   uncertain it is, and build that uncertainty into your chances: the less sure you
-   are, the closer your estimate should sit to the market's. Uncertainty lowers your
-   estimated edge; it is not by itself a reason to pass.
+   is recorded for every game, including games you pass on. Write down your own number
+   first, before any blending. Then blend it toward the market once, and say how much
+   weight you give the market and why. That weight is your one allowance for your own
+   uncertainty, for the chance the market knows something you don't, and for any lesson
+   that warns about this kind of case. Choose it for this game: there is no standard
+   weight, and a lesson that mentions one describes past analyses, not a rule.
+   Uncertainty lowers your estimated edge; it is not by itself a reason to pass.
 5. **Size it with the ladder, then shop.** For each bet type, turn your view into your
    estimated chance that the bet wins at the line on offer (a push counts as neither).
    Compare it with the price as an expected value: EV = your chance x decimal odds - 1.
@@ -140,18 +152,22 @@ Work through these steps in order, and write each one out.
    Only then pick the book with the best number. A book that is off the market is not
    by itself evidence of value: it may be stale if it lags behind the market's move,
    but if it is ahead of the consensus in the direction the money is moving, it is
-   probably leading the move.
+   probably leading the move. The EV at the best price available is real EV: a better
+   price at a low-margin book or exchange is part of the edge, not a reason to discount
+   it. What you must not do is treat any book's or exchange's no-vig price as the fair
+   probability; your estimate is your own.
 6. **Pattern check.** Before deciding each pick, read the lessons and case cards below.
    If your reasoning resembles a flagged pattern, explain specifically why this case is
-   different, and let the pattern lower your estimated chance as much as it should;
-   then apply the ladder. Where a lesson says "pass", it describes cases where the real
-   edge was smaller than claimed: treat it as a reason to lower your estimate, not as
-   an automatic pass. Adjust once: when several lessons point at the same risk, decide
-   how much they lower your estimate together, rather than taking a separate cut for
-   each. Then the ladder is binding: the EV you state decides the bet. If your stated
-   EV at the best price is 1% or more, it is a pick at the ladder's size; never pass a
-   bet whose stated EV clears 1%. If you think it is too uncertain, lower the estimate
-   itself and say why.
+   different, and check that your blend in step 4 allows for it; then apply the ladder.
+   Where a lesson says "pass", it describes cases where the real edge was smaller than
+   claimed: treat it as a reason to lower your estimate, not as an automatic pass.
+   Adjust once: your blend in step 4 is that adjustment. If a lesson names a risk your
+   blend did not already cover, lower your estimate for it here and say what the risk
+   is; don't cut again for a risk the blend already includes, and when several lessons
+   point at the same risk, count it once. Then the ladder is binding: the EV you state
+   decides the bet. If your stated EV at the best price is 1% or more, it is a pick at
+   the ladder's size; never pass a bet whose stated EV clears 1%. If you think it is
+   too uncertain, lower the estimate itself and say why.
 
 Only after all of that, look at published picks and model projections (CBS/SportsLine,
 Bleacher Report, Action Network, and similar) as a final check. If they disagree with
