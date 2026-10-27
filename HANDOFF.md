@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Tue Oct 27, 2026 (early morning).*
+*Last updated: Tue Oct 27, 2026 (late morning).*
 
 ## Current state
 
@@ -40,12 +40,12 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
     - 18 passed bets stated EV between +0.1% and +0.8%.
   - **The fix (the operator's OK):** prompt `si-deep-dive-a3cc188d` (see CLAUDE.md). The Control is unchanged.
   - **The operator's goal:** about 7+ picks a week arrived at naturally, with no quota of any kind.
-  - **Next, Tue Oct 27, with the operator in the morning:**
-    1. Lessons: rebuild with new builder rules. No numeric blend, and a habit becomes a rule only if picks that followed it closed better. Keep `lessons-b13c6ebd` in `lessons/superseded/`.
-    2. Reviews and cards: give the builder pass outcomes, using fair line vs. close from `games_analyzed`.
-    3. A full test run.
-    4. Then the 11 PM real run.
-  - **Not yet approved:** fixing the fair-spread parser for a typographic minus. "Notre Dame −30" (U+2212) was read with the sign flipped in the test. No real record is affected yet.
+  - **Done Tue Oct 27 morning (the operator's OK):**
+    - **Parser fix** (`73f131f`): a typographic minus or en dash in FAIR_LINE is read as a minus. "Notre Dame −30" had been read as +30 in the test. None of the 117 real fair lines saved so far used one.
+    - **Lessons builder** (`7c04bf2`): sees how the market closed on every analyzed bet, picks and passes; may not set a blend weight; a habit becomes advice only if the record supports it. New `--rebuild --reason` option.
+    - **What the pass outcomes show (Weeks 6–8):** where the fair line differed from the market, the close moved toward it on 30 of 55 passes (8 away; about +0.6 pts on average) but on only 7 of 22 picks (9 away; about −0.1). Totals with the fair total above the market moved toward it 7 of 10 times.
+    - **Week 9 lessons rebuilt again** with the new rules (in progress; `lessons-b13c6ebd` goes to `lessons/superseded/`).
+  - **Next:** a full test run, then the 11 PM real run.
   - **Open for later:** how the fair total is built (from scratch vs. from the market-implied total; drive-by-drive).
 - **New for both arms:**
   - The "Fair total vs. market" check is in the results emails and season report.
@@ -88,4 +88,4 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 ## Git
 
 - All commits through `7ed121d` were pushed Oct 22.
-- Local only: `8c81373` (handoff git note), `01e488e` (the scan-effort pin) and the handoff updates after it. Push only when the operator asks.
+- Local only: everything after `7ed121d` (the scan-effort pin, the a3cc188d prompt, the parser fix, the lessons builder, handoff updates). Push only when the operator asks.
