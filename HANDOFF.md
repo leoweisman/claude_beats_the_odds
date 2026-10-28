@@ -48,7 +48,19 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
     - **Week 9 lessons rebuilt again:** `lessons-df3fbece`. The first attempt hit Claude's output limit; Claude Code continued it in a second message, which the builder couldn't read. Fixed in `fead2c5` (the runner keeps all text; only the builder uses it). The second attempt succeeded. No deep dive or review has ever hit this limit.
     - **The new lessons:** the "60–80%" blend is now described as a habit that hasn't shown an effect (picks whose cards describe a blend: 6 positive / 5 negative vs. 5 / 7 without). Pass outcomes are cited in most cautionary lessons (passes moved toward the fair line 30 of 55, picks 7 of 22). Lesson 7 names the unders lean. Two lessons on what worked (2 and 8).
   - **Second full test (Oct 27, 9:36–10:15 PM, `2dfa8e1c` + `lessons-df3fbece`, dry run, emailed):** 5 picks in 18 games (yesterday 1), all 0.25u at Novig at stated EV +2.8% to +3.6%: Unders 36.5 (Wisconsin–Iowa), 44.5 (Nevada–UCLA), 50.5 (Mississippi State–Texas), and Northwestern +3.5 and ML at Oregon (one view, two bets). 1 deferral (USC–Ohio State rain), 48 passes. Fair totals −0.28 (11 below / 5 same / 2 above; yesterday −0.36, 12/5/1). Positive-EV passes 15 (6 between +0.5% and +1%; yesterday 19 and 10). No ladder violations, no heavy-favourite moneylines. The analysts still chose 60–80% blend weights unprompted. Files: scratchpad `si_test_week9_oct27/`.
-  - **Next:** the 11 PM real run, unchanged.
+  - **Real Week 9 runs (Oct 27, 11 PM):** Control 12 picks; Self-Improving 5 picks (same five as the test; Northwestern +3.5 and Under 50.5 now 0.5u) and 1 deferral (Virginia–Wake Forest total, Thursday 9 PM).
+- **Totals test, Wed Oct 28 after midnight (the operator's OK):** C and D from the totals discussion, on branch `si-totals-test` in a separate worktree (`../claude_beats_the_odds_totals_test`, with `data/`, `config.yaml`, `.env` and `venv` linked to this folder), so this folder and Thursday's real follow-up are untouched.
+  - C: data pack section 3b, scoring with every point counted (points per game, game total, drives, points per drive, non-offensive points; FBS games, garbage time and overtime included); the prompt says to take scoring levels from it.
+  - D: OWN_SPREAD / OWN_TOTAL in the FAIR_LINE block, stored in `si_game_extras` (`own_home_spread`, `own_total`).
+  - Prompt `si-deep-dive-38547e24` (follow-up `800b0429`). Dry run of all 18 games, 9 at a time, emailed with an explanatory note. Merge into master only after Thursday's follow-up, and only with the operator's OK after the results.
+- **Deferral timing, the operator's design (Oct 27–28; build after Thursday's follow-up, for Week 10 on; Self-Improving only):**
+  - The deferral names the release it waits for (the analyst may search) and a re-run time on :00/:15/:30/:45, Eastern. No earliest limit; latest 90 minutes before kickoff. One time per bet type; a game's bet types may re-run at different times.
+  - The deferral wording changes from "news expected by Thursday" to news expected before the chosen time.
+  - The re-run sees the line path up to that moment (our books only, never Pinnacle) and gets a live line-path checkpoint as its pick moment.
+  - The first re-run may pick, pass, or reschedule once; the reschedule is emailed at once. The second re-run must pick or pass (still ambiguous = pass).
+  - One picks email per re-run. Re-run times must be obvious in the Tuesday email.
+  - Laptop asleep at the time: run as soon as it wakes; pass if nothing has run by the latest time. Missing, invalid or off-grid time: Thursday 9:00 PM, noted in the email.
+  - Re-runs at the same time run in parallel (cap high enough that they rarely queue). The Control keeps its fixed Thursday 9 PM follow-up.
   - **Open for later:** how the fair total is built (from scratch vs. from the market-implied total; drive-by-drive).
 - **New for both arms:**
   - The "Fair total vs. market" check is in the results emails and season report.
