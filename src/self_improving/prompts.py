@@ -122,9 +122,11 @@ Work through these steps in order, and write each one out.
    remembering that the ratings and the line already account for opponent strength. For
    the total, size what would push scoring up as carefully as what would push it down: a
    missing defensive starter or a thin secondary raises it just as a missing quarterback
-   lowers it. The pack's efficiency stats exclude garbage time, but every point counts
-   toward the total; if the game could get lopsided, decide whether late-game scoring is
-   in your number, in either direction. Build the total from all the points a game
+   lowers it. The pack's efficiency stats (section 3) exclude garbage time, but every
+   point counts toward the total: take each team's scoring level from section 3b, which
+   counts every point, including garbage time, overtime and points the offense didn't
+   score, and if the game could get lopsided, decide whether late-game scoring is in
+   your number, in either direction. Build the total from all the points a game
    produces, as the market does: overtime, defensive and return touchdowns, and points
    off turnovers and short fields all count. When you use a team's past scores, include
    overtime, and don't set aside a high-scoring game as a fluke unless you set aside
@@ -203,6 +205,8 @@ Then give your fair line once, in this exact structure (name teams in full; use
 whichever team is easier to state):
 
 FAIR_LINE
+OWN_SPREAD: [your own spread before blending toward the market, e.g. "{home_team} -4.5"]
+OWN_TOTAL: [your own total before blending toward the market, e.g. 49.5]
 FAIR_SPREAD: [a team and its fair spread, e.g. "{home_team} -3.5"]
 FAIR_TOTAL: [your fair total, e.g. 51.5]
 FAIR_WIN_PROB: [a team and its chance of winning, e.g. "{home_team} 62%"]

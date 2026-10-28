@@ -47,6 +47,7 @@ from src.self_improving.line_movement import find_same_game, format_line_movemen
 from src.self_improving.prompts import TOOL_CAP, build_si_prompt, si_prompt_version
 from src.self_improving.records import (
     parse_market_read,
+    parse_own_numbers,
     parse_pattern_checks,
     parse_pick_lines,
     save_game_extras,
@@ -204,8 +205,11 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
         market = parse_market_read(result.run.text)
         if market is None:
             report.notes.append(f"{result.label}: no MARKET_READ block.")
+        own_spread, own_total = parse_own_numbers(result.run.text, dive.game.get("home_team", ""),
+                                                  dive.game.get("away_team", ""))
         save_game_extras(dive.game.get("id", ""), season, week, pull_timing, market, dive.pack_path,
-                         lessons.version, result.run.cfbd_lookups, now_text, paths.db_path)
+                         lessons.version, result.run.cfbd_lookups, now_text, paths.db_path,
+                         own_home_spread=own_spread, own_total=own_total)
     log_analyzed_games(report.analyzed, paths.db_path)
 
     report.logged = log_picks(report.picks, paths.db_path, paths.picks_dir)

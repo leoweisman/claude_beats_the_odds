@@ -12,6 +12,11 @@ October 2026):
      only, garbage time excluded (CFBD's own season totals include FCS games).
      Drive-based figures (points per scoring opportunity, field position,
      pace) also count FBS games only, but include garbage time.
+  3b. Scoring with every point counted (FBS games, garbage time and overtime
+     included): points scored and allowed, game totals, offensive drives,
+     points per drive, and points not scored by the offense (defense, returns,
+     safeties). Added for Week 9, 2026 after the analysts' own totals ran
+     about 2 points under the market (the operator's choice).
   4. Pace and style.
   5. Game log: each game's score, closing spread and total, and the margin
      against each. FCS opponents are listed and marked.
@@ -249,6 +254,56 @@ def aggregate_drives(drives: list[dict], keep: set[int]) -> dict[str, dict[str, 
     return out
 
 
+def aggregate_scoring(games: list[dict], drives: list[dict], keep: set[int]) -> dict[str, dict[str, Optional[float]]]:
+    """
+    Scoring per team with every point counted (FBS games in `keep`, garbage
+    time and overtime included): points scored and allowed per game, the game
+    total, offensive drives per game, points per offensive drive (for and
+    against), and points per game the offense didn't score (defensive and
+    return touchdowns, safeties), worked out as final points minus the points
+    on the team's own offensive drives.
+    """
+    drive_games = {d.get("gameId") for d in drives if d.get("gameId") in keep}
+    acc: dict[str, dict[str, float]] = {}
+
+    def team(name: str) -> dict[str, float]:
+        return acc.setdefault(name, {"games": 0, "pts": 0, "allowed": 0, "drives": 0, "drive_pts": 0,
+                                     "drives_against": 0, "drive_pts_against": 0, "drive_games": 0})
+
+    for g in games:
+        if g.get("id") not in drive_games or g.get("homePoints") is None or g.get("awayPoints") is None:
+            continue
+        for us, them, points, allowed in ((g.get("homeTeam"), g.get("awayTeam"), g["homePoints"], g["awayPoints"]),
+                                          (g.get("awayTeam"), g.get("homeTeam"), g["awayPoints"], g["homePoints"])):
+            t = team(us)
+            t["games"] += 1
+            t["pts"] += points
+            t["allowed"] += allowed
+    for d in drives:
+        if d.get("gameId") not in drive_games:
+            continue
+        points = max((d.get("endOffenseScore") or 0) - (d.get("startOffenseScore") or 0), 0)
+        o, df = team(d.get("offense", "")), team(d.get("defense", ""))
+        o["drives"] += 1
+        o["drive_pts"] += points
+        df["drives_against"] += 1
+        df["drive_pts_against"] += points
+    out = {}
+    for name, a in acc.items():
+        n = a["games"]
+        if not n:
+            continue
+        out[name] = {
+            "pts_pg": a["pts"] / n, "allowed_pg": a["allowed"] / n, "total_pg": (a["pts"] + a["allowed"]) / n,
+            "drives_pg": a["drives"] / n,
+            "ppd": a["drive_pts"] / a["drives"] if a["drives"] else None,
+            "ppd_allowed": a["drive_pts_against"] / a["drives_against"] if a["drives_against"] else None,
+            "nonoffense_pg": (a["pts"] - a["drive_pts"]) / n,
+            "games": n,
+        }
+    return out
+
+
 def closing_line(line_row: Optional[dict]) -> Optional[dict]:
     """The preferred provider's closing line for a game (DraftKings, else Bovada, else the first)."""
     if not line_row or not line_row.get("lines"):
@@ -410,6 +465,7 @@ class PackBuilder:
         self.efficiency = aggregate_efficiency(self.game_stats, keep)
         self.havoc = aggregate_havoc(self.havoc_rows, keep)
         self.drive_stats = aggregate_drives(drives, keep)
+        self.scoring = aggregate_scoring(self.games, drives, keep)
         self._build_ranks()
         self._loaded = True
 
@@ -453,6 +509,10 @@ class PackBuilder:
         add("start", {t: d.get("start") for t, d in self.drive_stats.items()}, True)
         add("sec_per_play", {t: d.get("seconds_per_play") for t, d in self.drive_stats.items()}, False)
         add("plays_pg", {t: d.get("plays_per_game") for t, d in self.drive_stats.items()}, True)
+        scoring = getattr(self, "scoring", {})
+        for key, higher in (("pts_pg", True), ("allowed_pg", False), ("total_pg", True), ("drives_pg", True),
+                            ("ppd", True), ("ppd_allowed", False), ("nonoffense_pg", True)):
+            add(key, {t: s.get(key) for t, s in scoring.items()}, higher)
         stat = {}
         for row in self.season_stats:
             stat.setdefault(row.get("team"), {})[row.get("statName")] = row.get("statValue")
@@ -511,6 +571,8 @@ class PackBuilder:
                 self._raw_games_note(away, home),
                 self._matchup_table(away, home, "raw"), "", self._matchup_table(home, away, "raw"),
                 "", self._drive_table(away, home)]
+        out += ["", "== 3b. Scoring: every point counted (FBS games, garbage time and overtime included) ==",
+                self._scoring_table(away, home)]
         out += ["", "== 4. Pace and style ==", self._pace_table(away, home)]
         for team in (away, home):
             rows = game_log_rows(team, self.games, self.lines, self.rank.get("sp", {}), self.fbs)
@@ -566,6 +628,21 @@ class PackBuilder:
         ]
         return "Drives (FBS games, garbage time included):\n" + _table(
             ["Measure", away, home], [[label, self._cell(k, away, s), self._cell(k, home, s)] for label, k, s in rows])
+
+    def _scoring_table(self, away: str, home: str) -> str:
+        rows = [
+            ["Points scored per game", "pts_pg", "1"],
+            ["Points allowed per game", "allowed_pg", "1"],
+            ["Game total per game, both teams (#1 = highest)", "total_pg", "1"],
+            ["Offensive drives per game (#1 = most)", "drives_pg", "1"],
+            ["Points per offensive drive", "ppd", "2"],
+            ["Points per drive allowed", "ppd_allowed", "2"],
+            ["Points not scored by the offense, per game (defense, returns, safeties)", "nonoffense_pg", "1"],
+        ]
+        games = [f"{t}: {getattr(self, 'scoring', {}).get(t, {}).get('games', 0)} FBS game(s)" for t in (away, home)]
+        return ("Unlike section 3, these count every point, as the total does. Games counted — " + "; ".join(games)
+                + ".\n" + _table(["Measure", away, home],
+                                 [[label, self._cell(k, away, s), self._cell(k, home, s)] for label, k, s in rows]))
 
     def _pace_table(self, away: str, home: str) -> str:
         rows = [

@@ -6,6 +6,7 @@ from src.self_improving.data_pack import (
     aggregate_drives,
     aggregate_efficiency,
     aggregate_havoc,
+    aggregate_scoring,
     closing_line,
     fbs_game_ids,
     game_log_rows,
@@ -139,3 +140,24 @@ def test_line_movement_table_marks_a_missing_pull():
     missing = format_line_movement(_odds_game(-4.5, -112, 52.5), [
         ("Sunday noon", None, None), ("Tuesday", tuesday, _odds_game(-4.5, -112, 52.5))])
     assert "No line from: Sunday noon" in missing
+
+
+def test_scoring_counts_every_point():
+    """Final scores, not drive points: a pick-six and overtime count, FCS games don't."""
+    drives = [
+        # Alpha: two TD drives (14) and a field goal (3) = 17 offensive points of its 31
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 0, "endOffenseScore": 7},
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 7, "endOffenseScore": 14},
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 14, "endOffenseScore": 17},
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 17, "endOffenseScore": 17},
+        # Beta: 17 on its own drives
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 0, "endOffenseScore": 17},
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 17, "endOffenseScore": 17},
+        {"gameId": 2, "offense": "Alpha", "defense": "Cupcake State", "startOffenseScore": 0, "endOffenseScore": 70},
+    ]
+    s = aggregate_scoring(GAMES, drives, {1})
+    assert s["Alpha"]["games"] == 1 and s["Alpha"]["pts_pg"] == 31 and s["Alpha"]["allowed_pg"] == 17
+    assert s["Alpha"]["total_pg"] == 48 and s["Alpha"]["drives_pg"] == 4
+    assert s["Alpha"]["ppd"] == 17 / 4 and s["Alpha"]["ppd_allowed"] == 17 / 2
+    assert s["Alpha"]["nonoffense_pg"] == 14                 # 31 final - 17 on its own drives
+    assert s["Beta"]["nonoffense_pg"] == 0

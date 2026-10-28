@@ -9,6 +9,9 @@ Reading and storing what only the Self-Improving deep dives produce.
     estimated chance the bet wins and its EV, which sets its size on the ladder.
   - Per-game run details: which data pack and lessons version it saw, and
     how many CFBD lookups it made.
+  - OWN_SPREAD and OWN_TOTAL (in the FAIR_LINE block, from Week 9, 2026 on):
+    the analyst's own numbers before blending toward the market, so the
+    blend can be judged against the close.
 
 These go in two side tables in the Self-Improving database only
 (si_game_extras, si_pick_extras), so the shared picks and games tables, and
@@ -22,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from src.arms import SELF_IMPROVING
+from src.team_names import pick_side
 
 
 @dataclass
@@ -63,6 +67,37 @@ def parse_pick_lines(text: str, field: str) -> dict[tuple[str, str], str]:
     return found
 
 
+def parse_own_numbers(text: str, home_team: str, away_team: str) -> tuple[Optional[float], Optional[float]]:
+    """
+    The analyst's own spread (turned to the home team's side) and total before
+    blending, from OWN_SPREAD / OWN_TOTAL in the FAIR_LINE block. None where a
+    line is missing or unreadable.
+    """
+    block = re.search(r"^\s*\**FAIR_LINE\**\s*$(.*?)(?:^\s*\**END_FAIR_LINE\**\s*$|\Z)", text,
+                      flags=re.MULTILINE | re.DOTALL)
+    if not block:
+        return None, None
+
+    def field(name: str) -> str:
+        match = re.search(rf"^\s*{name}:\s*(.+?)\s*$", block.group(1), flags=re.MULTILINE)
+        return re.sub(r"[−–]\s*(?=\d)", "-", match.group(1)).strip().strip("*").strip() if match else ""
+
+    spread = None
+    match = re.match(r"^(.*?)\s*(?:([+-]?\d+(?:\.\d+)?)|(pk|pick'?em|even))$", field("OWN_SPREAD"), flags=re.IGNORECASE)
+    if match:
+        if match.group(3):
+            spread = 0.0
+        else:
+            side = pick_side(match.group(1), home_team, away_team) if match.group(1) else None
+            number = float(match.group(2))
+            spread = 0.0 if number == 0 else (number if side == "home" else -number if side == "away" else None)
+    total = None
+    match = re.search(r"\d+(?:\.\d+)?", field("OWN_TOTAL"))
+    if match and float(match.group(0)) > 0:
+        total = float(match.group(0))
+    return spread, total
+
+
 def parse_pattern_checks(text: str) -> dict[tuple[str, str], str]:
     """PATTERN_CHECK text for each pick block, keyed by (BET_TYPE lowercased, SELECTION)."""
     return parse_pick_lines(text, "PATTERN_CHECK")
@@ -90,6 +125,9 @@ CREATE TABLE IF NOT EXISTS si_pick_extras (
     est_win_prob TEXT
 );
 """
+# Columns added after the tables were first made: (table, column, type)
+ADDED_COLUMNS = [("si_pick_extras", "est_win_prob", "TEXT"),
+                 ("si_game_extras", "own_home_spread", "REAL"), ("si_game_extras", "own_total", "REAL")]
 
 
 def _connect(db_path: Path | None) -> sqlite3.Connection:
@@ -98,24 +136,26 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(si_pick_extras)")}
-    if "est_win_prob" not in columns:   # added with the sizing ladder
-        conn.execute("ALTER TABLE si_pick_extras ADD COLUMN est_win_prob TEXT")
+    for table, column, kind in ADDED_COLUMNS:
+        if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     return conn
 
 
 def save_game_extras(
     game_id: str, season: int, week: int, pull_timing: str, market: Optional[MarketRead],
     data_pack_path: str, lessons_version: str, cfbd_lookups: int, recorded_at: str,
-    db_path: Path | None = None,
+    db_path: Path | None = None, own_home_spread: Optional[float] = None, own_total: Optional[float] = None,
 ) -> None:
     """Record one analyzed game's extras (written once; a repeat is ignored)."""
     market = market or MarketRead()
     with _connect(db_path) as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO si_game_extras VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO si_game_extras (game_id, season, week, pull_timing, market_implied_score, "
+            "market_movement, market_likely_reason, data_pack_path, lessons_version, cfbd_lookups, recorded_at, "
+            "own_home_spread, own_total) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (game_id, season, week, pull_timing, market.implied_score, market.movement, market.likely_reason,
-             data_pack_path, lessons_version, cfbd_lookups, recorded_at),
+             data_pack_path, lessons_version, cfbd_lookups, recorded_at, own_home_spread, own_total),
         )
 
 
