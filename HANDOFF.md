@@ -22,7 +22,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - **Cause (from the Mac's power log):** the laptop was asleep on battery both times, so the jobs ran only during brief dark wakes. Fri 9 PM: the checkpoint ran at 9:13 in a 2-second wake with no network (DNS failure). Sun 2 AM: requests hung for 16–21 minutes while asleep, then all failed at 2:39 AM when a charger was plugged in and the Mac fully woke; everything after that worked at once. It wasn't The-Odds-API.
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
-  - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 will run on `si-deep-dive-a3cc188d`** (follow-up `si-deep-dive-5ece3189-followup`), made Oct 27. `d36c1a0b` ran only in the Oct 26 full test (dry run, nothing logged). The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
+  - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 will run on `si-deep-dive-2dfa8e1c`** (follow-up `si-deep-dive-488d1b5d-followup`), made Oct 27 evening: `a3cc188d` (the caution fix) plus a new opening line, the line as "a strong estimate and your benchmark" instead of "starting assumption is that the line is roughly right" (the operator's choice). `a3cc188d` never ran. `d36c1a0b` ran only in the Oct 26 full test (dry run, nothing logged). The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
   - Week 8 lessons: `lessons-52891e49` (hand-edited). Week 9 lessons: **`lessons-df3fbece`** (rebuilt again Oct 27 with the new builder rules, 8 lessons, 33 cards); `lessons-b13c6ebd` (built Oct 26) is in `lessons/superseded/`.
   - Review prompt: `cfb-review-bfd7d913`.
 - **New for Week 9 (Self-Improving only):**

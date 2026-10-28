@@ -316,3 +316,11 @@ def test_a_builder_answer_continued_after_the_output_limit_is_read_whole(seeded)
     with patch("src.self_improving.lessons.run_claude", return_value=run) as claude:
         report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
     assert claude.call_count == 1 and report.method == "rebuilt"
+
+
+def test_si_prompt_opens_with_the_line_as_a_benchmark():
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    text = _flat(SI_DEEP_DIVE)
+    assert "the line is a strong estimate and your benchmark" in text
+    assert "make your own estimate from specific evidence and compare it with the price on offer" in text
+    assert "starting assumption is that the line is roughly right" not in text
