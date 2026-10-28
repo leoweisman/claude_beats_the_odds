@@ -9,6 +9,9 @@ gets:
   - the list of searches and pages that deep dive used
   - the game's context when picked (rankings, SP+, fair line, market)
   - CLV and how the line moved to the close
+  - the line path: our New York books' line and the bet's price at each
+    checkpoint through the week (never Pinnacle's; the operator's choice,
+    October 2026), so the reviewer knows WHEN the market moved
   - what happened, from CollegeFootballData.com: score by quarter, each
     book's opening and closing lines, actual weather, box score, EPA and
     success rates, drives, and the plays that swung win probability
@@ -34,13 +37,15 @@ from zoneinfo import ZoneInfo
 from src.analysis_prompts import CFB_REVIEW, CFB_REVIEW_REMINDER
 from src.cfbd_client import CFBDClient, CFBDError
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, ClaudeRun, run_claude
+from src.config_loader import get_bookmakers
 from src.data_models import AnalyzedGame, Pick, PickReview
 from src.deep_dive import DEEP_DIVES_DIR
 from src.exports import find_game
-from src.game_context import fair_line_text, game_heading
+from src.game_context import fair_line_text, game_heading, market_consensus
 from src.game_facts import find_cfbd_game, game_summary, result_surprise
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
+from src.line_path import CHECKPOINTS, PathRow, get_path, load_checkpoint, pick_moment
 from src.pick_logger import get_picks
 from src.review_log import REVIEWS_DIR, VERDICTS, get_reviews, parse_review, save_review
 
@@ -188,7 +193,92 @@ def clv_values(pick: Pick) -> dict[str, str]:
     }
 
 
-def build_review_prompt(pick: Pick, game: Optional[AnalyzedGame], facts: str, analysis: str, research: str) -> str:
+# ---------------------------------------------------------------------------
+# The line path, for the reviewer (our books only: Pinnacle's prices and lines
+# are in the same files and must never reach a review)
+# ---------------------------------------------------------------------------
+
+BENCHMARK_BOOKS = {"pinnacle"}
+
+
+def _main_line(pick: Pick, game: Optional[dict], books: list[str]) -> str:
+    """The median main line of our books for the pick's market, from the pick's side ('n/a' if none)."""
+    numbers = market_consensus(game, books) if game else {}
+    if pick.bet_type == "total":
+        return "n/a" if numbers.get("total") is None else f"{numbers['total']:g}"
+    if pick.bet_type == "spread":
+        home = numbers.get("home_spread")
+        if home is None:
+            return "n/a"
+        return f"{(home if pick.selection_side == 'home' else -home):+g}"
+    price = numbers.get("home_ml" if pick.selection_side == "home" else "away_ml")
+    return "n/a" if price is None else f"{price:+.0f}"
+
+
+def _price(value: Optional[float]) -> str:
+    return "n/a" if value is None else f"{value:+.0f}"
+
+
+def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
+                   checkpoints: dict[str, Optional[dict]], game: Optional[AnalyzedGame] = None) -> str:
+    """
+    How the market moved through the week, for one pick: at each checkpoint
+    before kickoff, the median main line of our New York books, and the bet's
+    price at its exact line at its book and as the median of our books, with
+    CLV % against that moment's price. Pinnacle is left out entirely.
+    """
+    books = [b for b in get_bookmakers(config) if b not in BENCHMARK_BOOKS]
+    market = {"spread": f"median spread ({pick.selection.rsplit(' ', 1)[0]})", "total": "median total",
+              "moneyline": "median moneyline (this side)"}.get(pick.bet_type, "median line")
+    lines = [
+        f"| Checkpoint | Time (Eastern) | Main line: {market} | {pick.bookmaker} price at {pick.selection} "
+        f"| CLV % at {pick.bookmaker} | Median price at {pick.selection} | CLV % vs median |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    moment = pick_moment(pick)
+    shown = 0
+    for label, name in CHECKPOINTS:
+        data = checkpoints.get(label)
+        if data is None or pick.commence_time is None or data["as_of"] >= pick.commence_time:
+            continue
+        games = {g.get("id"): g for g in data.get("games", [])}
+        row = rows.get(label)
+        flag = " (pick made)" if label == moment else ""
+        lines.append(
+            f"| {name}{flag} | {_et(data['as_of'])} | {_main_line(pick, games.get(pick.game_id), books)} "
+            f"| {_price(row.price_at_book if row else None)} "
+            f"| {format_clv_pct(row.clv_pct_same_book if row else None)} "
+            f"| {_price(row.consensus_price if row else None)} "
+            f"| {format_clv_pct(row.clv_pct_consensus if row else None)} |")
+        shown += 1
+    if not shown:
+        return "No line-path checkpoints were recorded for this pick."
+    close_line = "n/a"
+    if game is not None:
+        if pick.bet_type == "total" and game.closing_total is not None:
+            close_line = f"{game.closing_total:g}"
+        elif pick.bet_type == "spread" and game.closing_home_spread is not None:
+            close_line = f"{(game.closing_home_spread if pick.selection_side == 'home' else -game.closing_home_spread):+g}"
+    # The pick record's closing prices are at the closing main line, which may not be the bet's line,
+    # so the close row shows only the CLV % (worked out at the bet's line)
+    lines.append(f"| Close | {_et(pick.commence_time)} | {close_line} | — "
+                 f"| {format_clv_pct(pick.clv_pct_same_book)} | — | {format_clv_pct(pick.clv_pct_consensus)} |")
+    lines += ["", "CLV % at each checkpoint is the bet's price against that moment's price at the same line, "
+              "worked out like the closing CLV above. After the pick, positive = the market had moved toward "
+              "the bet since it was made. Before the pick, positive = the bet's side cost more then than when "
+              "it was bet (the market moved away from it before the pick); negative = a better price had been "
+              "available earlier. n/a = no price at the bet's line at that moment. Checkpoints after kickoff "
+              "are left out."]
+    return "\n".join(lines)
+
+
+def week_checkpoints(week: int, season: int) -> dict[str, Optional[dict]]:
+    """Every saved checkpoint for a week, by label."""
+    return {label: load_checkpoint(week, season, label) for label, _ in CHECKPOINTS}
+
+
+def build_review_prompt(pick: Pick, game: Optional[AnalyzedGame], facts: str, analysis: str, research: str,
+                        line_path: str = "No line-path checkpoints were recorded for this pick.") -> str:
     surprise = result_surprise(pick, game)
     score = (f"Final: {pick.away_team} {pick.away_score}, {pick.home_team} {pick.home_score}."
              if pick.home_score is not None else "Final score not recorded.")
@@ -205,6 +295,7 @@ def build_review_prompt(pick: Pick, game: Optional[AnalyzedGame], facts: str, an
         analysis_text=analysis[:MAX_ANALYSIS_CHARS] if analysis else "(the full write-up wasn't found)",
         research_list=research,
         context=context_text(pick, game),
+        week_line_moves=line_path,
         game_facts=facts,
     )
 
@@ -319,6 +410,8 @@ def run_review_job(
                                             config.get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT))
     prompt_version = review_prompt_version()
     dd_dir = deep_dives_dir or DEEP_DIVES_DIR
+    paths = get_path(db_path, [p.pick_id for p in picks])
+    checkpoints = {wk: week_checkpoints(wk, season) for wk in {p.week for p in picks}}
     out_dir = save_dir or (REVIEWS_DIR / "sessions")
 
     def review(pick: Pick) -> PickReview:
@@ -326,7 +419,12 @@ def run_review_job(
         text_path, stream_path = find_transcript(pick, dd_dir)
         analysis = text_path.read_text() if text_path else ""
         fact_text, cfbd_id = facts.get(pick.pick_id, ("(no game data)", None))
-        prompt = build_review_prompt(pick, game, fact_text, analysis, research_list(stream_path))
+        try:
+            path_text = line_path_text(pick, config, paths.get(pick.pick_id, {}), checkpoints[pick.week], game)
+        except Exception as e:   # the review goes ahead without it
+            logger.warning("Line path for pick %s not shown to the review (%s)", pick.pick_id[:8], e)
+            path_text = "The line path couldn't be read for this pick."
+        prompt = build_review_prompt(pick, game, fact_text, analysis, research_list(stream_path), path_text)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
         run: ClaudeRun = runner(prompt, model=model, claude_path=claude_path, effort=effort,

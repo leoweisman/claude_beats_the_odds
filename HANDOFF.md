@@ -24,7 +24,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
   - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 will run on `si-deep-dive-2dfa8e1c`** (follow-up `si-deep-dive-488d1b5d-followup`), made Oct 27 evening: `a3cc188d` (the caution fix) plus a new opening line, the line as "a strong estimate and your benchmark" instead of "starting assumption is that the line is roughly right" (the operator's choice). `a3cc188d` never ran. `d36c1a0b` ran only in the Oct 26 full test (dry run, nothing logged). The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
   - Week 8 lessons: `lessons-52891e49` (hand-edited). Week 9 lessons: **`lessons-df3fbece`** (rebuilt again Oct 27 with the new builder rules, 8 lessons, 33 cards); `lessons-b13c6ebd` (built Oct 26) is in `lessons/superseded/`.
-  - Review prompt: `cfb-review-bfd7d913`.
+  - Review prompt: `cfb-review-bfd7d913`; Week 9 reviews onward use `cfb-review-2df126af` (adds the line path).
 - **New for Week 9 (Self-Improving only):**
   - **Totals sized both ways:** defensive injuries count too, offenses and defenses are compared with similar opponents in both directions, and the garbage-time note is neutral.
   - **Format example** shows both an Over and an Under.
@@ -77,7 +77,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 6. **Card count.** Revisit around Weeks 10–11; each reviewed pick adds about 1.3k characters.
 7. **Kalshi and Novig** NY availability.
 8. **Odds-API timeouts at 2 AM** (Oct 25): caused by the laptop sleeping on battery (see above). A retry could still help after a short wake; needs the operator's OK. Also, the job's "waiting for the remaining games" message showed when every pick was graded but closing lines were missing, so it was misleading.
-9. **Line path for reviewers:** the operator wants it (Oct 27). Not built yet; decide on timing (before Sunday's reviews) and whether to re-review Weeks 6–8.
+9. **Line path for reviewers:** built Oct 27 (review prompt `cfb-review-2df126af`, both arms, from Sunday's Week 9 reviews). Our books only; Pinnacle filtered out. Open: whether to re-review Weeks 6–8 with it before the Week 10 rebuild, and whether to add the Pinnacle-fair EV per checkpoint (the operator's call).
 
 ## Recent decisions (Oct 19–22)
 

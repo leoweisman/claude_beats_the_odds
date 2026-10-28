@@ -216,8 +216,59 @@ def test_followup_will_run_only_with_a_pending_deferral(tmp_path, monkeypatch):
 def test_deep_dive_code_never_reads_the_line_path():
     """Pinnacle is in the line-path pulls, so nothing the analysts' prompts are built from may read them."""
     root = Path(__file__).parent.parent / "src"
+    # review_job.py reads it since Oct 27, 2026 (the operator's choice), through line_path_text,
+    # which leaves Pinnacle out (test_review_line_path_never_shows_pinnacle)
     deep_dive_modules = [root / "deep_dive.py", root / "analysis_prompts.py", root / "weekly_job.py",
-                         root / "followup_job.py", root / "review_job.py", *sorted((root / "self_improving").glob("*.py"))]
+                         root / "followup_job.py", *sorted((root / "self_improving").glob("*.py"))]
     for module in deep_dive_modules:
         text = module.read_text()
         assert "line_path" not in text and "LINE_PATH" not in text, f"{module.name} reads the line path"
+
+
+def _review_checkpoint(as_of, our_total=43.5, our_price=-110):
+    """One game: two of our books on the total, and Pinnacle with prices and a line that must never show."""
+    def book(key, point, over, under):
+        return {"key": key, "markets": [{"key": "totals", "outcomes": [
+            {"name": "Over", "point": point, "price": over}, {"name": "Under", "point": point, "price": under}]}]}
+    game = {"id": "evt_georgia_auburn", "home_team": "Georgia Bulldogs", "away_team": "Auburn Tigers",
+            "bookmakers": [book("fanduel", our_total, -110, our_price), book("draftkings", our_total, -112, -108),
+                           book("pinnacle", 47.25, -137, +123)]}
+    return {"as_of": as_of, "source": "live", "games": [game], "alternates": {}, "alt_markets": {}}
+
+
+def test_review_line_path_shows_our_books_at_each_checkpoint_before_kickoff():
+    from datetime import datetime, timezone
+    from src.review_job import line_path_text
+    kickoff = datetime(2026, 10, 3, 19, 30, tzinfo=timezone.utc)
+    pick = make_pick(bet_type="total", selection="Under 43.5", selection_side="under", line=43.5,
+                     commence_time=kickoff, clv_pct_same_book=0.012, closing_odds=-115)
+    checkpoints = {"sun_noon": _review_checkpoint(datetime(2026, 9, 27, 16, 0, tzinfo=timezone.utc), our_total=45.5),
+                   "tue_pull": _review_checkpoint(datetime(2026, 9, 30, 3, 0, tzinfo=timezone.utc)),
+                   "fri_9pm": _review_checkpoint(datetime(2026, 10, 4, 1, 0, tzinfo=timezone.utc))}   # after kickoff
+    rows = {"tue_pull": lp.PathRow(pick.pick_id, "tue_pull", checkpoints["tue_pull"]["as_of"], "live",
+                                   price_at_book=-110, clv_pct_same_book=0.0, consensus_price=-109.0,
+                                   clv_pct_consensus=0.004, books=2)}
+    text = line_path_text(pick, {"odds_api": {"bookmakers": ["fanduel", "draftkings", "pinnacle"]}}, rows, checkpoints)
+    assert "| Sun noon | Sunday Sep 27, 12:00 PM | 45.5 |" in text
+    assert "| Tue (pick made) | Tuesday Sep 29, 11:00 PM | 43.5 | -110 | +0.0% | -109 | +0.4% |" in text
+    assert "Fri 9p" not in text                       # after kickoff
+    assert "| Close | Saturday Oct 3, 3:30 PM | n/a | — | +1.2% | — | n/a |" in text
+    assert "-115" not in text                          # closing price at the main line, not the bet's line
+
+
+def test_review_line_path_never_shows_pinnacle():
+    """Pinnacle's prices and lines are in the checkpoint files; none may reach a review prompt."""
+    from datetime import datetime, timezone
+    from src.review_job import build_review_prompt, line_path_text
+    pick = make_pick(bet_type="total", selection="Under 43.5", selection_side="under", line=43.5,
+                     result="win", pnl_units=0.9)
+    checkpoints = {"tue_pull": _review_checkpoint(datetime(2026, 9, 30, 3, 0, tzinfo=timezone.utc))}
+    rows = {"tue_pull": lp.PathRow(pick.pick_id, "tue_pull", checkpoints["tue_pull"]["as_of"], "live",
+                                   price_at_book=-110, pinnacle_price=-137, pinnacle_other=123, clv_pct_pinnacle=0.0777)}
+    config = {"odds_api": {"bookmakers": ["fanduel", "draftkings", "pinnacle"]}}
+    text = line_path_text(pick, config, rows, checkpoints)
+    prompt = build_review_prompt(pick, None, "facts", "analysis", "research", text)
+    for leak in ("-137", "+123", "123", "47.25", "47.2", "+7.8%", "7.77"):
+        assert leak not in text, leak
+    assert "pinnacle" not in text.lower()
+    assert text in prompt and "## How the line moved through the week" in prompt
