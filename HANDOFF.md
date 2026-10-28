@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Tue Oct 27, 2026 (late morning).*
+*Last updated: Wed Oct 28, 2026 (afternoon).*
 
 ## Current state
 
@@ -64,6 +64,9 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - Laptop asleep at the time: run as soon as it wakes; pass if nothing has run by the latest time. Missing, invalid or off-grid time: Thursday 9:00 PM, noted in the email.
   - Re-runs at the same time run in parallel (cap high enough that they rarely queue). The Control keeps its fixed Thursday 9 PM follow-up.
   - **Open for later:** how the fair total is built (from scratch vs. from the market-implied total; drive-by-drive).
+- **Arm comparison split (Oct 28, `98775f9`, the operator's OK):** `compare_arms.py` now splits each arm's closing value into the price at the pick and the market's move from pick to close (Pinnacle fair and median, from the line path). Weeks 6–8, Pinnacle fair: Control −1.5% at pick / −0.3% at close / +1.0% move (14 toward, 16 away); Self-Improving −1.0% / +0.1% / +1.2% (13 / 10). Report only; no job or deep dive sees it.
+- **Current CLV, Self-Improving Week 9 (Wed Oct 28, 3:55 AM, 7 credits, 13,884 left):** unit-weighted +0.4% at book, +4.9% median, −0.3% Pinnacle fair.
+- **Totals to revisit (Oct 28 afternoon):** merging D (recommended) and C from `si-totals-test`, after Thursday's follow-up only. Ideas offered: a totals-only test prompt, no-web replays of Weeks 6–8, measuring run-to-run noise.
 - **New for both arms:**
   - The "Fair total vs. market" check is in the results emails and season report.
   - Thursday follow-ups moved to **9:00 PM ET** (launchd reinstalled Oct 22).
@@ -108,3 +111,4 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 - All commits through `7ed121d` were pushed Oct 22.
 - All master commits through `fed660f` were pushed Oct 28 (the operator's request). The `si-totals-test` branch (worktree `../claude_beats_the_odds_totals_test`) is local only and not merged. Push only when the operator asks.
+- Unpushed on master: `cb0d101` (handoff) and `98775f9` (compare_arms split).
