@@ -107,4 +107,4 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 ## Git
 
 - All commits through `7ed121d` were pushed Oct 22.
-- Local only: everything after `7ed121d` (the scan-effort pin, the a3cc188d prompt, the parser fix, the lessons builder, handoff updates). Push only when the operator asks.
+- All master commits through `fed660f` were pushed Oct 28 (the operator's request). The `si-totals-test` branch (worktree `../claude_beats_the_odds_totals_test`) is local only and not merged. Push only when the operator asks.
