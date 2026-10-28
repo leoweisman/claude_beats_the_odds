@@ -247,7 +247,8 @@ python scripts/export_data.py --arm self_improving
 python scripts/send_picks_email.py --arm self_improving --week 6 --season 2026 --sport ncaaf
 python scripts/grade_pick.py --arm self_improving --team "Iowa" --home-score 20 --away-score 27
 
-# The two arms side by side (no API calls); CLV % is the main measure
+# The two arms side by side (no API calls); CLV % is the main measure. Includes each arm's closing value split into
+# the price at the pick and the market's movement from the pick to the close (Pinnacle fair and median, from the line path)
 python scripts/compare_arms.py
 
 # Current CLV of upcoming picks, both arms listed separately: what CLV % (book / median) and the Pinnacle

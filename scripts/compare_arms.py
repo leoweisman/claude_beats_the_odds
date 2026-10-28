@@ -2,10 +2,12 @@
 """
 Compare the arms — Control vs. Self-Improving (no API calls)
 
-Season and week-by-week numbers for each arm side by side, then a
-game-by-game comparison on the games both arms analyzed: what each picked
-(or passed), and how each pick did against the closing line. CLV % is the
-main measure: results on a few dozen picks are mostly noise.
+Season and week-by-week numbers for each arm side by side; each arm's
+closing value split into the price at the pick and the market's movement
+after it (from the line path); then a game-by-game comparison on the games
+both arms analyzed: what each picked (or passed), and how each pick did
+against the closing line. CLV % is the main measure: results on a few dozen
+picks are mostly noise.
 
 Usage:
   python scripts/compare_arms.py
@@ -26,6 +28,7 @@ from src.config_loader import load_config
 from src.data_models import Pick
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
+from src.line_path import PathRow, get_path, pick_moment, split_cells
 from src.pick_logger import get_picks
 from src.results_job import pinnacle_summary, summarize
 
@@ -48,6 +51,40 @@ def _pick_text(p: Pick) -> str:
     result = f", {p.result.upper()}" if p.result else ""
     return (f"{p.selection} {p.odds:+d} {p.unit_size:g}u (CLV {format_clv_pct(p.clv_pct_same_book)} / "
             f"{format_clv_pct(p.clv_pct_consensus)}{result})")
+
+
+def _moves(picks: list[Pick], paths: dict[str, dict[str, PathRow]], kind: str) -> str:
+    """How many picks the market moved toward / away from between the pick and the close."""
+    toward = away = 0
+    for p in picks:
+        row = paths.get(p.pick_id, {}).get(pick_moment(p))
+        start = None if row is None else (row.clv_pct_pinnacle if kind == "pinnacle" else row.clv_pct_consensus)
+        end = p.clv_pct_pinnacle if kind == "pinnacle" else p.clv_pct_consensus
+        if start is not None and end is not None:
+            toward += end > start
+            away += end < start
+    return f"{toward} / {away}"
+
+
+def movement_section(picks: dict[str, list[Pick]], first: int) -> list[str]:
+    """
+    Each arm's closing value split in two: the price at the pick (the shopping
+    and timing edge) and the market's movement from the pick to the close (the
+    test of the read). Graded picks only; unit-weighted, like the results email.
+    """
+    lines = ["## Price at the pick vs. what the market did after it", "",
+             "At the pick: the price against the market at the moment of the pick (mostly shopping and timing). "
+             "Pick to close: how far the market moved toward the pick afterwards (whether it came to our view). "
+             "Graded picks, weighted by units; the line path starts in Week 6.", "",
+             "| Arm | Measured against | At the pick | At the close | Pick to close | Moved toward / away |",
+             "|---|---|---|---|---|---|"]
+    for arm in (CONTROL, SELF_IMPROVING):
+        graded = [p for p in picks[arm.key] if p.week >= first and p.result is not None]
+        paths = get_path(_db(arm), [p.pick_id for p in graded])
+        _, rows = split_cells(graded, paths)
+        for (name, at_pick, at_close, moved), kind in zip(rows, ("pinnacle", "consensus")):
+            lines.append(f"| {arm.label} | {name} | {at_pick} | {at_close} | {moved} | {_moves(graded, paths, kind)} |")
+    return lines + [""]
 
 
 def build(season: int, week: int | None = None) -> str:
@@ -74,6 +111,7 @@ def build(season: int, week: int | None = None) -> str:
         lines.append(_summary_row(f"Week {wk} Control", [p for p in control_same if p.week == wk]))
         lines.append(_summary_row(f"Week {wk} Self-Improving", [p for p in picks["self_improving"] if p.week == wk]))
     lines.append("")
+    lines += movement_section(picks, first)
 
     # Game by game, on games both arms analyzed (Tuesday runs)
     def by_game(arm_key: str) -> dict[str, list[Pick]]:
