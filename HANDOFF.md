@@ -22,7 +22,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
   - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 will run on `si-deep-dive-a3cc188d`** (follow-up `si-deep-dive-5ece3189-followup`), made Oct 27. `d36c1a0b` ran only in the Oct 26 full test (dry run, nothing logged). The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
-  - Week 8 lessons: `lessons-52891e49` (hand-edited). Week 9 lessons: `lessons-b13c6ebd` (built Oct 26).
+  - Week 8 lessons: `lessons-52891e49` (hand-edited). Week 9 lessons: **`lessons-df3fbece`** (rebuilt again Oct 27 with the new builder rules, 8 lessons, 33 cards); `lessons-b13c6ebd` (built Oct 26) is in `lessons/superseded/`.
   - Review prompt: `cfb-review-bfd7d913`.
 - **New for Week 9 (Self-Improving only):**
   - **Totals sized both ways:** defensive injuries count too, offenses and defenses are compared with similar opponents in both directions, and the garbage-time note is neutral.
@@ -44,7 +44,8 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
     - **Parser fix** (`73f131f`): a typographic minus or en dash in FAIR_LINE is read as a minus. "Notre Dame −30" had been read as +30 in the test. None of the 117 real fair lines saved so far used one.
     - **Lessons builder** (`7c04bf2`): sees how the market closed on every analyzed bet, picks and passes; may not set a blend weight; a habit becomes advice only if the record supports it. New `--rebuild --reason` option.
     - **What the pass outcomes show (Weeks 6–8):** where the fair line differed from the market, the close moved toward it on 30 of 55 passes (8 away; about +0.6 pts on average) but on only 7 of 22 picks (9 away; about −0.1). Totals with the fair total above the market moved toward it 7 of 10 times.
-    - **Week 9 lessons rebuilt again** with the new rules (in progress; `lessons-b13c6ebd` goes to `lessons/superseded/`).
+    - **Week 9 lessons rebuilt again:** `lessons-df3fbece`. The first attempt hit Claude's output limit; Claude Code continued it in a second message, which the builder couldn't read. Fixed in `fead2c5` (the runner keeps all text; only the builder uses it). The second attempt succeeded. No deep dive or review has ever hit this limit.
+    - **The new lessons:** the "60–80%" blend is now described as a habit that hasn't shown an effect (picks whose cards describe a blend: 6 positive / 5 negative vs. 5 / 7 without). Pass outcomes are cited in most cautionary lessons (passes moved toward the fair line 30 of 55, picks 7 of 22). Lesson 7 names the unders lean. Two lessons on what worked (2 and 8).
   - **Next:** a full test run, then the 11 PM real run.
   - **Open for later:** how the fair total is built (from scratch vs. from the market-implied total; drive-by-drive).
 - **New for both arms:**
