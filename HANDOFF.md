@@ -61,8 +61,9 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 | When (ET) | What |
 |---|---|
 | Mon Oct 26 | Done: final results runs and review runs had nothing to do (as expected). Lessons rebuilt at 12:15 PM: `lessons-b13c6ebd`, 8 lessons, 4 new cards (33 in total), with the new over/under counts. |
-| Tue Oct 27, 11:00 PM | Week 9, both arms |
-| Thu Oct 29, 9:00 PM | Follow-ups, only if something was deferred |
+| Tue Oct 27, 11:00 PM | Done: Week 9, both arms. Control 12 picks (email 11:33 PM); Self-Improving 5 picks, 1 deferral (email 11:42 PM) |
+| Thu Oct 29, after 12:00 PM | **Raise with the operator in the first session after noon:** deferrals choosing their own re-run time (PROJECT_SPEC "Proposed future updates") |
+| Thu Oct 29, 9:00 PM | Follow-ups, only if something was deferred (Self-Improving: Virginia–Wake Forest total) |
 
 ## Watch items
 
