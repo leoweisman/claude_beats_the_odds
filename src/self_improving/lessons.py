@@ -578,6 +578,10 @@ def rebuild_lessons(
             problems = [f"the session failed ({run.error})"]
             continue
         new_cards, numbered, problems = parse_builder_output(run.text, new_ids, total)
+        if problems and run.all_text != run.text:
+            # The answer hit the output limit and was continued in a second
+            # message (Week 9, 2026 rebuild): read it whole
+            new_cards, numbered, problems = parse_builder_output(run.all_text, new_ids, total)
         if not problems:
             break
 

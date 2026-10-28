@@ -227,3 +227,15 @@ def test_cfbd_lookups_are_counted_from_the_stream():
     lines = [assistant(tool("mcp__cfbd__team_drives"), tool("mcp__cfbd__team_drives"), tool("WebSearch")), result()]
     run = parse_stream(lines)
     assert run.cfbd_lookups == 2 and run.searches == 1
+
+
+def test_an_answer_continued_after_the_output_limit_is_kept_whole():
+    """Claude Code continues a cut-off answer in a new message; the result event holds only the last part."""
+    import json
+    first = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "LESSONS\n**1. A"}]}})
+    nudge = json.dumps({"type": "user", "message": {"content": [{"type": "text", "text": "Output token limit hit."}]}})
+    second = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": " lesson.**\nEND_LESSONS"}]}})
+    result = json.dumps({"type": "result", "subtype": "success", "result": " lesson.**\nEND_LESSONS"})
+    run = parse_stream([first, nudge, second, result])
+    assert run.text == " lesson.**\nEND_LESSONS"
+    assert run.all_text == "LESSONS\n**1. A lesson.**\nEND_LESSONS"

@@ -305,3 +305,14 @@ def test_rebuild_again_supersedes_the_old_file_and_keeps_it_on_failure(seeded):
     saved = json.loads((folder / "ncaaf_2026_week_7.json").read_text())
     assert saved["rebuild_reason"] == "test" and "Rewritten lesson" in saved["numbered_lessons"]
     assert L.load_lessons(7, 2026, folder).card_ids == ["seed-pick", "own-1"]
+
+
+def test_a_builder_answer_continued_after_the_output_limit_is_read_whole(seeded):
+    folder, db, _ = seeded
+    own_pick(db)
+    whole = builder_answer(["own-1"], 2)
+    cut = whole.index("LESSONS")
+    run = ClaudeRun(ok=True, text=whole[cut + 3:], all_text=whole)
+    with patch("src.self_improving.lessons.run_claude", return_value=run) as claude:
+        report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    assert claude.call_count == 1 and report.method == "rebuilt"

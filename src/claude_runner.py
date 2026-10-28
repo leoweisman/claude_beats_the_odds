@@ -65,6 +65,10 @@ class ClaudeRun:
 
     ok: bool = False                 # True only if Claude finished normally
     text: str = ""                   # The final analysis text
+    # Every text block Claude wrote, in order. Differs from `text` when an answer
+    # hit the output limit and Claude Code continued it in a second message
+    # (`text` then holds only the continuation)
+    all_text: str = ""
     error: str = ""                  # Why it failed (empty when ok)
     searches: int = 0                # Web searches actually made
     fetches: int = 0                 # Web pages actually fetched
@@ -155,6 +159,8 @@ def parse_stream(lines: Iterable[str]) -> ClaudeRun:
         elif kind == "assistant":
             # Count each tool call Claude made
             for block in (event.get("message") or {}).get("content") or []:
+                if block.get("type") == "text":
+                    run.all_text += block.get("text") or ""
                 if block.get("type") != "tool_use":
                     continue
                 name = block.get("name", "")
