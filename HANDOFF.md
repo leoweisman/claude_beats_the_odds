@@ -18,7 +18,8 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - Evening, in this order: `line_path.py --fill --week 8` (~440 credits), `post_mortem.py` (70 credits; email sent), `review_job.py --week 8 --rerun` (10 new reviews; only the new ones were emailed).
   - The re-run changed 3 verdicts: LSU −7.5 variance → poor_number; BYU–UCF Under 43.5 poor_number → misjudged; Pitt–Miami Under 50.5 confidence low → medium.
   - Credits left: 13,912.
-  - The Self-Improving results email went out before the line path was filled, so its line-path section is incomplete. The database, CSV and season report are complete.
+  - The Self-Improving results email went out before the line path was filled; it was re-sent complete on Oct 27 (subject "[Resend]", bold note at the top, no API calls).
+  - **Cause (from the Mac's power log):** the laptop was asleep on battery both times, so the jobs ran only during brief dark wakes. Fri 9 PM: the checkpoint ran at 9:13 in a 2-second wake with no network (DNS failure). Sun 2 AM: requests hung for 16–21 minutes while asleep, then all failed at 2:39 AM when a charger was plugged in and the Mac fully woke; everything after that worked at once. It wasn't The-Odds-API.
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen).
   - Self-Improving deep dive: Week 8 ran on `si-deep-dive-3f233df0`. **Week 9 will run on `si-deep-dive-a3cc188d`** (follow-up `si-deep-dive-5ece3189-followup`), made Oct 27. `d36c1a0b` ran only in the Oct 26 full test (dry run, nothing logged). The intermediate tags `7c263d35`, `273d5da3` and `916f4360` never ran.
@@ -75,7 +76,8 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 5. **Prompt size.** Week 9 is estimated at about 90k characters (about 22–25k tokens). Confirm with `python scripts/token_usage.py --week 9 --arm self_improving`.
 6. **Card count.** Revisit around Weeks 10–11; each reviewed pick adds about 1.3k characters.
 7. **Kalshi and Novig** NY availability.
-8. **Odds-API timeouts at 2 AM** (Oct 25). If they happen again, the results job may need a retry built in. That needs the operator's OK. Also, the job's "waiting for the remaining games" message showed when every pick was graded but closing lines were missing, so it was misleading.
+8. **Odds-API timeouts at 2 AM** (Oct 25): caused by the laptop sleeping on battery (see above). A retry could still help after a short wake; needs the operator's OK. Also, the job's "waiting for the remaining games" message showed when every pick was graded but closing lines were missing, so it was misleading.
+9. **Line path for reviewers:** the operator wants it (Oct 27). Not built yet; decide on timing (before Sunday's reviews) and whether to re-review Weeks 6–8.
 
 ## Recent decisions (Oct 19–22)
 
