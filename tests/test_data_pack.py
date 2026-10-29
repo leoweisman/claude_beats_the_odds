@@ -7,6 +7,7 @@ from src.self_improving.data_pack import (
     aggregate_efficiency,
     aggregate_havoc,
     aggregate_scoring,
+    drive_points,
     closing_line,
     fbs_game_ids,
     game_log_rows,
@@ -151,13 +152,33 @@ def test_scoring_counts_every_point():
         {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 14, "endOffenseScore": 17},
         {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 17, "endOffenseScore": 17},
         # Beta: 17 on its own drives
-        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 0, "endOffenseScore": 17},
-        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 17, "endOffenseScore": 17},
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 0, "endOffenseScore": 7},
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 7, "endOffenseScore": 14},
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 14, "endOffenseScore": 17},
         {"gameId": 2, "offense": "Alpha", "defense": "Cupcake State", "startOffenseScore": 0, "endOffenseScore": 70},
     ]
     s = aggregate_scoring(GAMES, drives, {1})
     assert s["Alpha"]["games"] == 1 and s["Alpha"]["pts_pg"] == 31 and s["Alpha"]["allowed_pg"] == 17
     assert s["Alpha"]["total_pg"] == 48 and s["Alpha"]["drives_pg"] == 4
-    assert s["Alpha"]["ppd"] == 17 / 4 and s["Alpha"]["ppd_allowed"] == 17 / 2
+    assert s["Alpha"]["ppd"] == 17 / 4 and s["Alpha"]["ppd_allowed"] == 17 / 3
     assert s["Alpha"]["nonoffense_pg"] == 14                 # 31 final - 17 on its own drives
     assert s["Beta"]["nonoffense_pg"] == 0
+
+
+def test_drive_points_are_cross_checked_when_cfbd_scores_are_wrong():
+    def drive(n, result, start, end):
+        return {"gameId": 1, "driveNumber": n, "offense": "USC", "defense": "Fresno",
+                "driveResult": result, "startOffenseScore": start, "endOffenseScore": end}
+    drives = [
+        drive(1, "TD", 0, 7),
+        drive(3, "TD", 0, 0),      # marked TD, score never moved, next drive still starts at 0: not a TD
+        drive(5, "TD", 0, 16),     # start score wrong (should be 7): the next drive starts at 14, so 7
+        drive(7, "TD", 14, 14),    # a real TD with a stale end score: the next drive starts at 21
+        drive(9, "INT TD", 21, 28),  # a pick-six scores for the defense, never this offense
+        drive(11, "FG", 21, 24),
+        drive(13, "TD", 24, 40),   # last drive, impossible change: counted as 7
+    ]
+    assert drive_points(drives) == [7, 0, 7, 7, 0, 3, 7]
+    # No result recorded: the score change, never below 0
+    assert drive_points([{"startOffenseScore": 7, "endOffenseScore": 14}]) == [7]
+    assert drive_points([{"startOffenseScore": 7, "endOffenseScore": 0}]) == [0]

@@ -206,6 +206,56 @@ def aggregate_havoc(havoc_rows: list[dict], keep: set[int]) -> dict[str, dict[st
     return {t: {k: (e / p if p else None) for k, (e, p) in v.items()} for t, v in totals.items()}
 
 
+def drive_points(drives: list[dict]) -> list[int]:
+    """
+    Points the offense scored on each drive, in the same order as `drives`.
+
+    CFBD's start and end scores are wrong on about 2% of drives, in both
+    directions: a touchdown drive "starting" at 0 when the team already had 16,
+    a drive marked TD whose score never changed (sometimes a real touchdown with
+    a stale score, sometimes not a touchdown at all), or an end score far too
+    high. So each drive is read three ways: its own score change, its result,
+    and the change to where the same offense's next drive starts. The score
+    change counts when it fits the result (6-8 for a touchdown, 3 for a field
+    goal, 0 otherwise); if not, the next-drive change counts when it fits; if
+    neither fits, a touchdown is 7, a field goal 3, and anything else 0. A drive
+    with no recorded result counts its score change, never below 0.
+    """
+
+    def fits(result: Any, value: int) -> bool:
+        if result == "TD":
+            return 6 <= value <= 8
+        if result == "FG":
+            return value == 3
+        return value == 0
+
+    points = [0] * len(drives)
+    by_offense: dict[tuple, list[int]] = {}
+    for i, d in enumerate(drives):
+        by_offense.setdefault((d.get("gameId"), d.get("offense")), []).append(i)
+    for indexes in by_offense.values():
+        indexes.sort(key=lambda i: (drives[i].get("driveNumber") is None, drives[i].get("driveNumber") or 0, i))
+        for n, i in enumerate(indexes):
+            d = drives[i]
+            start = d.get("startOffenseScore") or 0
+            change = (d.get("endOffenseScore") or 0) - start
+            result = d.get("driveResult")
+            if result is None:
+                points[i] = max(change, 0)
+                continue
+            following = drives[indexes[n + 1]] if n + 1 < len(indexes) else None
+            to_next = (following.get("startOffenseScore") or 0) - start if following else None
+            if fits(result, change):
+                points[i] = change
+            elif to_next is not None and fits(result, to_next):
+                points[i] = to_next
+            elif result == "TD" and to_next == 0:
+                points[i] = 0       # marked TD, but the score didn't move by the next drive either
+            else:
+                points[i] = {"TD": 7, "FG": 3}.get(result, 0)
+    return points
+
+
 def aggregate_drives(drives: list[dict], keep: set[int]) -> dict[str, dict[str, Optional[float]]]:
     """
     Drive-based figures per team, FBS games only (garbage time included):
@@ -220,21 +270,20 @@ def aggregate_drives(drives: list[dict], keep: set[int]) -> dict[str, dict[str, 
                                      "start": 0, "drives": 0, "seconds": 0, "plays": 0, "games": 0})
 
     seen_games: dict[str, set] = {}
-    for d in drives:
+    for d, points in zip(drives, drive_points(drives)):
         if d.get("gameId") not in keep:
             continue
         offense, defense = d.get("offense", ""), d.get("defense", "")
         o, df = team(offense), team(defense)
         seen_games.setdefault(offense, set()).add(d.get("gameId"))
-        points = (d.get("endOffenseScore") or 0) - (d.get("startOffenseScore") or 0)
         # 0 yards to goal (a touchdown) is a real value, so check for None rather than falsy
         spots = [v for v in (d.get("startYardsToGoal"), d.get("endYardsToGoal")) if v is not None]
         reached_40 = bool(spots) and min(spots) <= 40
         if reached_40:
             o["opp"] += 1
-            o["opp_pts"] += max(points, 0)
+            o["opp_pts"] += points
             df["opp_allowed"] += 1
-            df["opp_pts_allowed"] += max(points, 0)
+            df["opp_pts_allowed"] += points
         if d.get("startYardsToGoal") is not None:
             o["start"] += 100 - d["startYardsToGoal"]
             o["drives"] += 1
@@ -279,10 +328,9 @@ def aggregate_scoring(games: list[dict], drives: list[dict], keep: set[int]) -> 
             t["games"] += 1
             t["pts"] += points
             t["allowed"] += allowed
-    for d in drives:
+    for d, points in zip(drives, drive_points(drives)):
         if d.get("gameId") not in drive_games:
             continue
-        points = max((d.get("endOffenseScore") or 0) - (d.get("startOffenseScore") or 0), 0)
         o, df = team(d.get("offense", "")), team(d.get("defense", ""))
         o["drives"] += 1
         o["drive_pts"] += points
