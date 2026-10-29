@@ -87,7 +87,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 ## Watch items
 
-1. **Unders lean.** In the Week 9 Self-Improving results, the fair-total average should move toward 0 without "above" outnumbering "below." The Control's baseline is about −1.0 pts (39 below / 11 above); the Self-Improving arm's was −0.3 (27 / 10).
+1. **Unders lean.** In the Week 9 Self-Improving results, the fair-total average should move toward 0 without "above" outnumbering "below." The Control's baseline is about −1.0 pts (39 below / 11 above); the Self-Improving arm's was −0.3 (27 / 10). **Week 9 real run (at analysis): Self-Improving −0.42 (14 below / 0 above / 4 same), not better; Control −1.60 (17 / 1).** Significance check (Oct 29, scratchpad `total_bias_test.py`): below the market is certain in both arms (p < 0.001, every week). Below the close: Control yes (−0.91, p ≈ 0.001); Self-Improving not shown (−0.26, p ≈ 0.16). Against final scores nothing can be shown: about ±4 pts of noise with 52 games, and a 1-point bias would need about 850 games.
 2. **Lesson 6.** Week 8 results test it: the Control's Novig-only picks against Pinnacle fair.
 3. **Week 9 Self-Improving deep dives.**
    - The NWS weather section is present with no fallback notes in the picks email.
