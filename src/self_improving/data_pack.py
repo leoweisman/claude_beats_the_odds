@@ -16,8 +16,9 @@ October 2026):
   3b. Scoring with every point counted (FBS games, garbage time and overtime
      included): points scored and allowed, game totals, offensive drives,
      points per drive, and points not scored by the offense (defense, returns,
-     safeties). Added for Week 9, 2026 after the analysts' own totals ran
-     about 2 points under the market (the operator's choice).
+     safeties). Tested on Week 9, 2026 games and live from Week 10 (the
+     operator's choice), after the analysts' own totals ran about 1-2 points
+     under the market.
   4. Pace and style.
   5. Game log: each game's score, closing spread and total, and the margin
      against each. FCS opponents are listed and marked.

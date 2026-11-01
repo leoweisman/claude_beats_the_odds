@@ -4,18 +4,18 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 *Last updated: Sat Oct 31, 2026 (evening).*
 
-## Pending changes (as of Sat Oct 31 evening)
+## Merged Sat Oct 31 evening (the operator's OK): totals work live for Week 10
 
-Done Oct 31 on the test branch `si-totals-test` only (the operator's OK; Option A and the email-only check, as recommended), 636 tests pass, prompt tags unchanged (`38547e24` / `800b0429`; the pack isn't part of the tag):
-1. **Refined drive rule** (`0d7ea63`): adds a previous-drive check and takes a touchdown's extra point from the next drive's start. Weeks 1–8: 7 team-games 1–3 points over the final (was 9), 1 more than 14 short (New Mexico Wk 5, +15; was 3). Teams with negative "points not scored by the offense": 2, both −0.17 (Oregon State, UCF). Plus a **drive-vs-final check** in the picks email's run notes every week (never in the pack).
-2. **SP+ line** (`0d7ea63`): pack section 1 says what SP+ offense, defense and overall mean and gives CFBD's national averages (offense 26.5, defense 25.9).
-3. **Parser fix** (`0c3d3fa`): FAIR_LINE fields written as a markdown list or bold are read. Every saved write-up (79 Control, 93 Self-Improving, 65 test) reads exactly as before, except the one variance-test run it was for.
+Branch `si-totals-test` merged into master (`5941fa4`); 637 tests pass. **Week 10 Self-Improving runs on `si-deep-dive-38547e24`** (follow-up `si-deep-dive-800b0429-followup`); details in CLAUDE.md. What it adds over `2dfa8e1c`:
+- **C:** pack section 3b, scoring with every point counted; the prompt says to take scoring levels from it.
+- **D:** OWN_SPREAD / OWN_TOTAL (the analyst's number before blending), stored in `si_game_extras`.
+- **Refined drive rule** (`0d7ea63`): Weeks 1–8, 7 team-games 1–3 points over the final (was 9), 1 more than 14 short (New Mexico Wk 5, +15; was 3); negative "points not scored by the offense" on 2 teams, both −0.17. A **drive-vs-final check** line in the picks email's run notes every Tuesday (never in the pack).
+- **SP+ line** in pack section 1: what offense, defense and overall mean, and CFBD's national averages (offense 26.5, defense 25.9). Option A, as recommended.
+- **Parser fix** (`0c3d3fa`): FAIR_LINE fields written as a markdown list or bold are read; every earlier write-up of both arms (79 Control, 93 Self-Improving) reads the same.
+- The worktree `../claude_beats_the_odds_totals_test` is still there (harmless; can be removed).
+- Not yet rehearsed end to end on master (offer a dry run before Tuesday).
 
-Not yet in master: the live Week 10 run uses master, so none of 1–3 reaches a real deep dive until the merge (4) or a separate copy to master (the operator's call).
-
-Still awaiting the operator's OK:
-4. **Merge the test branch into master:** C (section 3b, every point counted) and D (OWN_SPREAD / OWN_TOTAL), with 1–3; test prompt `38547e24` / follow-up `800b0429` vs master `2dfa8e1c`. New prompt tag; update CLAUDE.md.
-5. **Deferral timing** (Self-Improving, Week 10 on): the operator's design below, held until after Thursday's follow-up (now passed).
+**Next: deferral timing** (Self-Improving, Week 10 on; the operator's design below). The operator asked to check in before starting it. So far every deferral, in both arms, has ended in a pass.
 
 Open for later: re-review Weeks 6–8 with the line path before the Week 10 rebuild (Mon Nov 2, 12 PM); Pinnacle-fair EV per checkpoint for reviewers; a 2 AM retry after a short wake (watch item 8); a CFBD data check re-run every few weeks.
 
@@ -88,7 +88,7 @@ Open for later: re-review Weeks 6–8 with the line path before the Week 10 rebu
 - **CFBD data audit (Oct 29, scratchpad `cfbd_audit.py` / `cfbd_audit_report.md`; cache plus ESPN, no credits):** final scores match ESPN in 448 of 448 FBS games and our graded scores in 119 of 119. Closing lines in the game log match our own closes (mean gap 0.15 pts spread, 0.21 total; one 1.5-point spread gap). SP+ matches our cfbupdate copy exactly. No impossible values in box scores, advanced stats, havoc, passing or usage. Every FBS team is in every rating. The only real problem is the drive scores (2.0% of drives). A refined rule, tested offline and not yet applied, leaves 7 team-games 1–3 points over and 1 gap over 14 (was 9 and 3). Apply it to the test branch after the variance test. CFBD's SP+ feed has a `nationalAverages` row (offense 26.5, defense 25.9) the pack doesn't show; it's the fix for the analysts' SP+ conversion.
 - **Variance test (Oct 29, 12:13–1:35 PM; the operator's design):** 5 games × 5 runs, test-branch prompt `38547e24` with the drive fix, odds 12:12 PM (3 credits), no deferral section, nothing logged or emailed. 24 of 25 runs completed; Northwestern–Oregon run 2 hung when the laptop slept on battery and was stopped. Run-to-run spread (SD): own total about 0.75 pts, blended fair total about 0.2, fair spread 0–0.2, win % 0–0.3. Own totals were below the market in 21 of 24 runs (Boise State–Texas State the exception); game averages −0.1 to −3.1. Decisions: 6 of the 15 bet types flipped between pick and pass across runs (Nevada–UCLA Under 2/5, Wisconsin–Iowa Under 3/5, Wisconsin ML 2/5, Mississippi State–Texas Under 1/5, Nevada +22.5 1/5, Northwestern–Oregon Under 1/4). Northwestern +3.5 and ML were picked 4/4, at varying units. Boise State passed 5/5. One Wisconsin–Iowa run wrote FAIR_LINE as a bulleted, bold list and the parser read nothing from it (a parser fix for master, needs the operator's OK). Scratchpad `variance_runs.py`, `variance_oct29/results.json`.
 - **Data bug found (not fixed; needs the operator's OK):** CFBD's drive records have a wrong start or end score on about 2% of drives (346 of 1,036 games), so points worked out by subtracting them are off. Section 3b (test branch only) shows impossible negative "points not scored by the offense" (6 of 36 teams), and two analysts misread them (Ohio State–USC added 1 point for it). The live pack's "points per trip inside the 40" (section 3, Self-Improving only, since Week 6) uses the same subtraction: about 0 on average, but 46 of 267 teams are off by 0.25 or more and 12 by 0.5 or more. The Control is unaffected.
-- **Totals to revisit (Oct 28 afternoon):** merging D (recommended) and C from `si-totals-test`, after Thursday's follow-up only. Ideas offered: a totals-only test prompt, no-web replays of Weeks 6–8, measuring run-to-run noise.
+- **Totals (Oct 28–31):** C and D merged Oct 31 (above). Ideas offered and not taken up: a totals-only test prompt, no-web replays of Weeks 6–8.
 - **New for both arms:**
   - The "Fair total vs. market" check is in the results emails and season report.
   - Thursday follow-ups moved to **9:00 PM ET** (launchd reinstalled Oct 22).
@@ -132,5 +132,5 @@ Open for later: re-review Weeks 6–8 with the line path before the Week 10 rebu
 ## Git
 
 - All commits through `7ed121d` were pushed Oct 22.
-- All master commits through `fed660f` were pushed Oct 28 (the operator's request). The `si-totals-test` branch (worktree `../claude_beats_the_odds_totals_test`) is local only and not merged. Push only when the operator asks.
-- Unpushed on master: `cb0d101`, `98775f9` (compare_arms split), and the handoff commits after it (`cbcb03d` through this one). Branch `si-totals-test` has `e600084` and `7f59f37` (drive fix), local only.
+- All master commits through `fed660f` were pushed Oct 28 (the operator's request). The `si-totals-test` branch was merged into master Oct 31 (`5941fa4`). Push only when the operator asks.
+- Unpushed on master: `cb0d101`, `98775f9` (compare_arms split), the handoff commits after it, and the merge `5941fa4` with the branch's commits (`e600084`, `7f59f37`, `0d7ea63`, `0c3d3fa`).
