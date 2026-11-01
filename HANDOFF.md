@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the long Oct 25–31 notes on the Week 8 fix-up, the Week 9 tests, the totals investigation and the variance test are in the version before `merge: Self-Improving deferrals choose their own re-run time`).
 
-*Last updated: Sun Nov 1, 2026 (12:15 AM).*
+*Last updated: Sun Nov 1, 2026 (9:30 AM).*
 
 ## Current state
 
@@ -19,7 +19,8 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - Lessons: Week 9 `lessons-df3fbece`; Week 10 is rebuilt Mon Nov 2, 12 PM.
   - Review prompt: `cfb-review-2df126af` (with the line path) from Week 9's reviews.
 - **Models:** `claude-opus-5-5`, 1M window; jobs at xhigh; the Control's scan pinned at medium.
-- **The worktree** `../claude_beats_the_odds_totals_test` (now on branch `si-reruns`, merged) can be removed when convenient; it never runs scheduled jobs.
+- **Test worktree removed** Sun Nov 1 (links unlinked first; real data checked unchanged); merged branches `si-totals-test` and `si-reruns` deleted.
+- **Next: reviewer update (the operator's plan, Nov 1).** After the 10:00/10:15 AM Week 9 reviews finish: give reviewers Pinnacle-fair EV at each checkpoint alongside the line path (new review tag); re-review Weeks 6–9 in a test setting (`review_job.py --dry-run`); if the operator likes the results, re-review the real Self-Improving arm and remake its cards (`--retire-cards-week`, operator's OK) before the lessons rebuild.
 
 ## Coming up
 
@@ -41,7 +42,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 5. **Prompt size and card count.** Week 9 about 90k characters; each reviewed pick adds about 1.3k. Revisit around Weeks 10–11.
 6. **Kalshi and Novig** NY availability.
 7. **2 AM jobs and sleep:** the Oct 25 timeouts were the laptop asleep on battery. A retry after a short wake is possible (the operator's OK needed).
-8. **Open for later (the operator's call):** Pinnacle-fair EV per checkpoint for reviewers; a CFBD data check every few weeks; a re-send option for re-run emails (`send_picks_email.py` has `--followup` only).
+8. **Open for later (the operator's call):** a CFBD data check every few weeks; a re-send option for re-run emails (`send_picks_email.py` has `--followup` only).
 
 ## Git
 
