@@ -109,6 +109,17 @@ def _label_time(label: str) -> Optional[datetime]:
         return None
 
 
+def checkpoint_order(label: str, as_of: datetime) -> tuple:
+    """
+    Sort key for checkpoints in time order. Checkpoints in the same minute keep
+    the fixed order (Week 9, 2026's Thursday pull and Thursday 9 PM were seconds
+    apart), with any re-run last.
+    """
+    fixed = [name for name, _ in CHECKPOINTS]
+    return (as_of.astimezone(timezone.utc).replace(second=0, microsecond=0),
+            fixed.index(label) if label in fixed else len(fixed))
+
+
 def checkpoint_name(label: str) -> str:
     """Short name for tables: 'Tue', 'Fri 9p', or 'Re-run Thu 8:15p'."""
     if is_rerun_label(label):
@@ -439,7 +450,7 @@ def path_rows(picks: list[Pick], checkpoints: dict[str, dict[str, Any]], config:
     """Each pick's CLV % numbers at every checkpoint that came before its kickoff."""
     books = get_bookmakers(config)
     rows = []
-    for label, data in sorted(checkpoints.items(), key=lambda kv: kv[1]["as_of"]):
+    for label, data in sorted(checkpoints.items(), key=lambda kv: checkpoint_order(kv[0], kv[1]["as_of"])):
         games = {g.get("id"): g for g in data["games"]}
         for pick in picks:
             if pick.commence_time is None or pick.commence_time <= data["as_of"]:
@@ -937,7 +948,7 @@ def export_rows(picks: list[Pick], db_path: Path | None = None) -> list[dict[str
     rows = []
     for pick_id, path in get_path(db_path, by_id).items():
         pick = by_id[pick_id]
-        for label, row in sorted(path.items(), key=lambda kv: kv[1].as_of):
+        for label, row in sorted(path.items(), key=lambda kv: checkpoint_order(kv[0], kv[1].as_of)):
             rows.append({
                 "pick_id": pick_id, "week": pick.week, "selection": pick.selection, "book": pick.bookmaker_key,
                 "odds": pick.odds, "units": pick.unit_size, "checkpoint": label,

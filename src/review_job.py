@@ -45,7 +45,7 @@ from src.game_context import fair_line_text, game_heading, market_consensus
 from src.game_facts import find_cfbd_game, game_summary, result_surprise
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
-from src.line_path import PathRow, checkpoint_name, get_path, load_week_checkpoints, pick_moment
+from src.line_path import PathRow, checkpoint_name, checkpoint_order, get_path, load_week_checkpoints, pick_moment
 from src.pick_logger import get_picks
 from src.review_log import REVIEWS_DIR, VERDICTS, get_reviews, parse_review, save_review
 
@@ -237,7 +237,8 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
     ]
     moment = pick_moment(pick)
     shown = 0
-    for label, data in sorted(((k, v) for k, v in checkpoints.items() if v is not None), key=lambda kv: kv[1]["as_of"]):
+    for label, data in sorted(((k, v) for k, v in checkpoints.items() if v is not None),
+                              key=lambda kv: checkpoint_order(kv[0], kv[1]["as_of"])):
         name = checkpoint_name(label)
         if pick.commence_time is None or data["as_of"] >= pick.commence_time:
             continue
