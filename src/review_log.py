@@ -134,13 +134,9 @@ def save_review(review: PickReview, db_path: Path | None = None) -> None:
         conn.close()
 
 
-def get_reviews(
-    sport: Optional[str] = None,
-    season: Optional[int] = None,
-    week: Optional[int] = None,
-    db_path: Path | None = None,
-) -> dict[str, PickReview]:
-    """The newest review of each pick, keyed by pick ID."""
+def _reviews_in_order(sport: Optional[str], season: Optional[int], week: Optional[int],
+                      db_path: Path | None) -> list[PickReview]:
+    """Every stored review, oldest first."""
     conn = _connect(db_path)
     try:
         query, params = f"SELECT * FROM {TABLE} WHERE 1=1", []
@@ -151,10 +147,36 @@ def get_reviews(
         rows = conn.execute(query + " ORDER BY reviewed_at, review_id", params).fetchall()
     finally:
         conn.close()
-    latest: dict[str, PickReview] = {}
+    reviews = []
     for row in rows:
         data = {k: row[k] for k in row.keys() if k in PickReview.model_fields}
         for name in LIST_FIELDS:
             data[name] = json.loads(data[name] or "[]")
-        latest[data["pick_id"]] = PickReview(**data)
-    return latest
+        reviews.append(PickReview(**data))
+    return reviews
+
+
+def get_reviews(
+    sport: Optional[str] = None,
+    season: Optional[int] = None,
+    week: Optional[int] = None,
+    db_path: Path | None = None,
+) -> dict[str, PickReview]:
+    """The newest review of each pick, keyed by pick ID."""
+    return {r.pick_id: r for r in _reviews_in_order(sport, season, week, db_path)}
+
+
+def get_previous_reviews(
+    sport: Optional[str] = None,
+    season: Optional[int] = None,
+    week: Optional[int] = None,
+    db_path: Path | None = None,
+) -> dict[str, PickReview]:
+    """For each pick reviewed more than once, the review before its newest, keyed by pick ID."""
+    latest: dict[str, PickReview] = {}
+    previous: dict[str, PickReview] = {}
+    for r in _reviews_in_order(sport, season, week, db_path):
+        if r.pick_id in latest:
+            previous[r.pick_id] = latest[r.pick_id]
+        latest[r.pick_id] = r
+    return previous

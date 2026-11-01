@@ -74,6 +74,23 @@ def test_a_rerun_review_is_emailed_again(env):
     assert len(sender.sent) == 2 and "1 misjudged" in sender.sent[1][0]
 
 
+def test_rereviews_can_be_marked_as_such_with_the_earlier_verdict(env):
+    pick = _week6(env)
+    env.run()
+    mark_post_mortem_sent("ncaaf", 6, 2026, {}, env.tmp / "results")
+    sender = FakeSender()
+    _send(env, sender)
+    env.run(runner=FakeRunner(GOOD.replace("variance", "misjudged")), rerun=True)
+    _send(env, sender, rerun_note="Reviewed again under a new review prompt.")
+    subject, text, html = sender.sent[1]
+    assert subject.startswith("[CFB Self-Improving] Re-reviews — Week 6, 2026: 1 pick(s) — 1 misjudged")
+    assert "RE-REVIEW: Reviewed again under a new review prompt. Verdicts changed on 1 of 1 pick(s) this week." in text
+    assert "Earlier review (cfb-review-" in text and ": variance (" in text and "— changed" in text
+    assert "<b>Re-review.</b> Reviewed again under a new review prompt." in html and "— changed" in html
+    assert "earlier review(s) this week were in an earlier email" not in html
+    assert "Re-review" not in sender.sent[0][0] + sender.sent[0][1] + sender.sent[0][2]   # normal emails unchanged
+
+
 def test_weeks_before_week_6_2026_are_never_emailed(env):
     env.graded()                                                 # make_pick's default week (5)
     env.run()

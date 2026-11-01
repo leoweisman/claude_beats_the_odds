@@ -23,6 +23,8 @@ Usage:
   python scripts/review_job.py --arm self_improving    # the Self-Improving arm's picks (same reviewer)
   python scripts/review_job.py --email-only            # just send any review email that is due
   python scripts/review_job.py --email-only --dry-run  # print it instead
+  python scripts/review_job.py --arm self_improving --email-only --rerun-note "Why these were reviewed again."
+                                                       # send re-reviews marked as such, with earlier verdicts
 """
 
 import argparse
@@ -65,6 +67,8 @@ def main() -> int:
                         help="Which arm's picks to review (default: control)")
     parser.add_argument("--email-only", action="store_true",
                         help="Send any review email that is due, without reviewing anything")
+    parser.add_argument("--rerun-note", default="",
+                        help="With --email-only: mark the emails as re-reviews, opening with this explanation")
     args = parser.parse_args()
     arm = get_arm(args.arm)
     if args.email_only:
@@ -149,7 +153,7 @@ def email_only(args: argparse.Namespace, arm) -> int:
     config = load_config()
     season = args.season or config.get("season", {}).get("year") or datetime.now(timezone.utc).year
     messages = send_review_emails(config, season, args.sport, arm.label, arm.db_path, arm.results_dir,
-                                  week=args.week, dry_run=args.dry_run)
+                                  week=args.week, dry_run=args.dry_run, rerun_note=args.rerun_note)
     for message in messages or ["No review email is due (everything has been emailed already)."]:
         print(f"  {message}")
     return 0

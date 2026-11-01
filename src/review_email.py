@@ -33,7 +33,7 @@ from src.grading import format_clv_pct
 from src.notifier import send_email
 from src.pick_logger import get_picks
 from src.results_job import RESULT_COLORS, RESULTS_DIR, SPORT_NAMES, post_mortem_sent, summarize
-from src.review_log import VERDICTS, get_reviews
+from src.review_log import VERDICTS, get_previous_reviews, get_reviews
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,7 @@ def _result_text(pick: Pick) -> str:
 def build_review_email(
     sport: str, season: int, week: int, reviews: list[PickReview], picks: dict[str, Pick], games,
     arm_label: str = "", earlier_sent: int = 0, season_picks: list[Pick] | None = None,
+    rerun_note: str = "", previous: dict[str, PickReview] | None = None,
 ) -> tuple[str, str, str]:
     """
     The review email for one week: (subject, plain-text body, HTML body).
@@ -141,19 +142,40 @@ def build_review_email(
             (a later batch says so in its subject).
         season_picks: The season's picks through this week, for the
             season-to-date row (default: just this week's).
+        rerun_note: For picks reviewed again (e.g. under a new review
+            prompt): the subject says "Re-reviews" and this explanation
+            heads the email.
+        previous: Each pick's earlier review, shown next to the new verdict
+            (with rerun_note).
     """
     label = SPORT_NAMES.get(sport, sport.upper()) + (f" {arm_label}" if arm_label else "")
     ordered = sorted(reviews, key=lambda r: (picks[r.pick_id].commence_time.isoformat()
                                              if picks[r.pick_id].commence_time else "", picks[r.pick_id].home_team))
+    previous = previous or {}
     more = " (more)" if earlier_sent else ""
-    subject = (f"[{label}] Reviews{more} — Week {week}, {season}: {len(ordered)} pick(s) — "
+    kind = "Re-reviews" if rerun_note else f"Reviews{more}"
+    subject = (f"[{label}] {kind} — Week {week}, {season}: {len(ordered)} pick(s) — "
                f"{_verdict_tally(ordered)}")
+    changed = [r for r in ordered if r.pick_id in previous and previous[r.pick_id].verdict != r.verdict]
+    rerun_text = ""
+    if rerun_note:
+        rerun_text = rerun_note + (f" Verdicts changed on {len(changed)} of {len(ordered)} pick(s) this week."
+                                   if previous else "")
+
+    def earlier_line(r: PickReview) -> str:
+        old = previous.get(r.pick_id)
+        if not rerun_note or old is None:
+            return ""
+        return (f"Earlier review ({old.prompt_version}): {old.verdict} ({old.confidence or 'n/a'})"
+                + (" — changed" if old.verdict != r.verdict else " — same verdict"))
     intro = ("Each review judges the decision, not the outcome. 'Surprise' compares the result with the deep "
              "dive's fair line (or the closing line where there was none); within 1 SD is ordinary noise.")
 
     # --- plain text ---
-    lines = [f"{label} After-Action Reviews — Week {week}, {season}", "=" * 50, "",
-             f"{len(ordered)} pick(s) reviewed: {_verdict_tally(ordered)}."]
+    lines = [f"{label} After-Action {'Re-reviews' if rerun_note else 'Reviews'} — Week {week}, {season}", "=" * 50, ""]
+    if rerun_text:
+        lines += ["RE-REVIEW: " + rerun_text, ""]
+    lines += [f"{len(ordered)} pick(s) reviewed: {_verdict_tally(ordered)}."]
     if earlier_sent:
         lines.append(f"({earlier_sent} earlier review(s) this week were in an earlier email.)")
     lines += ["", intro, "", "AT A GLANCE"]
@@ -174,6 +196,7 @@ def build_review_email(
                   f" / {_pinnacle(p)} vs Pinnacle fair",
                   f"Surprise: {sd}",
                   f"Verdict:  {r.verdict} — {VERDICTS.get(r.verdict, '')} (confidence: {r.confidence or 'n/a'})",
+                  *([f"          {earlier_line(r)}"] if earlier_line(r) else []),
                   "", r.summary or "(no summary)", "", "Key evidence:", *[f"  - {e}" for e in r.key_evidence],
                   "", f"What would have changed the decision: {r.would_have_changed or 'n/a'}"]
         if r.verdict == "missed_information" or (r.pre_pick_sources and r.pre_pick_sources.lower() != "none"):
@@ -233,6 +256,7 @@ def build_review_email(
         <div style="margin:8px 0;padding:8px 10px;background:#f0f4f8;border-radius:6px;font-size:14px;">
             <b>{escape(r.verdict.replace('_', ' '))}</b> — {escape(VERDICTS.get(r.verdict, ''))}
             <span style="color:#777;">(confidence: {escape(r.confidence or 'n/a')})</span>
+            {f"<div style='font-size:12.5px;color:#666;margin-top:3px;'>{escape(earlier_line(r))}</div>" if earlier_line(r) else ""}
         </div>
         <p style="font-size:14px;line-height:1.45;">{escape(r.summary or '(no summary)')}</p>
         <div style="font-size:13px;font-weight:600;">Key evidence</div>
@@ -241,13 +265,16 @@ def build_review_email(
         {extra}
     </div>""")
     earlier = (f"<p style='font-size:13px;color:#777;'>{earlier_sent} earlier review(s) this week were in an earlier email.</p>"
-               if earlier_sent else "")
+               if earlier_sent and not rerun_note else "")
+    if rerun_text:
+        earlier = (f"<div style='margin:0 0 12px 0;padding:10px 12px;background:#fff6e0;border-left:4px solid #e0a800;"
+                   f"border-radius:4px;font-size:14px;line-height:1.45;'><b>Re-review.</b> {escape(rerun_text)}</div>")
     html_body = f"""\
 <!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:760px;margin:0 auto;padding:16px;color:#333;">
-    <h2 style="margin:0 0 4px 0;">{escape(label)} After-Action Reviews</h2>
+    <h2 style="margin:0 0 4px 0;">{escape(label)} After-Action {'Re-reviews' if rerun_note else 'Reviews'}</h2>
     <p style="margin:0 0 12px 0;color:#777;font-size:14px;">Week {week}, {season} · {len(ordered)} pick(s): {escape(_verdict_tally(ordered))}</p>
     {earlier}
     <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-size:12.5px;">
@@ -270,6 +297,7 @@ def send_review_emails(
     week: Optional[int] = None,
     dry_run: bool = False,
     sender: Callable = send_email,
+    rerun_note: str = "",
 ) -> list[str]:
     """
     Email every review not emailed yet, one email per week, for weeks whose
@@ -279,6 +307,8 @@ def send_review_emails(
         week: Only this week (default: every week from FIRST_EMAILED_WEEK on).
         dry_run: Print each email instead of sending it; nothing is recorded.
         sender: The email sender (tests pass a fake).
+        rerun_note: For a batch of re-reviews: the emails say "Re-reviews",
+            open with this explanation and show each pick's earlier verdict.
 
     Returns:
         One line per week saying what was sent, held back, or printed.
@@ -307,7 +337,10 @@ def send_review_emails(
         season_picks = [p for p in get_picks(sport=sport, season=season, db_path=db_path) if p.week <= wk]
         subject, text, html = build_review_email(sport, season, wk, pending, picks,
                                                  get_analyzed_games(sport, season, wk, db_path),
-                                                 arm_label=arm_label, earlier_sent=earlier, season_picks=season_picks)
+                                                 arm_label=arm_label, earlier_sent=earlier, season_picks=season_picks,
+                                                 rerun_note=rerun_note,
+                                                 previous=get_previous_reviews(sport, season, wk, db_path)
+                                                 if rerun_note else None)
         if dry_run:
             print(f"\n--- review email (not sent) ---\nSubject: {subject}\n\n{text}\n")
             messages.append(f"Week {wk}: review email printed (dry run): {subject}")
