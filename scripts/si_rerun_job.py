@@ -24,6 +24,9 @@ Usage:
   python scripts/si_rerun_job.py --show          # list this season's re-runs and their status
   python scripts/si_rerun_job.py --dry-run --as-of 2026-11-05T20:15-05:00
                                                  # rehearse on temporary copies (prints the email)
+  python scripts/si_rerun_job.py --dry-run --as-of 2026-11-05T20:15-05:00 --root /tmp/cfb-agent-si-dry-run-xxxx
+                                                 # rehearse the re-runs a Tuesday dry run scheduled
+                                                 # (its temporary folder, which si_weekly_job.py prints)
 """
 
 import argparse
@@ -82,11 +85,13 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Work on temporary copies; print the email")
     parser.add_argument("--as-of", default="", help="Dry runs only: act as if it were this time (ISO format)")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--root", default="", help="Dry runs only: copy this Self-Improving data folder (e.g. a "
+                                                     "Tuesday dry run's temporary folder) instead of the real one")
     args = parser.parse_args()
-    if args.as_of and not args.dry_run:
-        parser.error("--as-of can only be used with --dry-run")
+    if (args.as_of or args.root) and not args.dry_run:
+        parser.error("--as-of and --root can only be used with --dry-run")
 
-    paths = default_paths()
+    paths = SIPaths(root=Path(args.root)) if args.root else default_paths()
     if args.show:
         show(paths)
         return 0
