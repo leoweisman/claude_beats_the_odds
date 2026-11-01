@@ -272,3 +272,54 @@ def test_review_line_path_never_shows_pinnacle():
         assert leak not in text, leak
     assert "pinnacle" not in text.lower()
     assert text in prompt and "## How the line moved through the week" in prompt
+
+
+def test_from_week_10_only_the_controls_deferrals_need_the_thursday_checkpoint(tmp_path, monkeypatch):
+    from src.arms import ARMS
+    from src.pick_logger import log_session
+    picks_dirs = {key: tmp_path / key for key in ARMS}
+    monkeypatch.setattr(type(ARMS["control"]), "picks_dir", property(lambda arm: picks_dirs[arm.key]))
+    log_session("ncaaf", 10, 2026, [], [], picks_dirs["self_improving"], stage="main",
+                deferrals=[{"game": "x", "bet_type": "total"}])
+    assert lp.followup_will_run(10, 2026) is False                    # the SI re-run takes its own checkpoint
+    log_session("ncaaf", 10, 2026, [], [], picks_dirs["control"], stage="main",
+                deferrals=[{"game": "x", "bet_type": "total"}])
+    assert lp.followup_will_run(10, 2026) is True
+
+
+def test_a_rerun_pick_is_measured_from_its_own_checkpoint(env):
+    tuesday_pick = env.pick(odds=-110)
+    rerun_pick = env.pick(odds=-110, game_id="evt_georgia_auburn", bet_type="total", selection="Over 50.5",
+                          selection_side="over", line=50.5, pull_timing="rerun_20261015T2015")
+    label = "rerun_20261015T2015"
+    assert lp.pick_moment(rerun_pick) == label and lp.pick_moment(tuesday_pick) == "tue_pull"
+    assert lp.checkpoint_name(label) == "Re-run Thu 8:15p"
+    assert lp.checkpoint_time(label, 7, 2026, CONFIG, [env.db]) == et(15, 20, 15)     # no record: the label's time
+    lp.save_checkpoint(lp._new_checkpoint(7, 2026, "tue_pull", et(13, 23), "live", board(), []), env.dir)
+    lp.save_checkpoint(lp._new_checkpoint(7, 2026, label, et(15, 20, 15), "live", board(), []), env.dir)
+    assert lp.week_labels(7, 2026, [env.db], env.dir)[-1] == label
+    lp.update_arm(7, 2026, CONFIG, env.db, env.dir)
+    paths = lp.get_path(env.db)
+    assert set(paths[tuesday_pick.pick_id]) == {"tue_pull", label}
+    header, cells, _ = lp.path_cells([tuesday_pick, rerun_pick], paths)
+    assert header[-2:] == ["Re-run", "Close"]
+    rows = {c[0]: c for c in cells}
+    assert rows[lp.short_selection(rerun_pick)[:24]][-2].endswith("*")       # its own moment, starred
+    assert rows[lp.short_selection(tuesday_pick)[:24]][-2] == "·"            # not a re-run pick
+    assert any("Re-run" in line for line in lp.season_lines([tuesday_pick, rerun_pick], 2026, CONFIG, env.db))
+
+
+def test_rerun_boards_carry_only_our_books():
+    """A re-run sees the week's earlier checkpoints, but never a Pinnacle price or line."""
+    import tempfile
+    directory = Path(tempfile.mkdtemp())
+    pinnacle_only = (-133, 121)
+    for label, when in (("tue_pull", et(13, 23)), ("wed_9pm", et(14, 21)), ("thu_9pm", et(15, 21)),
+                        ("rerun_20261016T1000", et(16, 10))):
+        lp.save_checkpoint(lp._new_checkpoint(7, 2026, label, when, "live", board(pinnacle=pinnacle_only), []),
+                           directory)
+    boards = lp.our_books_boards(7, 2026, CONFIG, before=et(16, 10), db_paths=[], directory=directory)
+    assert [(name, when) for name, when, _ in boards] == [("Wed 9p", et(14, 21)), ("Thu 9p", et(15, 21))]
+    text = json.dumps([games for _, _, games in boards])
+    assert "pinnacle" not in text.lower() and "-133" not in text and "121" not in text
+    assert "fanduel" in text and "draftkings" in text

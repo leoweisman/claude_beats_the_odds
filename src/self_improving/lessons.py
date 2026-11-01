@@ -43,6 +43,7 @@ from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.pick_logger import get_picks
 from src.review_log import get_reviews
+from src.self_improving.reruns import is_rerun
 from src.team_names import match_strength
 
 logger = logging.getLogger(__name__)
@@ -431,6 +432,12 @@ def decided_bets(week: int, season: int, db_path: Path | None = None) -> list[Be
             game = by_timing["standard"]
             if getattr(game, decision_f) == "defer" and "followup" in by_timing:
                 game = by_timing["followup"]
+            elif getattr(game, decision_f) == "defer":
+                # From Week 10, 2026: the re-run that decided it (a re-run may have moved it once)
+                for timing in sorted(t for t in by_timing if is_rerun(t)):
+                    if (getattr(by_timing[timing], decision_f) or "").split(":")[0].strip() in ("pick", "pass"):
+                        game = by_timing[timing]
+                        break
             decision = getattr(game, decision_f).split(":")[0].strip()
             values = [getattr(game, f) for f in (market_f, fair_f, close_f)]
             if decision in ("pick", "pass") and None not in values:

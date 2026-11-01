@@ -28,6 +28,7 @@ from src.data_models import AnalyzedGame, Pick
 from src.game_log import get_analyzed_games
 from src.pick_logger import get_picks
 from src.review_log import get_reviews
+from src.self_improving.reruns import is_rerun
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +169,8 @@ def pick_categories(pick: Pick, game: Optional[AnalyzedGame]) -> dict[str, Any]:
         "sp_edge_pts": edge_vs_line(pick, game.sp_implied_home_spread, None) if game else None,
         "fair_edge_pts": edge_vs_line(pick, game.fair_home_spread, game.fair_total) if game else None,
         "prompt_version": game.prompt_version if game else "",
-        "run": {"standard": "main run", "followup": "Thursday follow-up", "on_demand": "on-demand"}.get(
+        "run": "re-run" if is_rerun(pick.pull_timing) else
+               {"standard": "main run", "followup": "Thursday follow-up", "on_demand": "on-demand"}.get(
             pick.pull_timing, pick.pull_timing),
     }
 

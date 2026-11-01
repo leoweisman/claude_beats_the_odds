@@ -19,6 +19,7 @@ from src.data_models import AnalyzedGame, Pick
 from src.exports import find_game, pick_categories
 from src.grading import format_clv_pct
 from src.results_job import EmailSection, EmailTable
+from src.self_improving.reruns import is_rerun
 
 # Groups smaller than this are marked "too few to judge"
 MIN_GROUP = 10
@@ -159,12 +160,12 @@ class TotalLean:
 def total_lean(games: list[AnalyzedGame]) -> TotalLean:
     """
     Fair total minus market total over the main runs' analyzed games (passes
-    included; Thursday follow-up rows left out, since the game already has a
-    Tuesday row). Near zero, with below and above roughly even, is what an
+    included; Thursday follow-up and re-run rows left out, since the game
+    already has a Tuesday row). Near zero, with below and above roughly even, is what an
     unbiased process looks like.
     """
     gaps = [g.fair_total - g.market_total for g in games
-            if g.pull_timing != "followup" and g.fair_total is not None and g.market_total is not None]
+            if g.pull_timing != "followup" and not is_rerun(g.pull_timing) and g.fair_total is not None and g.market_total is not None]
     return TotalLean(
         games=len(gaps),
         below=sum(1 for d in gaps if d < 0),

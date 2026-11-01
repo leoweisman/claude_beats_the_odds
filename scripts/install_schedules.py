@@ -15,7 +15,8 @@ Self-Improving arm (from Week 6, 2026):
 
   Sunday lines      Sunday 12:00 PM       scripts/sunday_lines.py
   Weekly analysis   Tuesday 11:00 PM      scripts/si_weekly_job.py
-  Follow-up         Thursday 9:00 PM      scripts/si_followup_job.py
+  Re-runs           every 15 minutes      scripts/si_rerun_job.py (from Week 10, 2026;
+                                          replaced the Thursday 9 PM follow-up)
   Results           Sunday 2:15 AM        scripts/post_mortem.py --arm self_improving
   Results (final)   Monday 2:15 AM        scripts/post_mortem.py --final --arm self_improving
   Reviews           Sun & Mon 10:15 AM    scripts/review_job.py --arm self_improving
@@ -32,8 +33,11 @@ a missed one is bought afterwards by the results job.
 
 The Tuesday run comes after both the AP poll (Sunday) and the CFP rankings
 (Tuesday evening). Its deep dives may defer a decision that depends on
-player availability or weather news; the Thursday follow-up decides those,
-and does nothing (no API calls, no email) if nothing was deferred.
+player availability or weather news. The Control's Thursday follow-up
+decides those, and does nothing (no API calls, no email) if nothing was
+deferred. The Self-Improving arm's deferrals each re-run at the time the deep
+dive chose; the re-run job checks every 15 minutes and does nothing (no API
+calls, no email) when nothing is due.
 
 The Sunday run grades everything (late West Coast games included) and
 sends the week's one results email if every pick is graded. The Monday
@@ -147,12 +151,13 @@ JOBS = [
         "log": "self_improving_weekly_job.log",
     },
     {
-        "label": "com.cfbagent.si-followup",
-        "description": "Self-Improving: follow-up on deferred decisions (only if any) — Thursday 9:00 PM",
-        "script": "si_followup_job.py",
+        "label": "com.cfbagent.si-reruns",
+        "description": "Self-Improving: re-runs of deferred decisions at their chosen times (only if any are due) "
+                       "— every 15 minutes",
+        "script": "si_rerun_job.py",
         "args": [],
-        "when": [{"Weekday": 4, "Hour": 21, "Minute": 0}],
-        "log": "self_improving_followup_job.log",
+        "when": [{"Minute": m} for m in (0, 15, 30, 45)],
+        "log": "self_improving_rerun_job.log",
     },
     {
         "label": "com.cfbagent.si-results",
@@ -358,7 +363,20 @@ def unload(job: dict) -> None:
         subprocess.run(["launchctl", "bootout", f"{domain()}/{job['label']}"], capture_output=True)
 
 
+# Jobs that were replaced: --install removes them if they are still there
+RETIRED_JOBS = [
+    {"label": "com.cfbagent.si-followup",   # replaced by com.cfbagent.si-reruns (Week 10, 2026)
+     "description": "Self-Improving: Thursday 9:00 PM follow-up (retired)"},
+]
+
+
 def install() -> int:
+    for job in RETIRED_JOBS:
+        if is_loaded(job) or plist_path(job).exists():
+            unload(job)
+            if plist_path(job).exists():
+                plist_path(job).unlink()
+            print(f"  Removed (retired): {job['description']}")
     if not PYTHON.exists():
         print(f"\nERROR: {PYTHON} not found. Create the virtual environment first.")
         return 1
