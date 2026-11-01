@@ -172,10 +172,16 @@ def get_previous_reviews(
     week: Optional[int] = None,
     db_path: Path | None = None,
 ) -> dict[str, PickReview]:
-    """For each pick reviewed more than once, the review before its newest, keyed by pick ID."""
+    """
+    For each pick reviewed more than once, the review before its newest, keyed
+    by pick ID. Failed attempts (no valid review block after a retry, e.g. the
+    connection dropped) are skipped, so the earlier review is a real one.
+    """
     latest: dict[str, PickReview] = {}
     previous: dict[str, PickReview] = {}
     for r in _reviews_in_order(sport, season, week, db_path):
+        if r.verdict == "unclear" and any(f.startswith("Review rejected after a retry") for f in r.flags):
+            continue
         if r.pick_id in latest:
             previous[r.pick_id] = latest[r.pick_id]
         latest[r.pick_id] = r

@@ -91,6 +91,16 @@ def test_rereviews_can_be_marked_as_such_with_the_earlier_verdict(env):
     assert "Re-review" not in sender.sent[0][0] + sender.sent[0][1] + sender.sent[0][2]   # normal emails unchanged
 
 
+def test_a_failed_attempt_is_not_shown_as_the_earlier_review(env):
+    from tests.test_review_job import FakeRunner
+    pick = _week6(env)
+    env.run()
+    env.run(runner=FakeRunner("no review block here"), rerun=True)          # failed twice: stored as unclear
+    env.run(runner=FakeRunner(GOOD.replace("variance", "misjudged")), rerun=True)
+    from src.review_log import get_previous_reviews
+    assert get_previous_reviews(db_path=env.db)[pick.pick_id].verdict == "variance"
+
+
 def test_weeks_before_week_6_2026_are_never_emailed(env):
     env.graded()                                                 # make_pick's default week (5)
     env.run()
