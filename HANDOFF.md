@@ -2,13 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the long Oct 25–31 notes on the Week 8 fix-up, the Week 9 tests, the totals investigation and the variance test are in the version before `merge: Self-Improving deferrals choose their own re-run time`).
 
-*Last updated: Sat Oct 31, 2026 (9:30 PM).*
-
-## Needs the operator first
-
-- **Install the schedules** (Claude Code's safety check blocked me from doing it): in the project folder, type
-  `! venv/bin/python scripts/install_schedules.py --install`
-  then `! venv/bin/python scripts/install_schedules.py --status`. This adds the 15-minute Self-Improving re-run job and removes the retired Self-Improving Thursday follow-up. Until it is done, Week 10 Self-Improving deferrals would never re-run. Needed before the first re-run time (possibly as early as Wednesday morning).
+*Last updated: Sun Nov 1, 2026 (12:15 AM).*
 
 ## Current state
 
@@ -16,7 +10,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **Current CLV, Sat Oct 31, 2:43 AM** (14 credits, 13,785 left): Control 12 picks +2.3% book / +5.8% median / +1.0% Pinnacle fair; Self-Improving 5 picks +0.7% / +5.3% / −0.1%.
 - **Week 10 Self-Improving changes, merged Oct 31 evening (the operator's OK; details in CLAUDE.md, "Two arms"):**
   - Totals work (`5941fa4`): pack section 3b (every point counted), OWN_SPREAD / OWN_TOTAL, the refined drive-points rule plus a drive-vs-final check line in the Tuesday email's run notes, the SP+ definitions and national averages (26.5 / 25.9) in pack section 1, and the FAIR_LINE parser fix (bold / bulleted lists). Tested on Week 9 games (dry run and variance test).
-  - **Deferrals choose their own re-run time** (`merge: Self-Improving deferrals…`): RERUN_AT in the DEFER block; `scripts/si_rerun_job.py` every 15 minutes; one move allowed; re-run checkpoints `rerun_YYYYMMDDTHHMM` in the line path; our-books-only earlier checkpoints shown to the re-run. Shared outputs (line-path tables, review line paths, exports, fair-total lean) checked identical to the old code on real Weeks 6–9 data, apart from one line of season-report wording.
+  - **Deferrals choose their own re-run time** (`merge: Self-Improving deferrals…`): RERUN_AT in the DEFER block; `scripts/si_rerun_job.py` every 15 minutes; one move allowed; re-run checkpoints `rerun_YYYYMMDDTHHMM` in the line path; our-books-only earlier checkpoints shown to the re-run. **Schedules installed Sun Nov 1, 12:13 AM** (13 jobs; the 15-minute re-run job loaded, the Self-Improving Thursday follow-up removed). Shared outputs (line-path tables, review line paths, exports, fair-total lean) checked identical to the old code on real Weeks 6–9 data, apart from one line of season-report wording.
   - So far every deferral, in both arms, ended in a pass (Weeks 6–9: Control 9 bet types in 9 games, Self-Improving 7 in 5). The operator wants to see whether chosen times lead to picks.
   - **Not rehearsed end to end yet.** Plan: Monday after the new AP poll, a Self-Improving dry run on a few Week 10 games (`si_weekly_job.py --dry-run --max-deep-dives 3`), then `si_rerun_job.py --dry-run --as-of <a re-run time> --root <that run's temp folder>`. It costs a few odds credits and some usage. It covers the totals changes and the re-run path together.
 - **Version tags:**
@@ -31,7 +25,6 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 | When (ET) | What |
 |---|---|
-| Sat Oct 31, evening | **The operator:** install the schedules (above) |
 | Sun Nov 1, 2:00 / 2:15 AM | Week 9 results, both arms (laptop open and plugged in) |
 | Sun Nov 1, 10:00 / 10:15 AM | Week 9 reviews (first with the line path) |
 | Mon Nov 2, 12:00 PM | Self-Improving lessons rebuild for Week 10. Open beforehand: re-review Weeks 6–8 with the line path? (the operator's call) |
