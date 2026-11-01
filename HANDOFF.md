@@ -2,7 +2,20 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history.
 
-*Last updated: Wed Oct 28, 2026 (afternoon).*
+*Last updated: Sat Oct 31, 2026 (evening).*
+
+## Pending changes, awaiting the operator's OK (as of Sat Oct 31; nothing implemented)
+
+Proposed Oct 29 after the variance test ("propose the fix first before you implement"):
+1. **Refined drive rule** (test branch, then master): the cross-checked rule with the refinements tested offline (a TD's "next drive" check, then the previous own drive's end score). Plus a permanent drive-vs-final-score check whose result is listed in the pack's problem notes (recommended: in the email only, not shown to the analyst).
+2. **SP+ national averages:** Option A (recommended): one line in pack section 1 giving CFBD's `nationalAverages` (offense 26.5, defense 25.9) and what the ratings mean. Option B: a computed SP+ projected score in the pack.
+3. **Parser fix:** read FAIR_LINE blocks written as bulleted / bold lists (shared `pick_parser.py`; the Control's results stay identical).
+4. **Merge the test branch into master:** C (section 3b, every point counted) and D (OWN_SPREAD / OWN_TOTAL), with 1–3; test prompt `38547e24` / follow-up `800b0429` vs master `2dfa8e1c`. New prompt tag; update CLAUDE.md.
+5. **Deferral timing** (Self-Improving, Week 10 on): the operator's design below, held until after Thursday's follow-up (now passed).
+
+Open for later: re-review Weeks 6–8 with the line path before the Week 10 rebuild (Mon Nov 2, 12 PM); Pinnacle-fair EV per checkpoint for reviewers; a 2 AM retry after a short wake (watch item 8); a CFBD data check re-run every few weeks.
+
+**Current CLV, Sat Oct 31, 2:43 AM** (14 credits, 13,785 left): Control 12 picks +2.3% book / +5.8% median / +1.0% Pinnacle fair; Self-Improving 5 picks +0.7% / +5.3% / −0.1%.
 
 ## Current state
 
@@ -116,4 +129,4 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 - All commits through `7ed121d` were pushed Oct 22.
 - All master commits through `fed660f` were pushed Oct 28 (the operator's request). The `si-totals-test` branch (worktree `../claude_beats_the_odds_totals_test`) is local only and not merged. Push only when the operator asks.
-- Unpushed on master: `cb0d101` (handoff) and `98775f9` (compare_arms split).
+- Unpushed on master: `cb0d101`, `98775f9` (compare_arms split), and the handoff commits after it (`cbcb03d` through this one). Branch `si-totals-test` has `e600084` and `7f59f37` (drive fix), local only.
