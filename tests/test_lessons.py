@@ -88,6 +88,22 @@ def test_new_review_gets_a_card_and_the_lessons_are_rewritten(seeded):
     assert "**1. New lesson.** (2 of 2)" in week7.lessons
 
 
+def test_a_week_already_built_is_kept_when_nothing_new_was_reviewed(seeded):
+    """Running the rebuild again (e.g. the scheduled Monday job after a rebuild by hand) keeps the built lessons."""
+    folder, db, _ = seeded
+    own_pick(db)
+    with patch("src.self_improving.lessons.run_claude",
+               return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))):
+        first = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    built = (folder / "ncaaf_2026_week_7.json").read_text()
+    with patch("src.self_improving.lessons.run_claude") as claude:
+        again = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    claude.assert_not_called()
+    assert first.method == "rebuilt" and again.method == "kept" and "(rebuilt)" in again.message
+    assert (folder / "ncaaf_2026_week_7.json").read_text() == built
+    assert "**1. New lesson.** (2 of 2)" in L.load_lessons(7, 2026, folder).lessons
+
+
 def test_reviews_from_the_week_being_built_or_later_are_not_used(seeded):
     folder, db, _ = seeded
     own_pick(db, week=7, pick_id="same-week")

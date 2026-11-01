@@ -538,7 +538,10 @@ game's close can be off. If Pinnacle is NM, use the median instead. If the marke
 bet, lean toward it having been reasonable; if it moved against, ask what the market knew. If your \
 verdict goes against the CLV evidence, say why. The line path below shows when the market moved: \
 use it, not news reports, to say whether a move came before or after the pick, and match the timing \
-of any news against it.
+of any news against it. It also gives the bet's EV against Pinnacle's fair price at each \
+checkpoint: the EV at the pick is the edge the bet had when it was made, and the change from the pick \
+to the close is the market moving toward or away from the bet. Use the two to tell a bet that had \
+little or no edge when it was made from one the market moved against afterwards.
 4. **Size the surprise.** {surprise_line} About two-thirds of results land within 1 SD of the \
 expected number; a result within 1 SD is ordinary noise.
 5. **Don't build a story from the box score.** "They threw three interceptions" explains the \
@@ -561,7 +564,7 @@ mostly random unless the analysis had a specific reason to expect them.
 
 {context}
 
-## How the line moved through the week (our New York books)
+## How the line moved through the week (our New York books, and the bet's EV against Pinnacle's fair price)
 
 {week_line_moves}
 
