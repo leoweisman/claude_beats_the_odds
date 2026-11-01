@@ -39,8 +39,15 @@ def test_order_of_sections():
 
 
 def test_deferral_only_in_the_tuesday_run():
+    from src.self_improving.prompts import SI_DEFER_SECTION
     assert "DEFER:" not in build()
-    assert CFB_DEFER_SECTION.format(away_team="Georgia Bulldogs", home_team="Alabama Crimson Tide") in build(allow_defer=True)
+    text = build(allow_defer=True, latest_rerun="Sat Oct 10, 2:00 PM ET")
+    assert SI_DEFER_SECTION.format(away_team="Georgia Bulldogs", home_team="Alabama Crimson Tide",
+                                   latest_rerun="Sat Oct 10, 2:00 PM ET") in text
+    # From Week 10, 2026 the analyst chooses the re-run time; the Control's section is unchanged
+    assert "RERUN_AT:" in text and "later than Sat Oct 10, 2:00 PM ET (90 minutes before kickoff)" in text
+    assert "RERUN_AT" not in CFB_DEFER_SECTION
+    assert si_prompt_version("rerun").endswith("-rerun")
 
 
 def test_version_tag_is_separate_from_the_controls():

@@ -45,7 +45,7 @@ from src.game_context import fair_line_text, game_heading, market_consensus
 from src.game_facts import find_cfbd_game, game_summary, result_surprise
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
-from src.line_path import CHECKPOINTS, PathRow, get_path, load_checkpoint, pick_moment
+from src.line_path import PathRow, checkpoint_name, checkpoint_order, get_path, load_week_checkpoints, pick_moment
 from src.pick_logger import get_picks
 from src.review_log import REVIEWS_DIR, VERDICTS, get_reviews, parse_review, save_review
 
@@ -237,9 +237,10 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
     ]
     moment = pick_moment(pick)
     shown = 0
-    for label, name in CHECKPOINTS:
-        data = checkpoints.get(label)
-        if data is None or pick.commence_time is None or data["as_of"] >= pick.commence_time:
+    for label, data in sorted(((k, v) for k, v in checkpoints.items() if v is not None),
+                              key=lambda kv: checkpoint_order(kv[0], kv[1]["as_of"])):
+        name = checkpoint_name(label)
+        if pick.commence_time is None or data["as_of"] >= pick.commence_time:
             continue
         games = {g.get("id"): g for g in data.get("games", [])}
         row = rows.get(label)
@@ -273,8 +274,8 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
 
 
 def week_checkpoints(week: int, season: int) -> dict[str, Optional[dict]]:
-    """Every saved checkpoint for a week, by label."""
-    return {label: load_checkpoint(week, season, label) for label, _ in CHECKPOINTS}
+    """Every saved checkpoint for a week (re-run checkpoints included), by label."""
+    return load_week_checkpoints(week, season, [])
 
 
 def build_review_prompt(pick: Pick, game: Optional[AnalyzedGame], facts: str, analysis: str, research: str,

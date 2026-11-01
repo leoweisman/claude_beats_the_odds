@@ -255,13 +255,23 @@ def _deferral_line(item: dict) -> str:
         parts.append(f"Waiting for: {item['waiting_for']}")
     if item.get("pick_if"):
         parts.append(f"Would bet: {item['pick_if']}")
+    if item.get("rerun_at_text"):
+        parts.append(f"Re-run: {item['rerun_at_text']}")
     return " ".join(p if p.endswith((".", "?", "!")) else p + "." for p in parts)
 
 
+def _reruns(deferrals: list[dict]) -> bool:
+    """Self-Improving deferrals from Week 10, 2026 carry their own re-run time (src/self_improving/reruns.py)."""
+    return any(item.get("rerun_at_text") for item in deferrals)
+
+
 def _deferral_rows(deferrals: list[dict], games: list[AnalyzedGame] | None) -> list[list[str]]:
-    """[matchup, bet type, waiting for, would bet] for the 'deferred to Thursday' list."""
+    """
+    [matchup, bet type, waiting for, would bet, re-run time] for the deferred
+    list, soonest re-run first ('' for a Thursday follow-up deferral).
+    """
     rows = []
-    for item in deferrals:
+    for item in sorted(deferrals, key=lambda i: i.get("rerun_at") or ""):
         record = next((g for g in games or [] if g.game_id == item.get("game_id")), None)
         if record:
             matchup = short_matchup(record.away_team, record.home_team, record.away_rank,
@@ -269,7 +279,8 @@ def _deferral_rows(deferrals: list[dict], games: list[AnalyzedGame] | None) -> l
         else:
             matchup = item.get("game", "?")
         rows.append([matchup, (item.get("bet_type") or "").capitalize(),
-                     item.get("waiting_for") or item.get("reason", ""), item.get("pick_if", "")])
+                     item.get("waiting_for") or item.get("reason", ""), item.get("pick_if", ""),
+                     item.get("rerun_at_text", "")])
     return rows
 
 
@@ -314,7 +325,8 @@ def _build_text_body(
               f"Total units: {sum(p.unit_size for p in picks):.2f}u | "
               f"Very-high/max picks: {_count_big_picks(picks)}")
     if deferrals:
-        counts += f" | Deferred to Thursday: {len(deferrals)}"
+        counts += f" | Deferred (re-run times below): {len(deferrals)}" if _reruns(deferrals) else \
+            f" | Deferred to Thursday: {len(deferrals)}"
     if rejected:
         counts += f" | Rejected (NOT logged): {len(rejected)}"
     lines.append(counts)
@@ -333,10 +345,16 @@ def _build_text_body(
         lines += [f"  - {message}" for message in rejected]
         lines.append("")
 
-    if deferrals:
+    if deferrals and _reruns(deferrals):
+        lines += ["-" * 50, "DEFERRED — RE-RUN TIMES", "-" * 50,
+                  "  Each is decided again at its own time, once this news is in:"]
+        for matchup, bet, waiting, would, when in _deferral_rows(deferrals, games):
+            lines.append(f"  - {when or 'time not set'}: {matchup} ({bet}) — waiting for: {waiting}. Would bet: {would}")
+        lines.append("")
+    elif deferrals:
         lines += ["-" * 50, "DEFERRED TO THURSDAY", "-" * 50,
                   "  Decided on Thursday night once this news is in:"]
-        for matchup, bet, waiting, would in _deferral_rows(deferrals, games):
+        for matchup, bet, waiting, would, _ in _deferral_rows(deferrals, games):
             lines.append(f"  - {matchup} ({bet}) — waiting for: {waiting}. Would bet: {would}")
         lines.append("")
 
@@ -400,20 +418,27 @@ def _build_html_body(
         f"<div style='margin-top:6px;font-size:13px;color:#a12626;'>{_esc(w)}</div>" for w in warnings
     )
     rejected_count_html = f" &nbsp;|&nbsp; <strong>Rejected:</strong> {len(rejected)}" if rejected else ""
+    reruns = _reruns(deferrals)
     if deferrals:
-        rejected_count_html = f" &nbsp;|&nbsp; <strong>Deferred to Thursday:</strong> {len(deferrals)}" + rejected_count_html
+        rejected_count_html = (f" &nbsp;|&nbsp; <strong>{'Deferred' if reruns else 'Deferred to Thursday'}:</strong> "
+                               f"{len(deferrals)}" + rejected_count_html)
 
     deferred_html = ""
     if deferrals:
         items = "".join(
-            f"<li style='margin:4px 0;'><strong>{_esc(m)}</strong> ({_esc(b)}) — waiting for: {_esc(w)}. "
+            f"<li style='margin:4px 0;'>"
+            + (f"<strong style='color:#8a6100;'>{_esc(t or 'time not set')}</strong>: " if reruns else "")
+            + f"<strong>{_esc(m)}</strong> ({_esc(b)}) — waiting for: {_esc(w)}. "
             f"Would bet: {_esc(p)}</li>"
-            for m, b, w, p in _deferral_rows(deferrals, games)
+            for m, b, w, p, t in _deferral_rows(deferrals, games)
         )
+        title = f"Deferred — re-run times ({len(deferrals)})" if reruns else f"Deferred to Thursday ({len(deferrals)})"
+        intro = ("Each is decided again at its own time, once this news is in:" if reruns
+                 else "Decided on Thursday night once this news is in:")
         deferred_html = f"""
         <div style="border:1px solid #e6c46a;border-radius:8px;padding:14px;margin:16px 0;background:#fff8e6;">
-            <div style="font-size:15px;font-weight:bold;color:#8a6100;">Deferred to Thursday ({len(deferrals)})</div>
-            <div style="margin-top:4px;font-size:13px;color:#555;">Decided on Thursday night once this news is in:</div>
+            <div style="font-size:15px;font-weight:bold;color:#8a6100;">{title}</div>
+            <div style="margin-top:4px;font-size:13px;color:#555;">{intro}</div>
             <ul style="margin:6px 0 0 0;padding-left:20px;font-size:14px;color:#333;">{items}</ul>
         </div>
         """

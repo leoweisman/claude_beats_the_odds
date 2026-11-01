@@ -15,6 +15,8 @@ our books plus Pinnacle, saved under data/odds_snapshots/line_path/.
   thu_pull     the moment of the Thursday pull    live, only if something was deferred
   thu_9pm      Thursday 9:00 PM                   live (scheduled job)
   fri_9pm      Friday 9:00 PM                     live (scheduled job)
+  rerun_...    each Self-Improving re-run         live, just before the re-run's own pull
+               (e.g. rerun_20261105T2015)         (from Week 10, 2026; the re-run's pick moment)
   (close)      kickoff                            the results job, as before
 
 A live checkpoint that was missed (laptop asleep, a failed pull) is bought
@@ -32,7 +34,11 @@ earlier; after the pick it means the market came to us. The values are kept
 in each arm's own database (table clv_path), written only by this module.
 
 PINNACLE IS NEVER SHOWN TO A DEEP DIVE. These pulls are separate requests,
-saved only in the line_path folder, which no deep-dive code reads.
+saved only in the line_path folder, which no deep-dive code reads. The one
+use for a deep dive (the operator's design, October 2026): a Self-Improving
+re-run sees our books' lines at the week's earlier checkpoints, through
+our_books_boards, which removes Pinnacle; the re-run job script passes them
+on, so the deep-dive modules still never read this folder.
 
 Also here: the analysis-free benchmark. At the Tuesday pull, every in-scope
 bet where a NY book's price beat Pinnacle's fair price at the same line, and
@@ -89,6 +95,37 @@ CHECKPOINTS = [
     ("fri_9pm", "Fri 9p"),
 ]
 CHECKPOINT_NAMES = dict(CHECKPOINTS)
+RERUN_PREFIX = "rerun_"           # a Self-Improving re-run's checkpoint (and its picks' pull timing)
+
+
+def is_rerun_label(label: Optional[str]) -> bool:
+    return bool(label) and str(label).startswith(RERUN_PREFIX)
+
+
+def _label_time(label: str) -> Optional[datetime]:
+    try:
+        return datetime.strptime(label[len(RERUN_PREFIX):], "%Y%m%dT%H%M").replace(tzinfo=EASTERN)
+    except ValueError:
+        return None
+
+
+def checkpoint_order(label: str, as_of: datetime) -> tuple:
+    """
+    Sort key for checkpoints in time order. Checkpoints in the same minute keep
+    the fixed order (Week 9, 2026's Thursday pull and Thursday 9 PM were seconds
+    apart), with any re-run last.
+    """
+    fixed = [name for name, _ in CHECKPOINTS]
+    return (as_of.astimezone(timezone.utc).replace(second=0, microsecond=0),
+            fixed.index(label) if label in fixed else len(fixed))
+
+
+def checkpoint_name(label: str) -> str:
+    """Short name for tables: 'Tue', 'Fri 9p', or 'Re-run Thu 8:15p'."""
+    if is_rerun_label(label):
+        when = _label_time(label)
+        return f"Re-run {when:%a} {when.strftime('%I:%M').lstrip('0')}{when.strftime('%p')[0].lower()}" if when else "Re-run"
+    return CHECKPOINT_NAMES.get(label, label)
 
 # Fixed checkpoints: (days after the week's Sunday, Eastern time)
 _FIXED = {
@@ -166,7 +203,32 @@ def checkpoint_time(label: str, week: int, season: int, config: dict,
                 or datetime.combine(sunday + timedelta(days=2), time(23, 0), tzinfo=EASTERN))
     if label == "thu_pull":
         return _pull_time(week, season, db_paths, "followup")
+    if is_rerun_label(label):
+        return _pull_time(week, season, db_paths, label) or _label_time(label)
     raise ValueError(f"Unknown checkpoint '{label}'")
+
+
+def rerun_labels(week: int, season: int, db_paths: Iterable[Path | None] = (None,),
+                 directory: Path | None = None) -> list[str]:
+    """The week's re-run checkpoints: from the arms' game records and the saved files, in time order."""
+    labels = {g.pull_timing for db in db_paths for g in get_analyzed_games(SPORT, season, week, db)
+              if is_rerun_label(g.pull_timing)}
+    prefix = f"{SPORT}_{season}_week_{week}_"
+    labels |= {p.stem[len(prefix):] for p in (directory or LINE_PATH_DIR).glob(f"{prefix}{RERUN_PREFIX}*.json")}
+    return sorted(labels)
+
+
+def week_labels(week: int, season: int, db_paths: Iterable[Path | None] = (None,),
+                directory: Path | None = None) -> list[str]:
+    """Every checkpoint label that can apply to a week: the fixed ones, then any re-runs."""
+    return [label for label, _ in CHECKPOINTS] + rerun_labels(week, season, list(db_paths), directory)
+
+
+def load_week_checkpoints(week: int, season: int, db_paths: Iterable[Path | None] = (None,),
+                          directory: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Every saved checkpoint of a week, by label."""
+    return {label: data for label in week_labels(week, season, db_paths, directory)
+            if (data := load_checkpoint(week, season, label, directory)) is not None}
 
 
 def live_label_for(now: datetime, config: dict) -> Optional[tuple[int, str]]:
@@ -319,7 +381,7 @@ def fill_week(client, config: dict, week: int, season: int, db_paths: Iterable[P
     if not picks:
         return report
     books = closing_books(get_bookmakers(config))
-    for label, _ in CHECKPOINTS:
+    for label in week_labels(week, season, db_paths, directory):
         when = checkpoint_time(label, week, season, config, db_paths)
         if when is None or when > now:
             continue
@@ -378,7 +440,9 @@ class PathRow:
 
 
 def pick_moment(pick: Pick) -> str:
-    """The checkpoint that is the moment the pick was made."""
+    """The checkpoint that is the moment the pick was made (a re-run's own checkpoint for a re-run pick)."""
+    if is_rerun_label(pick.pull_timing):
+        return pick.pull_timing
     return "thu_pull" if pick.pull_timing == "followup" else "tue_pull"
 
 
@@ -386,10 +450,7 @@ def path_rows(picks: list[Pick], checkpoints: dict[str, dict[str, Any]], config:
     """Each pick's CLV % numbers at every checkpoint that came before its kickoff."""
     books = get_bookmakers(config)
     rows = []
-    for label, _ in CHECKPOINTS:
-        data = checkpoints.get(label)
-        if data is None:
-            continue
+    for label, data in sorted(checkpoints.items(), key=lambda kv: checkpoint_order(kv[0], kv[1]["as_of"])):
         games = {g.get("id"): g for g in data["games"]}
         for pick in picks:
             if pick.commence_time is None or pick.commence_time <= data["as_of"]:
@@ -459,8 +520,7 @@ def update_arm(week: int, season: int, config: dict, db_path: Path | None = None
                directory: Path | None = None) -> int:
     """Work out and save one arm's path rows for a week from the saved checkpoints. Returns how many."""
     picks = get_picks(sport=SPORT, season=season, week=week, db_path=db_path)
-    checkpoints = {label: data for label, _ in CHECKPOINTS
-                   if (data := load_checkpoint(week, season, label, directory)) is not None}
+    checkpoints = load_week_checkpoints(week, season, [db_path], directory)
     rows = path_rows(picks, checkpoints, config)
     store_rows(rows, db_path)
     return len(rows)
@@ -481,9 +541,16 @@ def _weighted(pairs: list[tuple[Optional[float], float]]) -> tuple[Optional[floa
 
 
 def _at(pick: Pick, path: dict[str, PathRow], label: str, kind: str) -> Optional[float]:
-    """A pick's CLV value at a checkpoint ('close' reads the pick itself). kind: 'pinnacle' or 'consensus'."""
+    """
+    A pick's CLV value at a checkpoint ('close' reads the pick itself; 'rerun'
+    is a re-run pick's own re-run checkpoint). kind: 'pinnacle' or 'consensus'.
+    """
     if label == "close":
         return pick.clv_pct_pinnacle if kind == "pinnacle" else pick.clv_pct_consensus
+    if label == "rerun":
+        if not is_rerun_label(pick.pull_timing):
+            return None
+        label = pick.pull_timing
     row = path.get(label)
     if row is None:
         return None
@@ -534,16 +601,20 @@ def path_cells(picks: list[Pick], paths: dict[str, dict[str, PathRow]],
     """
     labels = [label for label, _ in CHECKPOINTS
               if label != "thu_pull" or any("thu_pull" in paths.get(p.pick_id, {}) for p in picks)]
-    header = ["Pick"] + [CHECKPOINT_NAMES[label] for label in labels] + ["Close"]
+    # Re-run picks (Self-Improving, from Week 10, 2026) get one column: their own re-run checkpoint
+    if any(is_rerun_label(p.pull_timing) for p in picks):
+        labels.append("rerun")
+    header = ["Pick"] + [CHECKPOINT_NAMES.get(label, "Re-run") for label in labels] + ["Close"]
     cells = []
     for p in kickoff_order(picks):
         path = paths.get(p.pick_id, {})
         row = [short_selection(p)[:24]]
         for label in labels:
-            if label not in path:
+            own = pick_moment(p) if label == "rerun" else label       # the column's checkpoint for this pick
+            if (label == "rerun" and not is_rerun_label(p.pull_timing)) or own not in path:
                 row.append("·")
             else:
-                row.append(_pct(_at(p, path, label, kind)) + ("*" if label == pick_moment(p) else ""))
+                row.append(_pct(_at(p, path, label, kind)) + ("*" if own == pick_moment(p) else ""))
         row.append(_pct(_at(p, path, "close", kind)))
         cells.append(row)
     average = ["Average (by units)"]
@@ -567,6 +638,7 @@ PATH_EXPLANATION = [
     "price at the pick's line. * = when the pick was made; · = no data (after kickoff, or before the week",
     "had a pull). Rising left to right = the market moving toward our side: before the pick, the price",
     "had been better earlier; after it, the market came to us. NM = no Pinnacle price at the pick's line.",
+    "Re-run = a Self-Improving re-run pick's own moment (the time is in the picks email).",
 ]
 
 
@@ -807,14 +879,42 @@ def checkpoint_before_run(client, config: dict, week: int, season: int, label: s
 
 
 def followup_will_run(week: int, season: int) -> bool:
-    """Has either arm deferred something this week whose follow-up hasn't run yet?"""
+    """
+    Has either arm deferred something this week whose Thursday follow-up
+    hasn't run yet? (From Week 10, 2026 the Self-Improving arm's deferrals go
+    to re-runs, which take their own checkpoints, so only the Control counts.)
+    """
     from src.arms import ARMS
     from src.pick_logger import get_latest_session, has_session
-    for arm in ARMS.values():
+    from src.self_improving.reruns import uses_reruns
+    for name, arm in ARMS.items():
+        if name == "self_improving" and uses_reruns(week, season):
+            continue
         if (get_latest_session(SPORT, week, season, arm.picks_dir, stage="main")["deferrals"]
                 and not has_session(SPORT, week, season, "followup", arm.picks_dir)):
             return True
     return False
+
+
+def our_books_boards(week: int, season: int, config: dict, before: datetime,
+                     db_paths: Iterable[Path | None] = (None,), directory: Path | None = None
+                     ) -> list[tuple[str, datetime, list[dict]]]:
+    """
+    For a Self-Improving re-run: the week's checkpoints after the Tuesday pull
+    and before `before`, with ONLY our books' prices (Pinnacle and anything
+    else removed), as (name, when, games) in time order. The Sunday and
+    Tuesday pulls are left out: the re-run has its own copies of those.
+    """
+    ours = {b for b in get_bookmakers(config) if b != BENCHMARK_BOOK}
+    skip = {"sun_noon", "sun_9pm", "mon_9pm", "tue_pull"}
+    boards = []
+    for label, data in load_week_checkpoints(week, season, db_paths, directory).items():
+        if label in skip or data["as_of"] >= before:
+            continue
+        games = [dict(g, bookmakers=[b for b in g.get("bookmakers", []) if b.get("key") in ours])
+                 for g in data["games"]]
+        boards.append((checkpoint_name(label), data["as_of"], games))
+    return sorted(boards, key=lambda b: b[1])
 
 
 def season_lines(picks: list[Pick], season: int, config: dict, db_path: Path | None = None) -> list[str]:
@@ -823,13 +923,14 @@ def season_lines(picks: list[Pick], season: int, config: dict, db_path: Path | N
     paths = get_path(db_path, [p.pick_id for p in picks])
     if not picks or not paths:
         return ["No line-path data yet."]
+    columns = [label for label, _ in CHECKPOINTS] + (["rerun"] if any(is_rerun_label(p.pull_timing) for p in picks) else [])
     lines = ["Average CLV at each checkpoint, weighted by units (each column covers the picks with data there; "
-             "the pick's own moment is Tue, or Thu f/u for follow-up picks).", "",
-             "| | " + " | ".join(name for _, name in CHECKPOINTS) + " | Close |",
-             "|---|" + "---|" * (len(CHECKPOINTS) + 1)]
+             "the pick's own moment is Tue, Thu f/u for follow-up picks, or Re-run for re-run picks).", "",
+             "| | " + " | ".join(CHECKPOINT_NAMES.get(label, "Re-run") for label in columns) + " | Close |",
+             "|---|" + "---|" * (len(columns) + 1)]
     for kind, name in (("pinnacle", "vs Pinnacle fair"), ("consensus", "vs median")):
         cells = []
-        for label in [label for label, _ in CHECKPOINTS] + ["close"]:
+        for label in columns + ["close"]:
             value, n = _weighted([(_at(p, paths.get(p.pick_id, {}), label, kind), p.unit_size) for p in picks])
             cells.append(f"{_pct(value)} ({n})" if n else "·")
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
@@ -847,10 +948,7 @@ def export_rows(picks: list[Pick], db_path: Path | None = None) -> list[dict[str
     rows = []
     for pick_id, path in get_path(db_path, by_id).items():
         pick = by_id[pick_id]
-        for label, _ in CHECKPOINTS:
-            row = path.get(label)
-            if row is None:
-                continue
+        for label, row in sorted(path.items(), key=lambda kv: checkpoint_order(kv[0], kv[1].as_of)):
             rows.append({
                 "pick_id": pick_id, "week": pick.week, "selection": pick.selection, "book": pick.bookmaker_key,
                 "odds": pick.odds, "units": pick.unit_size, "checkpoint": label,
@@ -861,7 +959,7 @@ def export_rows(picks: list[Pick], db_path: Path | None = None) -> list[dict[str
                 "books": row.books, "pinnacle_price": row.pinnacle_price, "pinnacle_other": row.pinnacle_other,
                 "clv_pct_pinnacle": row.clv_pct_pinnacle, "note": row.note,
             })
-    return sorted(rows, key=lambda r: (r["week"], r["pick_id"], [l for l, _ in CHECKPOINTS].index(r["checkpoint"])))
+    return sorted(rows, key=lambda r: (r["week"], r["pick_id"]))       # stable: each pick's rows stay in time order
 
 
 EXPORT_COLUMNS = ["pick_id", "week", "selection", "book", "odds", "units", "checkpoint", "is_pick_moment", "as_of",

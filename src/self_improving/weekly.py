@@ -1,5 +1,7 @@
 """
-The Self-Improving arm's Tuesday run and Thursday follow-up.
+The Self-Improving arm's Tuesday run, its deferral re-runs (from Week 10,
+2026: each deferred bet type re-runs at the time its deep dive chose, see
+reruns.py) and the Thursday follow-up (Weeks 6-9, 2026).
 
 Same games, timing, scope, model, effort, unit scale, pick standard and
 deferral rules as the Control (src/weekly_job.py, src/followup_job.py),
@@ -31,7 +33,7 @@ from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL
 from src.data_models import AnalyzedGame, Pick
 from src.deep_dive import DeepDiveResult, format_kickoff, game_label, kickoff_time, run_deep_dive
 from src.followup_job import followup_note
-from src.game_context import build_analyzed_game, load_rankings_file
+from src.game_context import build_analyzed_game, fair_line_text, load_rankings_file
 from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings
 from src.game_log import get_analyzed_games, log_analyzed_games
 from src.odds_client import OddsClient
@@ -44,7 +46,26 @@ from src.self_improving.cfbd_tool import mcp_config
 from src.self_improving.data_pack import PackBuilder, drive_check_note, fetch_preview, save_pack
 from src.self_improving.lessons import LessonSet, load_lessons
 from src.self_improving.line_movement import find_same_game, format_line_movement
-from src.self_improving.prompts import TOOL_CAP, build_si_prompt, si_prompt_version
+from src.self_improving.prompts import (
+    SI_RERUN_NOTE,
+    SI_RESCHEDULE_ALLOWED,
+    SI_RESCHEDULE_NOT_ALLOWED,
+    TOOL_CAP,
+    build_si_prompt,
+    si_prompt_version,
+)
+from src.self_improving.reruns import (
+    MAX_ATTEMPTS,
+    LATEST_BEFORE_KICKOFF,
+    finish,
+    format_et,
+    latest_rerun,
+    pending_lines,
+    release_failed,
+    rerun_lines,
+    schedule_deferrals,
+    uses_reruns,
+)
 from src.self_improving.records import (
     parse_market_read,
     parse_own_numbers,
@@ -151,9 +172,21 @@ def dive_one(
     pulls: list[tuple[str, Optional[datetime], Optional[dict]]], lessons: LessonSet, rankings: list[Any],
     paths: SIPaths, stage: str, model: str, claude_path: str, effort: str, now: Optional[datetime],
     extra_note: str = "", only_bet_types: set[str] | None = None,
+    pull_timing: Optional[str] = None, allow_defer: Optional[bool] = None,
 ) -> _Dive:
-    """Build one game's pack and prompt, and run its deep dive with the lookup tool."""
+    """
+    Build one game's pack and prompt, and run its deep dive with the lookup tool.
+
+    Args:
+        stage: 'main' (Tuesday), 'rerun' or 'followup'.
+        pull_timing: Recorded on picks; defaults to 'standard' (main) or 'followup'.
+        allow_defer: Whether a deferral is accepted; defaults to True only for 'main'
+            (a first re-run passes True: it may move the re-run once).
+    """
     label = game_label(game)
+    pull_timing = pull_timing or ("standard" if stage == "main" else "followup")
+    allow_defer = (stage == "main") if allow_defer is None else allow_defer
+    kickoff = kickoff_time(game)
     pack = builder.build(game)
     pack = builder.build(game, fetch_preview(cfbd, pack.cfbd_game_id))
     pack_path = save_pack(pack, label, week, season, stage, paths.packs_dir)
@@ -166,15 +199,16 @@ def dive_one(
         lessons=lessons.lessons, case_cards=lessons.cards,
         away_rank=find_rank(away, rankings) or "", home_rank=find_rank(home, rankings) or "",
         extra_note=extra_note, allow_defer=(stage == "main"),
+        latest_rerun=format_et(latest_rerun(kickoff)) if kickoff else "",
     )
     transcripts = paths.transcripts(week, season)
     slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
     tool_log = transcripts / f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{slug}_cfbd_lookups.jsonl"
     result = run_deep_dive(
         game, week, season, sport=SPORT, rankings=rankings,
-        pull_timing="standard" if stage == "main" else "followup",
+        pull_timing=pull_timing,
         model=model, claude_path=claude_path, save_dir=transcripts, now=now,
-        scan_flagged=None, allow_defer=(stage == "main"), only_bet_types=only_bet_types, effort=effort,
+        scan_flagged=None, allow_defer=allow_defer, only_bet_types=only_bet_types, effort=effort,
         prompt=prompt, mcp_config=mcp_config(season, TOOL_CAP, tool_log),
     )
     return _Dive(game=game, result=result, pack_path=str(pack_path), pack_problems=pack.problems)
@@ -182,10 +216,11 @@ def dive_one(
 
 def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, week: int, stage: str,
             snapshot_time: datetime, rankings_info: dict, ratings: Any, espn_games: Any, lessons: LessonSet,
-            model: str, paths: SIPaths, extra_passes: dict[str, list[dict]] | None = None) -> None:
+            model: str, paths: SIPaths, extra_passes: dict[str, list[dict]] | None = None,
+            pull_timing: Optional[str] = None) -> None:
     """Record analyzed games, picks and the Self-Improving extras."""
     prompt_version = si_prompt_version(stage)
-    pull_timing = "standard" if stage == "main" else "followup"
+    pull_timing = pull_timing or ("standard" if stage == "main" else "followup")
     now_text = datetime.now(timezone.utc).isoformat()
     for dive in dives:
         result = dive.result
@@ -391,8 +426,12 @@ def run_si_weekly_job(
 
     if len(report.picks) - len(report.logged):
         report.notes.append(f"{len(report.picks) - len(report.logged)} pick(s) were already logged and were not logged again.")
+    if report.deferrals and uses_reruns(week, season):
+        _schedule(dives, report, clock(), week, season, paths, attempt=1, deferred_in="standard")
     if report.deferrals:
-        report.notes.append(f"{len(report.deferrals)} decision(s) deferred to Thursday night's follow-up.")
+        report.notes.append(f"{len(report.deferrals)} decision(s) deferred; each re-runs at the time shown under Deferred."
+                            if uses_reruns(week, season) else
+                            f"{len(report.deferrals)} decision(s) deferred to Thursday night's follow-up.")
     report.notes.append(f"{len(in_scope)} games in scope; {len(dives)} got a deep dive (no scan in this arm). "
                         f"Line movement from Sunday noon ({'a ' + sunday['source'] + ' pull' if sunday else 'none'}).")
     report.sections.append(_research_section(dives, report))
@@ -440,6 +479,11 @@ def run_si_followup_job(
     season = season or config.get("season", {}).get("year") or now.year
     week = current_week(config, now) if week is None else week
     report = SIReport(week=week, season=season, stage="followup")
+    if uses_reruns(week, season):
+        report.nothing_to_do = True
+        report.message = (f"From Week 10, 2026 the Self-Improving arm's deferrals re-run at the times their deep dives "
+                          f"chose (scripts/si_rerun_job.py), so there is no Thursday follow-up for Week {week}.")
+        return report
 
     tuesday = get_latest_session(SPORT, week, season, paths.picks_dir, stage="main")
     report.deferrals = tuesday["deferrals"]
@@ -551,6 +595,269 @@ def run_si_followup_job(
     log_session(SPORT, week, season, report.passes, report.rejected, paths.picks_dir, notes=report.notes,
                 sections=report.sections, games=games_summary, stage="followup")
     return report
+
+
+def _schedule(dives: list[_Dive], report: SIReport, now: datetime, week: int, season: int, paths: SIPaths,
+              attempt: int, deferred_in: str, deferrals: Optional[list[dict]] = None,
+              moved_from: Optional[dict[str, dict]] = None) -> list[dict]:
+    """
+    Put deferrals on the re-run schedule (each at its chosen time; see reruns.py).
+    A deferral with no time left before kickoff becomes a pass. Returns the items scheduled.
+    """
+    deferrals = report.deferrals if deferrals is None else deferrals
+    texts, kickoffs = {}, {}
+    for d in dives:
+        game_id = d.game.get("id", "")
+        kickoffs[game_id] = kickoff_time(d.game)
+        for bet, text in rerun_lines(d.result.run.text).items():
+            texts[(game_id, bet)] = text
+    scheduled, no_time = schedule_deferrals(deferrals, kickoffs, texts, now, week, season, paths.root,
+                                            attempt=attempt, deferred_in=deferred_in, moved_from=moved_from)
+    for d in deferrals:
+        if d.get("rerun_note"):
+            report.notes.append(f"{d.get('game', '?')} ({str(d.get('bet_type', '')).capitalize()}): {d['rerun_note']}.")
+    for d in no_time:
+        if d in report.deferrals:
+            report.deferrals.remove(d)
+        report.passes.append({"game": d.get("game", ""), "game_id": d.get("game_id", ""), "bet_type": d.get("bet_type", ""),
+                              "scan_flagged": None,
+                              "reason": f"Deferred ({d.get('reason', '')}), but no time was left for a re-run before "
+                                        f"kickoff, so it is a pass."})
+    return scheduled
+
+
+def rerun_note(items: list[dict], record: Optional[AnalyzedGame], now: datetime, latest_text: str,
+               movable: list[str], away: str, home: str) -> str:
+    """The context given to a re-run deep dive."""
+    lines = []
+    for item in items:
+        line = f"- {item['bet_type'].capitalize()}: {item.get('reason', '')}"
+        if item.get("waiting_for"):
+            line += f" Waiting for: {item['waiting_for']}."
+        if item.get("pick_if"):
+            line += f" It said it would bet: {item['pick_if']}"
+        line += f" (Deferred {format_et(datetime.fromisoformat(item['deferred_at']))}"
+        line += "; this is its second look, after it was moved once.)" if item.get("attempt", 1) > 1 else ".)"
+        lines.append(line)
+    if movable:
+        reschedule = SI_RESCHEDULE_ALLOWED.format(latest_rerun=latest_text, away_team=away, home_team=home,
+                                                  movable=", ".join(b.capitalize() for b in movable))
+    else:
+        reschedule = SI_RESCHEDULE_NOT_ALLOWED
+    return SI_RERUN_NOTE.format(now=format_et(now), items="\n".join(lines),
+                                fair_line=fair_line_text(record) if record else "none recorded",
+                                reschedule=reschedule)
+
+
+def run_si_rerun_batch(
+    config: dict,
+    client: OddsClient,
+    items: list[dict],
+    label: str,
+    cfbd: CFBDClient | None = None,
+    now: datetime | None = None,
+    model: str = DEFAULT_MODEL,
+    claude_path: str = "",
+    paths: SIPaths | None = None,
+    earlier_pulls: Optional[list[tuple[str, datetime, list[dict]]]] = None,
+    missed: Optional[list[dict]] = None,
+) -> SIReport:
+    """
+    Re-run the deep dive on the deferred bet types that are due (all from one
+    week), side by side, log the picks, and put any moved bet type back on the
+    schedule. The caller sends the email.
+
+    Args:
+        items: The due schedule items (already marked running by reruns.claim_due).
+        label: This re-run's pull timing ('rerun_20261105T2015'), recorded on its picks and game records.
+        earlier_pulls: Our books' boards at the week's earlier checkpoints, for the line movement
+            table (label, when, games), never including Pinnacle; the caller provides them.
+        missed: Items it was too late for (passes; listed in the email).
+    """
+    fixed_now = now
+
+    def clock() -> datetime:
+        return fixed_now or datetime.now(timezone.utc)
+
+    now = clock()
+    paths = paths or default_paths()
+    week, season = (items or missed)[0]["week"], (items or missed)[0]["season"]
+    report = SIReport(week=week, season=season, stage="rerun")
+    missed = list(missed or [])
+    for item in missed:
+        report.passes.append({"game": item["game"], "game_id": item["game_id"], "bet_type": item["bet_type"],
+                              "scan_flagged": None, "reason": item.get("result_note", "Too late for a re-run: a pass.")})
+    if not items:
+        report.notes.insert(0, f"No re-run could be made: {len(missed)} deferred decision(s) ran out of time.")
+        report.sections.append(_deferred_section(missed, "Deferred decisions it was too late for"))
+        log_session(SPORT, week, season, report.passes, report.rejected, paths.picks_dir, notes=report.notes,
+                    sections=report.sections, games=[], stage="rerun")
+        return report
+
+    cfbd = cfbd or CFBDClient(cache_dir=SI_CFBD_CACHE_DIR)
+    calls_before = cfbd.calls_made
+    try:
+        games_now = client.fetch_odds(SPORT, snapshot_dir=paths.snapshots_dir)
+    except Exception as e:
+        raise WeeklyJobError(f"The odds pull for the Self-Improving re-run failed: {e}")
+    snapshot_time = clock()
+    odds_games = {g.get("id"): g for g in games_now}
+
+    rankings = load_rankings(paths.rankings_file)
+    rankings_info = load_rankings_file(paths.rankings_file)
+    ratings = load_ratings(save_dir=paths.ratings_dir)
+    espn_games, espn_warning = load_espn_games(now)
+    if espn_warning:
+        report.notes.append(espn_warning)
+    lessons = load_lessons(week, season, paths.lessons_dir)
+    if lessons is None:
+        raise WeeklyJobError("No lessons and case cards are available for the Self-Improving deep dives.")
+    records = {(g.game_id, g.pull_timing): g for g in get_analyzed_games(SPORT, season, week, paths.db_path)}
+    tuesday_records = {gid: g for (gid, timing), g in records.items() if timing == "standard"}
+    tuesday_snapshot = _tuesday_snapshot(paths, tuesday_records)
+    sunday = load_sunday_snapshot(week, season, paths.sunday_dir)
+
+    by_game: dict[str, list[dict]] = {}
+    for item in items:
+        by_game.setdefault(item["game_id"], []).append(item)
+    to_dive: list[tuple[dict, list[dict]]] = []
+    for game_id, group in by_game.items():
+        game = odds_games.get(game_id)
+        kickoff = kickoff_time(game) if game else None
+        if game is None or (kickoff is not None and now > kickoff - LATEST_BEFORE_KICKOFF):
+            why = ("is no longer in the odds data" if game is None
+                   else f"kicks off {format_et(kickoff)}, less than 90 minutes from now")
+            for item in group:
+                note = f"The game {why}, so the deferred decision was not made: a pass."
+                finish(paths.root, item, status="missed", result="pass", ran_in=label, finished_at=now.isoformat(),
+                       result_note=note)
+                report.passes.append({"game": item["game"], "game_id": game_id, "bet_type": item["bet_type"],
+                                      "scan_flagged": None, "reason": note})
+                missed.append(item)
+        else:
+            to_dive.append((game, group))
+
+    builder = PackBuilder(cfbd, season, week, now)
+    if to_dive:
+        builder.load()
+    effort = config.get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT)
+    tuesday_time = tuesday_snapshot[0]
+
+    def dive(entry: tuple[dict, list[dict]]) -> _Dive:
+        game, group = entry
+        pulls = [
+            ("Sunday noon", sunday["as_of"] if sunday else None, find_same_game(game, sunday["games"]) if sunday else None),
+            ("Tuesday", tuesday_time, find_same_game(game, tuesday_snapshot[1]) if tuesday_snapshot[1] else None),
+        ]
+        for name, when, board in earlier_pulls or []:
+            if (tuesday_time is None or when > tuesday_time) and when < snapshot_time:
+                pulls.append((name, when, find_same_game(game, board)))
+        pulls.append(("Now", snapshot_time, game))
+        movable = [i["bet_type"] for i in group if i.get("attempt", 1) < MAX_ATTEMPTS]
+        record = records.get((game.get("id", ""), group[0].get("deferred_in", "standard"))) or \
+            tuesday_records.get(game.get("id", ""))
+        kickoff = kickoff_time(game)
+        note = rerun_note(group, record, now, format_et(latest_rerun(kickoff)) if kickoff else "90 minutes before kickoff",
+                          movable, game.get("away_team", ""), game.get("home_team", ""))
+        return dive_one(game, week, season, builder, cfbd, pulls, lessons, rankings, paths, "rerun",
+                        model, claude_path, effort, fixed_now, extra_note=note,
+                        only_bet_types={i["bet_type"] for i in group}, pull_timing=label, allow_defer=bool(movable))
+
+    dives: list[_Dive] = []
+    if to_dive:
+        with ThreadPoolExecutor(max_workers=max(1, len(to_dive))) as pool:
+            dives = list(pool.map(dive, to_dive))
+
+    extra_passes: dict[str, list[dict]] = {}
+    moves: list[dict] = []
+    moved_from: dict[str, dict] = {}
+    games_summary = []
+    recorded: list[_Dive] = []
+    for (game, group), d in zip(to_dive, dives):
+        r = d.result
+        game_id = game.get("id", "")
+        report.deep_dived.append(r.label)
+        report.total_turns += r.run.num_turns
+        report.total_cost_usd += r.run.cost_usd
+        if not (r.run.ok and r.run.research_calls > 0):
+            error = r.rejected[0] if r.rejected else "the deep dive failed"
+            for item in group:
+                again = release_failed(paths.root, item, error, clock())
+                report.notes.append(f"{r.label} ({item['bet_type'].capitalize()}): the re-run failed ({error}); "
+                                    + ("it will be tried again at the next quarter hour." if again
+                                       else "it failed twice, so no decision was made (a pass)."))
+            report.rejected += r.rejected
+            continue
+        recorded.append(d)
+        report.picks += r.picks
+        report.rejected += r.rejected
+        report.notes += r.notes
+        passes = list(r.passes)
+        movable = {i["bet_type"] for i in group if i.get("attempt", 1) < MAX_ATTEMPTS}
+        bets = {i["bet_type"] for i in group}
+        kept_moves = []
+        for m in r.deferrals:
+            bet = str(m.get("bet_type", "")).lower()
+            if bet in movable:
+                kept_moves.append(m)
+                moved_from[f"{game_id}:{bet}"] = next(i for i in group if i["bet_type"] == bet)
+            elif bet in bets:
+                report.notes.append(f"{r.label} ({bet.capitalize()}): it was already moved once, so the new deferral "
+                                    f"was treated as a pass.")
+            else:
+                report.notes.append(f"{r.label} ({bet.capitalize()}): a deferral on a bet type that wasn't "
+                                    f"deferred was ignored (decided earlier).")
+        r.deferrals = kept_moves
+        moves += kept_moves
+        decided = {p.bet_type for p in r.picks} | {str(p.get("bet_type", "")).lower() for p in passes} | \
+            {str(m.get("bet_type", "")).lower() for m in kept_moves}
+        for bet in sorted(bets - decided):
+            extra = {"game": r.label, "game_id": game_id, "bet_type": bet, "scan_flagged": None,
+                     "reason": "No final decision was given at the re-run, so it was treated as a pass."}
+            passes.append(extra)
+            extra_passes.setdefault(game_id, []).append(extra)
+        report.passes += passes
+        games_summary.append({"game": r.label, "game_id": game_id, "scan_flagged": None,
+                              "picks": len(r.picks), "passes": len(passes), "deferrals": len(kept_moves)})
+        for item in group:
+            bet = item["bet_type"]
+            if any(p.bet_type == bet for p in r.picks):
+                finish(paths.root, item, status="done", result="pick", ran_in=label, finished_at=clock().isoformat())
+            elif bet in {str(m.get("bet_type", "")).lower() for m in kept_moves}:
+                finish(paths.root, item, status="moved", result="moved", ran_in=label, finished_at=clock().isoformat())
+            else:
+                finish(paths.root, item, status="done", result="pass", ran_in=label, finished_at=clock().isoformat())
+    report.cfbd_calls = cfbd.calls_made - calls_before
+    _record(recorded, report, config, season, week, "rerun", snapshot_time, rankings_info, ratings, espn_games,
+            lessons, model, paths, extra_passes, pull_timing=label)
+    report.deferrals = moves
+    if moves:
+        _schedule(recorded, report, clock(), week, season, paths, attempt=MAX_ATTEMPTS, deferred_in=label,
+                  deferrals=moves, moved_from=moved_from)
+
+    report.notes.insert(0, f"Re-run of {len(items)} deferred decision(s) ({format_et(snapshot_time)}): "
+                           f"{len(report.picks)} pick(s), {len(report.passes)} pass(es)"
+                           + (f", {len(report.deferrals)} moved to a later re-run" if report.deferrals else "") + ".")
+    report.sections.append(_deferred_section(items, "Deferred decisions in this re-run"))
+    if missed:
+        report.sections.append(_deferred_section(missed, "Deferred decisions it was too late for"))
+    still = pending_lines(paths.root, week, season)
+    if still:
+        report.sections.append(("Still scheduled this week", still))
+    report.sections.append(_research_section(dives, report))
+    log_session(SPORT, week, season, report.passes, report.rejected, paths.picks_dir, notes=report.notes,
+                sections=report.sections, games=games_summary, deferrals=report.deferrals, stage="rerun")
+    return report
+
+
+def _deferred_section(items: list[dict], title: str) -> tuple[str, list[str]]:
+    return (title, [
+        f"{i.get('game', '?')} ({i['bet_type'].capitalize()}), due {i.get('rerun_at_text', '?')}: {i.get('reason', '')}"
+        + (f" Waiting for: {i['waiting_for']}." if i.get("waiting_for") else "")
+        + (f" Said it would bet: {i['pick_if']}" if i.get("pick_if") else "")
+        + (" (second look, after a move)" if i.get("attempt", 1) > 1 else "")
+        for i in items
+    ])
 
 
 def _tuesday_snapshot(paths: SIPaths, records: dict[str, AnalyzedGame]) -> tuple[Optional[datetime], list[dict]]:
