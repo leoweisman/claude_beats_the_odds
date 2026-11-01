@@ -4,12 +4,16 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 *Last updated: Sat Oct 31, 2026 (evening).*
 
-## Pending changes, awaiting the operator's OK (as of Sat Oct 31; nothing implemented)
+## Pending changes (as of Sat Oct 31 evening)
 
-Proposed Oct 29 after the variance test ("propose the fix first before you implement"):
-1. **Refined drive rule** (test branch, then master): the cross-checked rule with the refinements tested offline (a TD's "next drive" check, then the previous own drive's end score). Plus a permanent drive-vs-final-score check whose result is listed in the pack's problem notes (recommended: in the email only, not shown to the analyst).
-2. **SP+ national averages:** Option A (recommended): one line in pack section 1 giving CFBD's `nationalAverages` (offense 26.5, defense 25.9) and what the ratings mean. Option B: a computed SP+ projected score in the pack.
-3. **Parser fix:** read FAIR_LINE blocks written as bulleted / bold lists (shared `pick_parser.py`; the Control's results stay identical).
+Done Oct 31 on the test branch `si-totals-test` only (the operator's OK; Option A and the email-only check, as recommended), 636 tests pass, prompt tags unchanged (`38547e24` / `800b0429`; the pack isn't part of the tag):
+1. **Refined drive rule** (`0d7ea63`): adds a previous-drive check and takes a touchdown's extra point from the next drive's start. Weeks 1–8: 7 team-games 1–3 points over the final (was 9), 1 more than 14 short (New Mexico Wk 5, +15; was 3). Teams with negative "points not scored by the offense": 2, both −0.17 (Oregon State, UCF). Plus a **drive-vs-final check** in the picks email's run notes every week (never in the pack).
+2. **SP+ line** (`0d7ea63`): pack section 1 says what SP+ offense, defense and overall mean and gives CFBD's national averages (offense 26.5, defense 25.9).
+3. **Parser fix** (`0c3d3fa`): FAIR_LINE fields written as a markdown list or bold are read. Every saved write-up (79 Control, 93 Self-Improving, 65 test) reads exactly as before, except the one variance-test run it was for.
+
+Not yet in master: the live Week 10 run uses master, so none of 1–3 reaches a real deep dive until the merge (4) or a separate copy to master (the operator's call).
+
+Still awaiting the operator's OK:
 4. **Merge the test branch into master:** C (section 3b, every point counted) and D (OWN_SPREAD / OWN_TOTAL), with 1–3; test prompt `38547e24` / follow-up `800b0429` vs master `2dfa8e1c`. New prompt tag; update CLAUDE.md.
 5. **Deferral timing** (Self-Improving, Week 10 on): the operator's design below, held until after Thursday's follow-up (now passed).
 
