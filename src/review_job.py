@@ -194,8 +194,9 @@ def clv_values(pick: Pick) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# The line path, for the reviewer (our books only: Pinnacle's prices and lines
-# are in the same files and must never reach a review)
+# The line path, for the reviewer (our books' lines and prices; Pinnacle only as
+# the bet's EV against its fair price — its prices and lines are in the same
+# files and must never reach a review)
 # ---------------------------------------------------------------------------
 
 BENCHMARK_BOOKS = {"pinnacle"}
@@ -219,21 +220,29 @@ def _price(value: Optional[float]) -> str:
     return "n/a" if value is None else f"{value:+.0f}"
 
 
+def _ev(value: Optional[float]) -> str:
+    """The bet's EV against Pinnacle's fair price ('NM' when Pinnacle had no two-sided price at the bet's line)."""
+    return "NM" if value is None else format_clv_pct(value)
+
+
 def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
                    checkpoints: dict[str, Optional[dict]], game: Optional[AnalyzedGame] = None) -> str:
     """
     How the market moved through the week, for one pick: at each checkpoint
     before kickoff, the median main line of our New York books, and the bet's
     price at its exact line at its book and as the median of our books, with
-    CLV % against that moment's price. Pinnacle is left out entirely.
+    CLV % against that moment's price, and the bet's EV against Pinnacle's fair
+    price at that moment (added Nov 1, 2026, the operator's choice). Pinnacle's
+    prices and lines never appear.
     """
     books = [b for b in get_bookmakers(config) if b not in BENCHMARK_BOOKS]
     market = {"spread": f"median spread ({pick.selection.rsplit(' ', 1)[0]})", "total": "median total",
               "moneyline": "median moneyline (this side)"}.get(pick.bet_type, "median line")
     lines = [
         f"| Checkpoint | Time (Eastern) | Main line: {market} | {pick.bookmaker} price at {pick.selection} "
-        f"| CLV % at {pick.bookmaker} | Median price at {pick.selection} | CLV % vs median |",
-        "|---|---|---|---|---|---|---|",
+        f"| CLV % at {pick.bookmaker} | Median price at {pick.selection} | CLV % vs median "
+        f"| EV vs Pinnacle fair |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     moment = pick_moment(pick)
     shown = 0
@@ -250,7 +259,8 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
             f"| {_price(row.price_at_book if row else None)} "
             f"| {format_clv_pct(row.clv_pct_same_book if row else None)} "
             f"| {_price(row.consensus_price if row else None)} "
-            f"| {format_clv_pct(row.clv_pct_consensus if row else None)} |")
+            f"| {format_clv_pct(row.clv_pct_consensus if row else None)} "
+            f"| {_ev(row.clv_pct_pinnacle if row else None)} |")
         shown += 1
     if not shown:
         return "No line-path checkpoints were recorded for this pick."
@@ -263,13 +273,21 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
     # The pick record's closing prices are at the closing main line, which may not be the bet's line,
     # so the close row shows only the CLV % (worked out at the bet's line)
     lines.append(f"| Close | {_et(pick.commence_time)} | {close_line} | — "
-                 f"| {format_clv_pct(pick.clv_pct_same_book)} | — | {format_clv_pct(pick.clv_pct_consensus)} |")
+                 f"| {format_clv_pct(pick.clv_pct_same_book)} | — | {format_clv_pct(pick.clv_pct_consensus)} "
+                 f"| {_ev(pick.clv_pct_pinnacle)} |")
     lines += ["", "CLV % at each checkpoint is the bet's price against that moment's price at the same line, "
               "worked out like the closing CLV above. After the pick, positive = the market had moved toward "
               "the bet since it was made. Before the pick, positive = the bet's side cost more then than when "
               "it was bet (the market moved away from it before the pick); negative = a better price had been "
               "available earlier. n/a = no price at the bet's line at that moment. Checkpoints after kickoff "
-              "are left out."]
+              "are left out.",
+              "",
+              "EV vs Pinnacle fair is the bet's price as made against Pinnacle's fair price at that moment, at "
+              "the bet's exact line, worked out like the closing Pinnacle number above: its estimated expected "
+              "value. At the pick it is the edge the bet had when it was made; from the pick to the close, a "
+              "rise means the fair price moved toward the bet and a fall means it moved away. Before the pick, "
+              "higher than at the pick = the fair price favored this side more then (it moved away before the "
+              "pick). NM = Pinnacle had no two-sided price at the bet's line at that moment (common on Sunday)."]
     return "\n".join(lines)
 
 

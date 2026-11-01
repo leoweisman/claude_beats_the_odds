@@ -247,17 +247,21 @@ def test_review_line_path_shows_our_books_at_each_checkpoint_before_kickoff():
                    "fri_9pm": _review_checkpoint(datetime(2026, 10, 4, 1, 0, tzinfo=timezone.utc))}   # after kickoff
     rows = {"tue_pull": lp.PathRow(pick.pick_id, "tue_pull", checkpoints["tue_pull"]["as_of"], "live",
                                    price_at_book=-110, clv_pct_same_book=0.0, consensus_price=-109.0,
-                                   clv_pct_consensus=0.004, books=2)}
+                                   clv_pct_consensus=0.004, books=2, clv_pct_pinnacle=-0.021)}
     text = line_path_text(pick, {"odds_api": {"bookmakers": ["fanduel", "draftkings", "pinnacle"]}}, rows, checkpoints)
-    assert "| Sun noon | Sunday Sep 27, 12:00 PM | 45.5 |" in text
-    assert "| Tue (pick made) | Tuesday Sep 29, 11:00 PM | 43.5 | -110 | +0.0% | -109 | +0.4% |" in text
+    assert "| Sun noon | Sunday Sep 27, 12:00 PM | 45.5 | n/a | n/a | n/a | n/a | NM |" in text   # no stored row
+    assert "| Tue (pick made) | Tuesday Sep 29, 11:00 PM | 43.5 | -110 | +0.0% | -109 | +0.4% | -2.1% |" in text
     assert "Fri 9p" not in text                       # after kickoff
-    assert "| Close | Saturday Oct 3, 3:30 PM | n/a | — | +1.2% | — | n/a |" in text
+    assert "| Close | Saturday Oct 3, 3:30 PM | n/a | — | +1.2% | — | n/a | NM |" in text   # no Pinnacle close
     assert "-115" not in text                          # closing price at the main line, not the bet's line
 
 
 def test_review_line_path_never_shows_pinnacle():
-    """Pinnacle's prices and lines are in the checkpoint files; none may reach a review prompt."""
+    """
+    Pinnacle's prices and lines are in the checkpoint files; none may reach a review prompt.
+    From Nov 1, 2026 (the operator's choice) the bet's EV against Pinnacle's fair price at each
+    checkpoint is shown, an EV figure like the closing Pinnacle number; nothing else of Pinnacle's.
+    """
     from datetime import datetime, timezone
     from src.review_job import build_review_prompt, line_path_text
     pick = make_pick(bet_type="total", selection="Under 43.5", selection_side="under", line=43.5,
@@ -268,9 +272,12 @@ def test_review_line_path_never_shows_pinnacle():
     config = {"odds_api": {"bookmakers": ["fanduel", "draftkings", "pinnacle"]}}
     text = line_path_text(pick, config, rows, checkpoints)
     prompt = build_review_prompt(pick, None, "facts", "analysis", "research", text)
-    for leak in ("-137", "+123", "123", "47.25", "47.2", "+7.8%", "7.77"):
+    for leak in ("-137", "+123", "123", "47.25", "47.2", "7.77"):
         assert leak not in text, leak
-    assert "pinnacle" not in text.lower()
+    assert "| +7.8% |" in text                          # the EV figure, and only that
+    mentions = [line for line in text.splitlines() if "pinnacle" in line.lower()]
+    assert len(mentions) == 2 and "EV vs Pinnacle fair |" in mentions[0]   # the column heading and its note
+    assert mentions[1].startswith("EV vs Pinnacle fair is the bet's price as made against Pinnacle's fair price")
     assert text in prompt and "## How the line moved through the week" in prompt
 
 
