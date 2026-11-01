@@ -41,7 +41,7 @@ from src.rankings import update_rankings
 from src.ratings import load_ratings
 from src.schedule_check import load_espn_games, run_schedule_check, schedule_section
 from src.self_improving.cfbd_tool import mcp_config
-from src.self_improving.data_pack import PackBuilder, fetch_preview, save_pack
+from src.self_improving.data_pack import PackBuilder, drive_check_note, fetch_preview, save_pack
 from src.self_improving.lessons import LessonSet, load_lessons
 from src.self_improving.line_movement import find_same_game, format_line_movement
 from src.self_improving.prompts import TOOL_CAP, build_si_prompt, si_prompt_version
@@ -340,6 +340,8 @@ def run_si_weekly_job(
     builder.load()
     if builder.problems:
         report.notes.append("CFBD data not available for the pack: " + "; ".join(builder.problems))
+    if getattr(builder, "drive_check", None):
+        report.notes.append(drive_check_note(builder.drive_check))
 
     # 6. Deep dive every in-scope game, a few at a time
     cap = max_deep_dives if max_deep_dives is not None else analysis.get("deep_dive_cap", DEFAULT_DEEP_DIVE_CAP)

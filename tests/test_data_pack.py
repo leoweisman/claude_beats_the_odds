@@ -182,3 +182,43 @@ def test_drive_points_are_cross_checked_when_cfbd_scores_are_wrong():
     # No result recorded: the score change, never below 0
     assert drive_points([{"startOffenseScore": 7, "endOffenseScore": 14}]) == [7]
     assert drive_points([{"startOffenseScore": 7, "endOffenseScore": 0}]) == [0]
+
+
+def test_drive_points_use_the_previous_drive_when_the_start_already_counts_the_drive():
+    def drive(n, result, start, end):
+        return {"gameId": 1, "driveNumber": n, "offense": "UNM", "driveResult": result,
+                "startOffenseScore": start, "endOffenseScore": end}
+    drives = [
+        drive(1, "TD", 0, 7),
+        drive(3, "TD", 14, 14),    # start already includes this TD; no later drive: 14 - 7 from the previous drive
+    ]
+    assert drive_points(drives) == [7, 7]
+    # A TD whose own change fits (6) but the next drive's start says 7 (the extra point was good)
+    drives = [drive(1, "TD", 0, 6), drive(3, "PUNT", 7, 7)]
+    assert drive_points(drives) == [7, 0]
+
+
+def test_drive_score_check_flags_drives_over_the_final_and_big_gaps():
+    from src.self_improving.data_pack import drive_check_note, drive_score_check
+    games = [{"id": 1, "week": 1, "homeTeam": "Alpha", "awayTeam": "Beta", "homePoints": 7, "awayPoints": 24}]
+    drives = [
+        {"gameId": 1, "driveNumber": 1, "offense": "Alpha", "driveResult": "TD", "startOffenseScore": 0, "endOffenseScore": 7},
+        {"gameId": 1, "driveNumber": 2, "offense": "Alpha", "driveResult": "FG", "startOffenseScore": 7, "endOffenseScore": 10},
+        {"gameId": 1, "driveNumber": 3, "offense": "Beta", "driveResult": "TD", "startOffenseScore": 0, "endOffenseScore": 7},
+    ]
+    check = drive_score_check(games, drives, {1})
+    assert check["team_games"] == 2
+    assert check["over"] == [("Alpha wk 1", 3)]      # 10 on drives, 7 final
+    assert check["short"] == [("Beta wk 1", 17)]     # 7 on drives, 24 final
+    note = drive_check_note(check)
+    assert "exceed the final score in 1 (by up to 3 pts)" in note and "Beta wk 1 by 17" in note
+
+
+def test_sp_note_gives_the_national_averages():
+    from src.self_improving.data_pack import PackBuilder
+    b = PackBuilder.__new__(PackBuilder)
+    b.sp_averages = (26.486, 25.928)
+    note = b._sp_note()
+    assert "offense 26.5, defense 25.9" in note and "overall = offense - defense + special teams" in note
+    b.sp_averages = (None, None)
+    assert "no national averages" in b._sp_note()
