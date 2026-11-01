@@ -88,3 +88,28 @@ def test_sizing_ladder_is_in_the_prompt_and_est_win_prob_is_read(tmp_path):
     db = tmp_path / "si.db"
     save_pick_extras("p1", "none", "v", db, est_win_prob="54.5% (EV +4.0%)")
     assert get_pick_extras(db)["p1"]["est_win_prob"] == "54.5% (EV +4.0%)"
+
+
+def test_si_prompt_points_totals_at_the_full_scoring_section_and_asks_for_own_numbers():
+    from src.self_improving.prompts import SI_DEEP_DIVE
+    text = " ".join(SI_DEEP_DIVE.split())
+    assert "take each team's scoring level from section 3b" in text
+    assert "OWN_SPREAD: [your own spread before blending toward the market" in text
+    assert "OWN_TOTAL: [your own total before blending toward the market" in text
+
+
+def test_own_numbers_are_read_and_stored(tmp_path):
+    from src.self_improving.records import get_game_extras, parse_own_numbers, save_game_extras
+    text = ("FAIR_LINE\nOWN_SPREAD: Auburn Tigers +6\nOWN_TOTAL: 44.5\nFAIR_SPREAD: Georgia Bulldogs −7\n"
+            "FAIR_TOTAL: 46\nFAIR_WIN_PROB: Georgia Bulldogs 70%\nEND_FAIR_LINE\n")
+    assert parse_own_numbers(text, "Georgia Bulldogs", "Auburn Tigers") == (-6.0, 44.5)
+    assert parse_own_numbers(text.replace("Auburn Tigers +6", "Georgia Bulldogs −8.5"),
+                             "Georgia Bulldogs", "Auburn Tigers") == (-8.5, 44.5)
+    assert parse_own_numbers("FAIR_LINE\nFAIR_TOTAL: 46\nEND_FAIR_LINE", "Georgia Bulldogs", "Auburn Tigers") == (None, None)
+    bold = "**FAIR_LINE**\n- **OWN_SPREAD:** Georgia Bulldogs −2.5\n- **OWN_TOTAL:** 33.0\n- **FAIR_TOTAL:** 35.5\n"
+    assert parse_own_numbers(bold, "Georgia Bulldogs", "Auburn Tigers") == (-2.5, 33.0)
+    db = tmp_path / "si.db"
+    save_game_extras("g1", 2026, 9, "standard", None, "pack.txt", "lessons-x", 3, "now", db,
+                     own_home_spread=-6.0, own_total=44.5)
+    row = get_game_extras(2026, 9, db)[0]
+    assert row["own_home_spread"] == -6.0 and row["own_total"] == 44.5

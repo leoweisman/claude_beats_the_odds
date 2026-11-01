@@ -601,6 +601,23 @@ class FairLine:
 _NUMBER = r"([+-]?\d+(?:\.\d+)?)"
 
 
+def fair_line_field(body: str, name: str) -> str:
+    """
+    One field's value from a FAIR_LINE block ("" if it isn't there).
+
+    Read as written ("FAIR_TOTAL: 51.5") or as a markdown list or bold text
+    ("- **FAIR_TOTAL:** 51.5", "**FAIR_TOTAL**: 51.5"); a Self-Improving run in
+    the Oct 29, 2026 variance test wrote it that way and nothing was read. A
+    typographic minus ("−", U+2212) or en dash ("–") before a number is a minus
+    sign; left as is, "Notre Dame −30" read as +30 (Week 9, 2026 test).
+    """
+    match = re.search(rf"^\s*(?:[-*•]\s+)?\**{name}\**\s*:\s*(.+?)\s*$", body, flags=re.MULTILINE)
+    if not match:
+        return ""
+    value = re.sub(r"[−–]\s*(?=\d)", "-", match.group(1))
+    return value.strip().strip("*").strip()
+
+
 def parse_fair_line(text: str, home_team: str, away_team: str) -> Optional[FairLine]:
     """
     Read the FAIR_LINE block from a deep dive's output.
@@ -630,13 +647,7 @@ def parse_fair_line(text: str, home_team: str, away_team: str) -> Optional[FairL
     fair = FairLine()
 
     def field_text(name: str) -> str:
-        match = re.search(rf"^\s*{name}:\s*(.+?)\s*$", body, flags=re.MULTILINE)
-        if not match:
-            return ""
-        # A typographic minus ("−", U+2212) or en dash ("–") before a number is a
-        # minus sign; left as is, "Notre Dame −30" read as +30 (Week 9, 2026 test)
-        value = re.sub(r"[−–]\s*(?=\d)", "-", match.group(1))
-        return value.strip().strip("*").strip()
+        return fair_line_field(body, name)
 
     # Spread: "<team> -3.5" (or "PK" / "pick'em" for zero)
     spread_text = field_text("FAIR_SPREAD")

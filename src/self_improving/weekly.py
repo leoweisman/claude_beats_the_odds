@@ -41,12 +41,13 @@ from src.rankings import update_rankings
 from src.ratings import load_ratings
 from src.schedule_check import load_espn_games, run_schedule_check, schedule_section
 from src.self_improving.cfbd_tool import mcp_config
-from src.self_improving.data_pack import PackBuilder, fetch_preview, save_pack
+from src.self_improving.data_pack import PackBuilder, drive_check_note, fetch_preview, save_pack
 from src.self_improving.lessons import LessonSet, load_lessons
 from src.self_improving.line_movement import find_same_game, format_line_movement
 from src.self_improving.prompts import TOOL_CAP, build_si_prompt, si_prompt_version
 from src.self_improving.records import (
     parse_market_read,
+    parse_own_numbers,
     parse_pattern_checks,
     parse_pick_lines,
     save_game_extras,
@@ -204,8 +205,11 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
         market = parse_market_read(result.run.text)
         if market is None:
             report.notes.append(f"{result.label}: no MARKET_READ block.")
+        own_spread, own_total = parse_own_numbers(result.run.text, dive.game.get("home_team", ""),
+                                                  dive.game.get("away_team", ""))
         save_game_extras(dive.game.get("id", ""), season, week, pull_timing, market, dive.pack_path,
-                         lessons.version, result.run.cfbd_lookups, now_text, paths.db_path)
+                         lessons.version, result.run.cfbd_lookups, now_text, paths.db_path,
+                         own_home_spread=own_spread, own_total=own_total)
     log_analyzed_games(report.analyzed, paths.db_path)
 
     report.logged = log_picks(report.picks, paths.db_path, paths.picks_dir)
@@ -336,6 +340,8 @@ def run_si_weekly_job(
     builder.load()
     if builder.problems:
         report.notes.append("CFBD data not available for the pack: " + "; ".join(builder.problems))
+    if getattr(builder, "drive_check", None):
+        report.notes.append(drive_check_note(builder.drive_check))
 
     # 6. Deep dive every in-scope game, a few at a time
     cap = max_deep_dives if max_deep_dives is not None else analysis.get("deep_dive_cap", DEFAULT_DEEP_DIVE_CAP)

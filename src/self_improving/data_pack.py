@@ -6,12 +6,18 @@ side by side and every stat ranked among FBS teams (#1 = best; for a
 defense, #1 = the best defense). Contents (agreed with the operator,
 October 2026):
 
-  1. Power ratings: SP+, FPI, CORE, SRS, Elo, talent composite.
+  1. Power ratings: SP+, FPI, CORE, SRS, Elo, talent composite, with what
+     the SP+ numbers mean and this season's SP+ national averages.
   2. Opponent-adjusted efficiency (CFBD's adjusted EPA), offense vs. defense.
   3. Season efficiency we add up ourselves from per-game stats: FBS opponents
      only, garbage time excluded (CFBD's own season totals include FCS games).
      Drive-based figures (points per scoring opportunity, field position,
      pace) also count FBS games only, but include garbage time.
+  3b. Scoring with every point counted (FBS games, garbage time and overtime
+     included): points scored and allowed, game totals, offensive drives,
+     points per drive, and points not scored by the offense (defense, returns,
+     safeties). Added for Week 9, 2026 after the analysts' own totals ran
+     about 2 points under the market (the operator's choice).
   4. Pace and style.
   5. Game log: each game's score, closing spread and total, and the margin
      against each. FCS opponents are listed and marked.
@@ -201,6 +207,121 @@ def aggregate_havoc(havoc_rows: list[dict], keep: set[int]) -> dict[str, dict[st
     return {t: {k: (e / p if p else None) for k, (e, p) in v.items()} for t, v in totals.items()}
 
 
+def drive_points(drives: list[dict]) -> list[int]:
+    """
+    Points the offense scored on each drive, in the same order as `drives`.
+
+    CFBD's start and end scores are wrong on about 2% of drives, in both
+    directions: a touchdown drive "starting" at 0 when the team already had 16,
+    a drive marked TD whose score never changed (sometimes a real touchdown with
+    a stale score, sometimes not a touchdown at all), a start score that already
+    includes the drive's own points, or an end score far too high. So each drive
+    is read four ways: its own score change, its result, the change to where the
+    same offense's next drive starts, and the change from where its previous
+    drive ended. A value "fits" the result when it is 6-8 for a touchdown, 3 for
+    a field goal, and 0 otherwise. In order:
+      1. the score change, if it fits (for a touchdown, unless the next-drive
+         change also fits and differs: the next drive's start is the better
+         check of a touchdown's extra point or two-point try);
+      2. the next-drive change, if it fits;
+      3. the previous-drive change, if it fits;
+      4. a touchdown whose score moved by neither the next drive nor since the
+         previous one counts 0 (not really a touchdown);
+      5. otherwise a touchdown is 7, a field goal 3, and anything else 0.
+    A drive with no recorded result counts its score change, never below 0.
+    Checked against the final scores of every 2026 FBS game through Week 8
+    (Oct 29): 7 team-games 1-3 points over the final, 1 more than 14 short.
+    """
+
+    def fits(result: Any, value: Optional[int]) -> bool:
+        if value is None:
+            return False
+        if result == "TD":
+            return 6 <= value <= 8
+        if result == "FG":
+            return value == 3
+        return value == 0
+
+    points = [0] * len(drives)
+    by_offense: dict[tuple, list[int]] = {}
+    for i, d in enumerate(drives):
+        by_offense.setdefault((d.get("gameId"), d.get("offense")), []).append(i)
+    for indexes in by_offense.values():
+        indexes.sort(key=lambda i: (drives[i].get("driveNumber") is None, drives[i].get("driveNumber") or 0, i))
+        previous_end = 0      # the highest end score of this offense's earlier drives
+        for n, i in enumerate(indexes):
+            d = drives[i]
+            start = d.get("startOffenseScore") or 0
+            end = d.get("endOffenseScore") or 0
+            change = end - start
+            result = d.get("driveResult")
+            if result is None:
+                points[i] = max(change, 0)
+                previous_end = max(previous_end, end)
+                continue
+            following = drives[indexes[n + 1]] if n + 1 < len(indexes) else None
+            to_next = (following.get("startOffenseScore") or 0) - start if following else None
+            from_previous = end - previous_end
+            next_disagrees = result == "TD" and fits(result, to_next) and to_next != change
+            if fits(result, change) and not next_disagrees:
+                points[i] = change
+            elif fits(result, to_next):
+                points[i] = to_next
+            elif fits(result, from_previous):
+                points[i] = from_previous
+            elif result == "TD" and to_next == 0 and from_previous <= 0:
+                points[i] = 0       # marked TD, but the score didn't move at all
+            else:
+                points[i] = {"TD": 7, "FG": 3}.get(result, 0)
+            previous_end = max(previous_end, end)
+    return points
+
+
+def drive_score_check(games: list[dict], drives: list[dict], keep: set[int]) -> dict[str, Any]:
+    """
+    Checks the drive points against final scores, FBS games in `keep` with
+    drive records: for each team-game, the final score minus the points on its
+    own offensive drives (drive_points). Below 0 is impossible (the drives
+    "scored" more than the team did); more than 14 is possible (defensive and
+    return touchdowns) but rare, so worth a look. Shown in the picks email's run
+    notes only, never in the pack (the operator's choice, October 2026).
+    """
+    by_team_game: dict[tuple, int] = {}
+    for d, points in zip(drives, drive_points(drives)):
+        if d.get("gameId") in keep:
+            key = (d.get("gameId"), d.get("offense"))
+            by_team_game[key] = by_team_game.get(key, 0) + points
+    drive_games = {g for g, _ in by_team_game}
+    over: list[tuple[str, int]] = []
+    short: list[tuple[str, int]] = []
+    count = 0
+    for g in games:
+        if g.get("id") not in drive_games or g.get("homePoints") is None or g.get("awayPoints") is None:
+            continue
+        for team, final in ((g.get("homeTeam"), g["homePoints"]), (g.get("awayTeam"), g["awayPoints"])):
+            count += 1
+            gap = final - by_team_game.get((g["id"], team), 0)
+            label = f"{team} wk {g.get('week')}"
+            if gap < 0:
+                over.append((label, -gap))
+            elif gap > 14:
+                short.append((label, gap))
+    return {"team_games": count, "over": over, "short": short}
+
+
+def drive_check_note(check: dict[str, Any]) -> str:
+    """One line for the picks email's run notes."""
+    over, short = check["over"], check["short"]
+    text = (f"Drive-score check (CFBD drive records vs final scores, {check['team_games']} FBS team-games): "
+            f"drive points exceed the final score in {len(over)}")
+    if over:
+        text += f" (by up to {max(x for _, x in over)} pts)"
+    text += f"; more than 14 points short of it in {len(short)}"
+    if short:
+        text += " (" + ", ".join(f"{t} by {x}" for t, x in short[:5]) + ("…" if len(short) > 5 else "") + ")"
+    return text + ". Sections 3 and 3b use these drive points."
+
+
 def aggregate_drives(drives: list[dict], keep: set[int]) -> dict[str, dict[str, Optional[float]]]:
     """
     Drive-based figures per team, FBS games only (garbage time included):
@@ -215,21 +336,20 @@ def aggregate_drives(drives: list[dict], keep: set[int]) -> dict[str, dict[str, 
                                      "start": 0, "drives": 0, "seconds": 0, "plays": 0, "games": 0})
 
     seen_games: dict[str, set] = {}
-    for d in drives:
+    for d, points in zip(drives, drive_points(drives)):
         if d.get("gameId") not in keep:
             continue
         offense, defense = d.get("offense", ""), d.get("defense", "")
         o, df = team(offense), team(defense)
         seen_games.setdefault(offense, set()).add(d.get("gameId"))
-        points = (d.get("endOffenseScore") or 0) - (d.get("startOffenseScore") or 0)
         # 0 yards to goal (a touchdown) is a real value, so check for None rather than falsy
         spots = [v for v in (d.get("startYardsToGoal"), d.get("endYardsToGoal")) if v is not None]
         reached_40 = bool(spots) and min(spots) <= 40
         if reached_40:
             o["opp"] += 1
-            o["opp_pts"] += max(points, 0)
+            o["opp_pts"] += points
             df["opp_allowed"] += 1
-            df["opp_pts_allowed"] += max(points, 0)
+            df["opp_pts_allowed"] += points
         if d.get("startYardsToGoal") is not None:
             o["start"] += 100 - d["startYardsToGoal"]
             o["drives"] += 1
@@ -245,6 +365,55 @@ def aggregate_drives(drives: list[dict], keep: set[int]) -> dict[str, dict[str, 
             "start": a["start"] / a["drives"] if a["drives"] else None,
             "seconds_per_play": a["seconds"] / a["plays"] if a["plays"] else None,
             "plays_per_game": a["plays"] / games if games else None,
+        }
+    return out
+
+
+def aggregate_scoring(games: list[dict], drives: list[dict], keep: set[int]) -> dict[str, dict[str, Optional[float]]]:
+    """
+    Scoring per team with every point counted (FBS games in `keep`, garbage
+    time and overtime included): points scored and allowed per game, the game
+    total, offensive drives per game, points per offensive drive (for and
+    against), and points per game the offense didn't score (defensive and
+    return touchdowns, safeties), worked out as final points minus the points
+    on the team's own offensive drives.
+    """
+    drive_games = {d.get("gameId") for d in drives if d.get("gameId") in keep}
+    acc: dict[str, dict[str, float]] = {}
+
+    def team(name: str) -> dict[str, float]:
+        return acc.setdefault(name, {"games": 0, "pts": 0, "allowed": 0, "drives": 0, "drive_pts": 0,
+                                     "drives_against": 0, "drive_pts_against": 0, "drive_games": 0})
+
+    for g in games:
+        if g.get("id") not in drive_games or g.get("homePoints") is None or g.get("awayPoints") is None:
+            continue
+        for us, them, points, allowed in ((g.get("homeTeam"), g.get("awayTeam"), g["homePoints"], g["awayPoints"]),
+                                          (g.get("awayTeam"), g.get("homeTeam"), g["awayPoints"], g["homePoints"])):
+            t = team(us)
+            t["games"] += 1
+            t["pts"] += points
+            t["allowed"] += allowed
+    for d, points in zip(drives, drive_points(drives)):
+        if d.get("gameId") not in drive_games:
+            continue
+        o, df = team(d.get("offense", "")), team(d.get("defense", ""))
+        o["drives"] += 1
+        o["drive_pts"] += points
+        df["drives_against"] += 1
+        df["drive_pts_against"] += points
+    out = {}
+    for name, a in acc.items():
+        n = a["games"]
+        if not n:
+            continue
+        out[name] = {
+            "pts_pg": a["pts"] / n, "allowed_pg": a["allowed"] / n, "total_pg": (a["pts"] + a["allowed"]) / n,
+            "drives_pg": a["drives"] / n,
+            "ppd": a["drive_pts"] / a["drives"] if a["drives"] else None,
+            "ppd_allowed": a["drive_pts_against"] / a["drives_against"] if a["drives_against"] else None,
+            "nonoffense_pg": (a["pts"] - a["drive_pts"]) / n,
+            "games": n,
         }
     return out
 
@@ -410,6 +579,10 @@ class PackBuilder:
         self.efficiency = aggregate_efficiency(self.game_stats, keep)
         self.havoc = aggregate_havoc(self.havoc_rows, keep)
         self.drive_stats = aggregate_drives(drives, keep)
+        self.scoring = aggregate_scoring(self.games, drives, keep)
+        self.drive_check = drive_score_check(self.games, drives, keep)
+        averages = next((r for r in self.sp if r.get("team") == "nationalAverages"), {})
+        self.sp_averages = (_get(averages, "offense.rating"), _get(averages, "defense.rating"))
         self._build_ranks()
         self._loaded = True
 
@@ -453,6 +626,10 @@ class PackBuilder:
         add("start", {t: d.get("start") for t, d in self.drive_stats.items()}, True)
         add("sec_per_play", {t: d.get("seconds_per_play") for t, d in self.drive_stats.items()}, False)
         add("plays_pg", {t: d.get("plays_per_game") for t, d in self.drive_stats.items()}, True)
+        scoring = getattr(self, "scoring", {})
+        for key, higher in (("pts_pg", True), ("allowed_pg", False), ("total_pg", True), ("drives_pg", True),
+                            ("ppd", True), ("ppd_allowed", False), ("nonoffense_pg", True)):
+            add(key, {t: s.get(key) for t, s in scoring.items()}, higher)
         stat = {}
         for row in self.season_stats:
             stat.setdefault(row.get("team"), {})[row.get("statName")] = row.get("statValue")
@@ -511,6 +688,8 @@ class PackBuilder:
                 self._raw_games_note(away, home),
                 self._matchup_table(away, home, "raw"), "", self._matchup_table(home, away, "raw"),
                 "", self._drive_table(away, home)]
+        out += ["", "== 3b. Scoring: every point counted (FBS games, garbage time and overtime included) ==",
+                self._scoring_table(away, home)]
         out += ["", "== 4. Pace and style ==", self._pace_table(away, home)]
         for team in (away, home):
             rows = game_log_rows(team, self.games, self.lines, self.rank.get("sp", {}), self.fbs)
@@ -541,7 +720,22 @@ class PackBuilder:
             ["CORE overall", "core", "2"], ["CORE offense", "core_off", "2"], ["CORE defense (lower is better)", "core_def", "2"],
             ["SRS", "srs", "1"], ["Elo", "elo", "int"], ["247 talent composite", "talent", "1"],
         ]
-        return _table(["Rating", away, home], [[label, self._cell(k, away, s), self._cell(k, home, s)] for label, k, s in rows])
+        table = _table(["Rating", away, home], [[label, self._cell(k, away, s), self._cell(k, home, s)] for label, k, s in rows])
+        return table + "\n" + self._sp_note()
+
+    def _sp_note(self) -> str:
+        """
+        What the SP+ ratings mean, with this season's national averages from
+        CFBD's nationalAverages row (added Oct 31, 2026, the operator's choice,
+        after the analysts were found assuming 27-28.5 points a team).
+        """
+        offense, defense = getattr(self, "sp_averages", (None, None))
+        text = ("SP+: offense = points per game it would be expected to score against an average FBS defense; "
+                "defense = points per game it would be expected to allow to an average FBS offense (lower is better); "
+                "overall = offense - defense + special teams. Per game, with no adjustment for pace.")
+        if offense is not None and defense is not None:
+            return text + f" This season's national averages (CFBD): offense {offense:.1f}, defense {defense:.1f}."
+        return text + " CFBD gave no national averages this time."
 
     def _matchup_table(self, offense: str, defense: str, kind: str) -> str:
         metrics = [(m[0], m[3]) for m in ADJUSTED_METRICS] if kind == "adj" else [(m[0], m[2]) for m in RAW_METRICS]
@@ -566,6 +760,21 @@ class PackBuilder:
         ]
         return "Drives (FBS games, garbage time included):\n" + _table(
             ["Measure", away, home], [[label, self._cell(k, away, s), self._cell(k, home, s)] for label, k, s in rows])
+
+    def _scoring_table(self, away: str, home: str) -> str:
+        rows = [
+            ["Points scored per game", "pts_pg", "1"],
+            ["Points allowed per game", "allowed_pg", "1"],
+            ["Game total per game, both teams (#1 = highest)", "total_pg", "1"],
+            ["Offensive drives per game (#1 = most)", "drives_pg", "1"],
+            ["Points per offensive drive", "ppd", "2"],
+            ["Points per drive allowed", "ppd_allowed", "2"],
+            ["Points not scored by the offense, per game (defense, returns, safeties)", "nonoffense_pg", "1"],
+        ]
+        games = [f"{t}: {getattr(self, 'scoring', {}).get(t, {}).get('games', 0)} FBS game(s)" for t in (away, home)]
+        return ("Unlike section 3, these count every point, as the total does. Games counted — " + "; ".join(games)
+                + ".\n" + _table(["Measure", away, home],
+                                 [[label, self._cell(k, away, s), self._cell(k, home, s)] for label, k, s in rows]))
 
     def _pace_table(self, away: str, home: str) -> str:
         rows = [

@@ -6,6 +6,8 @@ from src.self_improving.data_pack import (
     aggregate_drives,
     aggregate_efficiency,
     aggregate_havoc,
+    aggregate_scoring,
+    drive_points,
     closing_line,
     fbs_game_ids,
     game_log_rows,
@@ -139,3 +141,84 @@ def test_line_movement_table_marks_a_missing_pull():
     missing = format_line_movement(_odds_game(-4.5, -112, 52.5), [
         ("Sunday noon", None, None), ("Tuesday", tuesday, _odds_game(-4.5, -112, 52.5))])
     assert "No line from: Sunday noon" in missing
+
+
+def test_scoring_counts_every_point():
+    """Final scores, not drive points: a pick-six and overtime count, FCS games don't."""
+    drives = [
+        # Alpha: two TD drives (14) and a field goal (3) = 17 offensive points of its 31
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 0, "endOffenseScore": 7},
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 7, "endOffenseScore": 14},
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 14, "endOffenseScore": 17},
+        {"gameId": 1, "offense": "Alpha", "defense": "Beta", "startOffenseScore": 17, "endOffenseScore": 17},
+        # Beta: 17 on its own drives
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 0, "endOffenseScore": 7},
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 7, "endOffenseScore": 14},
+        {"gameId": 1, "offense": "Beta", "defense": "Alpha", "startOffenseScore": 14, "endOffenseScore": 17},
+        {"gameId": 2, "offense": "Alpha", "defense": "Cupcake State", "startOffenseScore": 0, "endOffenseScore": 70},
+    ]
+    s = aggregate_scoring(GAMES, drives, {1})
+    assert s["Alpha"]["games"] == 1 and s["Alpha"]["pts_pg"] == 31 and s["Alpha"]["allowed_pg"] == 17
+    assert s["Alpha"]["total_pg"] == 48 and s["Alpha"]["drives_pg"] == 4
+    assert s["Alpha"]["ppd"] == 17 / 4 and s["Alpha"]["ppd_allowed"] == 17 / 3
+    assert s["Alpha"]["nonoffense_pg"] == 14                 # 31 final - 17 on its own drives
+    assert s["Beta"]["nonoffense_pg"] == 0
+
+
+def test_drive_points_are_cross_checked_when_cfbd_scores_are_wrong():
+    def drive(n, result, start, end):
+        return {"gameId": 1, "driveNumber": n, "offense": "USC", "defense": "Fresno",
+                "driveResult": result, "startOffenseScore": start, "endOffenseScore": end}
+    drives = [
+        drive(1, "TD", 0, 7),
+        drive(3, "TD", 0, 0),      # marked TD, score never moved, next drive still starts at 0: not a TD
+        drive(5, "TD", 0, 16),     # start score wrong (should be 7): the next drive starts at 14, so 7
+        drive(7, "TD", 14, 14),    # a real TD with a stale end score: the next drive starts at 21
+        drive(9, "INT TD", 21, 28),  # a pick-six scores for the defense, never this offense
+        drive(11, "FG", 21, 24),
+        drive(13, "TD", 24, 40),   # last drive, impossible change: counted as 7
+    ]
+    assert drive_points(drives) == [7, 0, 7, 7, 0, 3, 7]
+    # No result recorded: the score change, never below 0
+    assert drive_points([{"startOffenseScore": 7, "endOffenseScore": 14}]) == [7]
+    assert drive_points([{"startOffenseScore": 7, "endOffenseScore": 0}]) == [0]
+
+
+def test_drive_points_use_the_previous_drive_when_the_start_already_counts_the_drive():
+    def drive(n, result, start, end):
+        return {"gameId": 1, "driveNumber": n, "offense": "UNM", "driveResult": result,
+                "startOffenseScore": start, "endOffenseScore": end}
+    drives = [
+        drive(1, "TD", 0, 7),
+        drive(3, "TD", 14, 14),    # start already includes this TD; no later drive: 14 - 7 from the previous drive
+    ]
+    assert drive_points(drives) == [7, 7]
+    # A TD whose own change fits (6) but the next drive's start says 7 (the extra point was good)
+    drives = [drive(1, "TD", 0, 6), drive(3, "PUNT", 7, 7)]
+    assert drive_points(drives) == [7, 0]
+
+
+def test_drive_score_check_flags_drives_over_the_final_and_big_gaps():
+    from src.self_improving.data_pack import drive_check_note, drive_score_check
+    games = [{"id": 1, "week": 1, "homeTeam": "Alpha", "awayTeam": "Beta", "homePoints": 7, "awayPoints": 24}]
+    drives = [
+        {"gameId": 1, "driveNumber": 1, "offense": "Alpha", "driveResult": "TD", "startOffenseScore": 0, "endOffenseScore": 7},
+        {"gameId": 1, "driveNumber": 2, "offense": "Alpha", "driveResult": "FG", "startOffenseScore": 7, "endOffenseScore": 10},
+        {"gameId": 1, "driveNumber": 3, "offense": "Beta", "driveResult": "TD", "startOffenseScore": 0, "endOffenseScore": 7},
+    ]
+    check = drive_score_check(games, drives, {1})
+    assert check["team_games"] == 2
+    assert check["over"] == [("Alpha wk 1", 3)]      # 10 on drives, 7 final
+    assert check["short"] == [("Beta wk 1", 17)]     # 7 on drives, 24 final
+    note = drive_check_note(check)
+    assert "exceed the final score in 1 (by up to 3 pts)" in note and "Beta wk 1 by 17" in note
+
+
+def test_sp_note_gives_the_national_averages():
+    from src.self_improving.data_pack import PackBuilder
+    b = PackBuilder.__new__(PackBuilder)
+    b.sp_averages = (26.486, 25.928)
+    note = b._sp_note()
+    assert "offense 26.5, defense 25.9" in note and "overall = offense - defense + special teams" in note
+    b.sp_averages = (None, None)
+    assert "no national averages" in b._sp_note()
