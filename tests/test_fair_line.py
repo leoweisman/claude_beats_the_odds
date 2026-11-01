@@ -40,6 +40,14 @@ class TestParseFairLine:
         fair = parse_fair_line(block(spread="Auburn Tigers −3", prob="Auburn Tigers 60%"), HOME, AWAY)
         assert fair.home_spread == 3.0 and not fair.problems
 
+    def test_markdown_list_and_bold_are_read(self):
+        # As a Self-Improving run wrote it in the Oct 29, 2026 variance test (no end marker either)
+        text = ("**FAIR_LINE**\n- **FAIR_SPREAD:** Georgia Bulldogs −7.5\n* **FAIR_TOTAL**: 47.5\n"
+                "- FAIR_WIN_PROB: Georgia Bulldogs 72%\n\n**How the total was built:**\n")
+        fair = parse_fair_line(text, HOME, AWAY)
+        assert (fair.home_spread, fair.total, fair.home_win_pct) == (-7.5, 47.5, 72.0)
+        assert fair.problems == []
+
     def test_pickem(self):
         assert parse_fair_line(block(spread="PK", prob="Georgia Bulldogs 50%"), HOME, AWAY).home_spread == 0.0
 

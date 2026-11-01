@@ -106,6 +106,8 @@ def test_own_numbers_are_read_and_stored(tmp_path):
     assert parse_own_numbers(text.replace("Auburn Tigers +6", "Georgia Bulldogs −8.5"),
                              "Georgia Bulldogs", "Auburn Tigers") == (-8.5, 44.5)
     assert parse_own_numbers("FAIR_LINE\nFAIR_TOTAL: 46\nEND_FAIR_LINE", "Georgia Bulldogs", "Auburn Tigers") == (None, None)
+    bold = "**FAIR_LINE**\n- **OWN_SPREAD:** Georgia Bulldogs −2.5\n- **OWN_TOTAL:** 33.0\n- **FAIR_TOTAL:** 35.5\n"
+    assert parse_own_numbers(bold, "Georgia Bulldogs", "Auburn Tigers") == (-2.5, 33.0)
     db = tmp_path / "si.db"
     save_game_extras("g1", 2026, 9, "standard", None, "pack.txt", "lessons-x", 3, "now", db,
                      own_home_spread=-6.0, own_total=44.5)

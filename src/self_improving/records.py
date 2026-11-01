@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from src.arms import SELF_IMPROVING
+from src.pick_parser import fair_line_field
 from src.team_names import pick_side
 
 
@@ -79,8 +80,7 @@ def parse_own_numbers(text: str, home_team: str, away_team: str) -> tuple[Option
         return None, None
 
     def field(name: str) -> str:
-        match = re.search(rf"^\s*{name}:\s*(.+?)\s*$", block.group(1), flags=re.MULTILINE)
-        return re.sub(r"[−–]\s*(?=\d)", "-", match.group(1)).strip().strip("*").strip() if match else ""
+        return fair_line_field(block.group(1), name)
 
     spread = None
     match = re.match(r"^(.*?)\s*(?:([+-]?\d+(?:\.\d+)?)|(pk|pick'?em|even))$", field("OWN_SPREAD"), flags=re.IGNORECASE)
