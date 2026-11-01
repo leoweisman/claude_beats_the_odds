@@ -5,9 +5,11 @@ Compared with the Control prompt (src/analysis_prompts.py, which never
 changes), it adds: the line movement since Sunday noon, the CFBD data pack,
 the CFBD lookup tool, six fixed steps for forming a view (read the market
 first; line shopping last), lessons and case cards from reviews of earlier
-picks, a MARKET_READ block and a PATTERN_CHECK line on each pick. The
-deferral section and the Thursday follow-up note are the Control's, word for
-word. The approved draft is in data/self_improving/drafts/.
+picks, a MARKET_READ block and a PATTERN_CHECK line on each pick. Until
+Week 9, 2026 the deferral section and the Thursday follow-up note were the
+Control's, word for word; from Week 10 a deferral chooses its own re-run time
+(SI_DEFER_SECTION, SI_RERUN_NOTE; the operator's design, October 2026, see
+reruns.py). The approved draft is in data/self_improving/drafts/.
 
 Changing this text changes its version tag (si-deep-dive-<hash>), so results
 from different versions can be compared rather than mixed.
@@ -15,7 +17,7 @@ from different versions can be compared rather than mixed.
 
 import hashlib
 
-from src.analysis_prompts import CFB_DEFER_SECTION, CFB_FOLLOWUP_NOTE
+from src.analysis_prompts import CFB_FOLLOWUP_NOTE
 
 SI_DEEP_DIVE = """\
 You are a sports betting analyst specializing in college football. Your job is NOT
@@ -274,16 +276,98 @@ caution: if your honest estimate puts a bet at 56%, it is a 1.0u pick.
 # Lookups the deep dive may make with the CFBD tool
 TOOL_CAP = 15
 
+# The Tuesday run's option to defer, from Week 10, 2026: the analyst picks the re-run time
+SI_DEFER_SECTION = """
+### Deferring a decision to a later re-run (rare)
+
+This analysis runs on Tuesday night. You may DEFER a bet type to a re-run of this deep dive
+at a time you choose, but only when specific news expected before that time would decide
+it, and only for one of these:
+- **Player availability:** an injury, suspension, eligibility or depth-chart decision about
+a player who matters to this bet.
+- **Weather** that would significantly affect this bet and is still genuinely uncertain
+(for example a wind or heavy-rain forecast).
+
+General uncertainty, a close call, or wanting to see where the line goes is NOT a reason to
+defer: PICK or PASS.
+
+Choose the re-run time from the news itself: name the specific release you are waiting for
+(for example a conference's official availability report, a coach's scheduled press
+conference, or a forecast update) and when it is due, and choose a time soon after it. You
+may search to find out when it is due; the pack lists when each team's official
+availability reports are due. The time is Eastern, on the hour or at :15, :30 or :45, and no
+later than {latest_rerun} (90 minutes before kickoff); there is no earliest time. Each
+deferred bet type gets its own time. At the re-run you will see the odds at that moment and
+how the line moved since Tuesday, and you may PICK, PASS, or once move the re-run to a later
+time if the news still hasn't come out. A missing or unusable time means a re-run at
+Thursday 9:00 PM ET (or {latest_rerun}, if that is earlier).
+
+A deferral must say exactly what it is waiting for, when to look again, and what it would bet:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: [spread | total | moneyline]
+DEFER: [the specific availability or weather question]
+WAITING_FOR: [the release and when it is due, e.g. "the Big Ten availability report on QB Hank Brown, due Thursday 8:00 PM ET"]
+RERUN_AT: [day, date and Eastern time, e.g. "Thursday Nov 5, 8:15 PM ET"]
+PICK_IF: [the condition and the bet, e.g. "If Brown starts: Iowa Hawkeyes +2.5, play to -115; if not, pass"]
+---
+"""
+
+# Context for a re-run of deferred decisions (from Week 10, 2026)
+SI_RERUN_NOTE = """\
+## Re-run of deferred decision(s)
+
+Earlier this week, this game's deep dive deferred these decisions to now ({now}), waiting
+for specific news:
+{items}
+Its fair line then was: {fair_line}.
+
+Find out whether that news has arrived and what it means, update the rest of your view as
+needed, and give a final PICK or PASS for ONLY the deferred bet type(s) above; the other bet
+types were already decided. The odds above are current ({now}): judge the price on offer
+now, not the earlier one. The line movement table shows our books at each pull this week.
+Still give a FAIR_LINE block first.
+{reschedule}"""
+
+SI_RESCHEDULE_ALLOWED = """
+If the news you are waiting for has not come out yet and is still expected before
+{latest_rerun} (90 minutes before kickoff), you may instead move the re-run of a deferred
+bet type ({movable}) once, to a later time, in the same format as before:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: [the deferred bet type]
+DEFER: [what still hasn't come out]
+WAITING_FOR: [the release and when it is now due]
+RERUN_AT: [a later day, date and Eastern time on :00, :15, :30 or :45, no later than {latest_rerun}]
+PICK_IF: [the condition and the bet]
+---
+
+That later re-run must PICK or PASS. A close call, or wanting to see more line movement, is
+not a reason to move it: PICK or PASS."""
+
+SI_RESCHEDULE_NOT_ALLOWED = """
+This re-run was already moved once, so it can't be moved again: PICK or PASS. If it is still
+unclear, PASS."""
+
 
 def si_prompt_version(stage: str = "main") -> str:
     """
     Version tag for the Self-Improving deep-dive prompt.
 
     Args:
-        stage: 'main' (Tuesday, may defer) or 'followup' (Thursday).
+        stage: 'main' (Tuesday, may defer), 'rerun' (a re-run of deferred
+            decisions, from Week 10, 2026), or 'followup' (the Thursday
+            follow-up, Weeks 6-9, 2026). Weeks before 10 ran 'main' with the
+            Control's deferral section; this tag covers SI_DEFER_SECTION.
     """
-    text = SI_DEEP_DIVE + {"main": CFB_DEFER_SECTION, "followup": CFB_FOLLOWUP_NOTE}.get(stage, "")
-    suffix = {"followup": "-followup"}.get(stage, "")
+    text = SI_DEEP_DIVE + {
+        "main": SI_DEFER_SECTION,
+        "rerun": SI_RERUN_NOTE + SI_RESCHEDULE_ALLOWED + SI_RESCHEDULE_NOT_ALLOWED,
+        "followup": CFB_FOLLOWUP_NOTE,
+    }.get(stage, "")
+    suffix = {"followup": "-followup", "rerun": "-rerun"}.get(stage, "")
     return "si-deep-dive-" + hashlib.sha256(text.encode()).hexdigest()[:8] + suffix
 
 
@@ -305,6 +389,7 @@ def build_si_prompt(
     extra_note: str = "",
     allow_defer: bool = False,
     tool_cap: int = TOOL_CAP,
+    latest_rerun: str = "",
 ) -> str:
     """
     Build the Self-Improving deep-dive prompt for one game.
@@ -324,6 +409,8 @@ def build_si_prompt(
         extra_note: Text for the end of the prompt (the Thursday follow-up note).
         allow_defer: True only in the Tuesday run.
         tool_cap: Lookups allowed with the CFBD tool.
+        latest_rerun: The latest re-run time allowed for this game, for display
+            ('Sat Nov 7, 10:30 AM ET'); used in the deferral section.
     """
     return SI_DEEP_DIVE.format(
         away_team=away_team,
@@ -342,5 +429,7 @@ def build_si_prompt(
         case_cards=case_cards.strip(),
         tool_cap=tool_cap,
         extra_note=f"\n{extra_note}\n" if extra_note else "",
-        defer_section=CFB_DEFER_SECTION.format(away_team=away_team, home_team=home_team) if allow_defer else "",
+        defer_section=SI_DEFER_SECTION.format(away_team=away_team, home_team=home_team,
+                                              latest_rerun=latest_rerun or "90 minutes before kickoff")
+        if allow_defer else "",
     )
