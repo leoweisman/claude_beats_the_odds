@@ -15,7 +15,7 @@ Branch `si-totals-test` merged into master (`5941fa4`); 637 tests pass. **Week 1
 - The worktree `../claude_beats_the_odds_totals_test` is still there (harmless; can be removed).
 - Not yet rehearsed end to end on master (offer a dry run before Tuesday).
 
-**Next: deferral timing** (Self-Improving, Week 10 on; the operator's design below). The operator asked to check in before starting it. So far every deferral, in both arms, has ended in a pass.
+**Next: deferral timing** (Self-Improving, Week 10 on; the operator's design below). The operator asked to check in before starting it. So far every deferral, in both arms, has ended in a pass (Weeks 6–9: Control 9 bet types in 9 games, Self-Improving 7 in 5 games; checked in both databases Oct 31).
 
 Open for later: re-review Weeks 6–8 with the line path before the Week 10 rebuild (Mon Nov 2, 12 PM); Pinnacle-fair EV per checkpoint for reviewers; a 2 AM retry after a short wake (watch item 8); a CFBD data check re-run every few weeks.
 
