@@ -555,6 +555,15 @@ def rebuild_lessons(
     previous_numbered = re.sub(r"^These come from reviews.*?\n\n", "", previous.lessons, count=1, flags=re.DOTALL)
     sources = [f"{SEED_SOURCE}:{i}" if cards.get(i, {}).get("source") == SEED_SOURCE else f"{OWN_SOURCE}:{i}" for i in card_ids]
 
+    if not new_ids and not rebuild_reason.strip() and existing.exists():
+        # Already built for this week (e.g. by hand before the scheduled Monday run) and nothing new
+        # was reviewed since: keep it, rather than replacing it with last week's list carried over
+        report.method = "kept"
+        report.message = (f"Week {week} lessons were already built "
+                          f"({json.loads(existing.read_text()).get('method', 'unknown')}) and nothing new was "
+                          "reviewed since, so they were kept.")
+        report.path = existing
+        return report
     if not new_ids and not rebuild_reason.strip():
         lesson_set = compose(week, season, previous_numbered, cards, card_ids)
         report.path = save_week(lesson_set, previous_numbered, "carried over (no new reviews)", sources, directory)
