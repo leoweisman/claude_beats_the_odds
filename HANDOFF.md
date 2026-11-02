@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the long Oct 25–31 notes on the Week 8 fix-up, the Week 9 tests, the totals investigation and the variance test are in the version before `merge: Self-Improving deferrals choose their own re-run time`).
 
-*Last updated: Sun Nov 1, 2026 (9:30 AM).*
+*Last updated: Mon Nov 2, 2026 (1:45 PM).*
 
 ## Current state
 
@@ -17,10 +17,12 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen; unchanged by all of the above).
   - Self-Improving: Week 9 ran `si-deep-dive-2dfa8e1c` (follow-up `488d1b5d`). **Week 10 runs `si-deep-dive-5f216a3a`** (re-runs `si-deep-dive-e098c291-rerun`) = test-branch `38547e24` (never live) plus the re-run deferral section.
   - Lessons: Week 9 `lessons-df3fbece`; Week 10 is rebuilt Mon Nov 2, 12 PM.
-  - Review prompt: `cfb-review-2df126af` (with the line path) from Week 9's reviews.
+  - Review prompt: `cfb-review-195ce0c6` (line path + EV vs Pinnacle fair) from Nov 1 (Self-Improving Weeks 6–9 re-reviewed; both arms from Week 10). Week 9 Control reviews: `cfb-review-2df126af`.
 - **Models:** `claude-opus-5-5`, 1M window; jobs at xhigh; the Control's scan pinned at medium.
 - **Test worktree removed** Sun Nov 1 (links unlinked first; real data checked unchanged); merged branches `si-totals-test` and `si-reruns` deleted.
-- **Next: reviewer update (the operator's plan, Nov 1).** After the 10:00/10:15 AM Week 9 reviews finish: give reviewers Pinnacle-fair EV at each checkpoint alongside the line path (new review tag); re-review Weeks 6–9 in a test setting (`review_job.py --dry-run`); if the operator likes the results, re-review the real Self-Improving arm and remake its cards (`--retire-cards-week`, operator's OK) before the lessons rebuild.
+- **Reviewer update (the operator's OK, Nov 1):** review prompt `cfb-review-195ce0c6` (EV vs Pinnacle fair at each line-path checkpoint) merged; both arms use it from Week 10. Tested first with `scripts/si_review_test.py` (results in `data/self_improving/review_tests/2026-11-01_cfb-review-195ce0c6/`). The Self-Improving arm's 29 graded Weeks 6–9 picks were re-reviewed under it for real (one review lost to a connection drop was redone; 4 verdicts changed). The 10:15 AM Mon review job emailed them as ordinary "Reviews (more)" (the operator wanted them marked as re-reviews; `review_job.py --email-only --rerun-note` now exists for next time).
+- **Not finished:** the Mon noon rebuild ran before the Weeks 6–8 cards were retired, so Week 10's lessons use new Week 9 cards but old Weeks 6–8 cards. To finish (needs the operator's go-ahead): `si_rebuild_lessons.py --retire-cards-week 6/7/8 --reason ...`, then `si_rebuild_lessons.py --week 10 --rebuild --reason ...` (noon file goes to `lessons/superseded/`). Must be done before Tue 11 PM.
+- **Watch (reviews):** 14 of the 29 new reviews say "checking Pinnacle's fair price" would have changed the decision, which the analyst can't do by design (the lessons builder is told this). Of the 7 picks that were +EV vs Pinnacle fair when placed, 2 closed positive; of the 21 at or below 0, 12 did.
 
 ## Coming up
 
