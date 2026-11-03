@@ -28,12 +28,11 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 | When (ET) | What |
 |---|---|
-| Sun Nov 1, 2:00 / 2:15 AM | Week 9 results, both arms (laptop open and plugged in) |
-| Sun Nov 1, 10:00 / 10:15 AM | Week 9 reviews (first with the line path) |
-| Mon Nov 2, 12:00 PM | Self-Improving lessons rebuild for Week 10. Open beforehand: re-review Weeks 6–8 with the line path? (the operator's call) |
-| Mon Nov 2, afternoon | Dry-run rehearsal of the Week 10 Self-Improving run and a re-run (plan above) |
+| Tue Nov 3, afternoon | Dry-run rehearsal of the Week 10 Self-Improving run (3 games), reviewed with the operator |
 | Tue Nov 3, 11:00 PM | Week 10, both arms (laptop open and plugged in) |
 | From Wed Nov 4 | Self-Improving re-runs at their chosen times; Control follow-up Thu 9 PM if it deferred |
+| Sun Nov 8, 2:00 / 2:15 AM; 10:00 / 10:15 AM | Week 10 results, then reviews (first with `cfb-review-1dbe43b5` for both arms) |
+| This week | Pass reviews stage 1 (numbers only), then the Option B test design |
 
 ## Watch items
 
