@@ -245,7 +245,11 @@ analyst word for word, so write plainly and precisely.
 
 Use exactly the format of the existing cards. Do not mention the result (win, loss, push) or the \
 final score of that pick's game; the verdict and CLV carry the judgment. Never write Pinnacle's \
-prices or lines in a card or lesson; use only the Pinnacle fair CLV % given. Facts about other games \
+prices or lines in a card or lesson; use only the Pinnacle fair CLV % given. The analyst never sees \
+Pinnacle (it isn't available in New York), so "What would have changed the decision" and every lesson \
+must name something the analyst can see or find; if a review says checking Pinnacle or another sharp \
+price would have changed it, restate that as what the analyst could see (for example, that the edge \
+came only from one low-margin book). Facts about other games \
 (for example a team's earlier scores) are fine when the review relies on them. Reasoning: 3-4 \
 sentences. Review finding: the review's main point in 2-4 sentences.
 

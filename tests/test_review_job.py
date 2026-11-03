@@ -201,3 +201,14 @@ def test_pinnacle_reaches_the_review_only_as_its_ev_figure(env):
     prompt = runner.prompts[0]
     assert "**Against Pinnacle's fair price: +14.9%.**" in prompt
     assert "-187" not in prompt and "+163" not in prompt and "0.6321" not in prompt and "63.2" not in prompt
+
+
+def test_reviewer_and_lessons_builder_are_told_the_analyst_never_sees_pinnacle():
+    """From cfb-review-1dbe43b5 (Option A, the operator's choice, Nov 3, 2026): advice must be something the analyst could see."""
+    from src.analysis_prompts import CFB_REVIEW
+    from src.self_improving.lessons import BUILDER_PROMPT
+    review = " ".join(CFB_REVIEW.split())
+    assert "**The analysis never sees Pinnacle.**" in review
+    assert "never a check against Pinnacle or another price it wasn't shown" in review
+    builder = " ".join(BUILDER_PROMPT.split())
+    assert "The analyst never sees Pinnacle (it isn't available in New York)" in builder

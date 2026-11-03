@@ -517,7 +517,13 @@ it was sound. This is an after-action review of the decision, not a second chanc
 flawed analysis; a loss can be a sound bet.
 2. **Only what was knowable before the pick counts as "missed".** You may call information \
 missed only if you can cite a source published BEFORE {pick_time} Eastern that the analysis \
-didn't use or misread. Anything that came out after the pick is news_after_pick, not a miss.
+didn't use or misread. Anything that came out after the pick is news_after_pick, not a miss. \
+**The analysis never sees Pinnacle.** Pinnacle isn't available in New York, so by design the deep \
+dives are shown only our New York books' odds and their movement, never Pinnacle's prices, lines or \
+fair price. The Pinnacle figures below are for you, after the game. So "missed" information, \
+WOULD_HAVE_CHANGED and any advice must name something the analysis could see or find (its odds \
+table, its line movement, its data pack, public news), never a check against Pinnacle or another \
+price it wasn't shown.
 3. **Closing line value is your anchor.** Three measures of this bet's price against the closing \
 market, each at the bet's exact line (positive = better than the close):
    - **At its own book: {clv_book}.** The bet's decimal odds ÷ that book's closing decimal odds, − 1. \
