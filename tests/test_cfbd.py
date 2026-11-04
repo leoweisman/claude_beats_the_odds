@@ -34,6 +34,18 @@ class TestClient:
                 client.games(2026, 5)
         assert KEY not in str(err.value) and "401" in str(err.value) and "rejected" in str(err.value)
 
+    def test_a_reply_that_isnt_json_is_a_cfbd_error_and_the_preview_is_skipped(self, tmp_path):
+        """Nov 3, 2026: an empty /preview reply stopped a whole run; now the pack is built without it."""
+        from src.self_improving.data_pack import fetch_preview
+        client = CFBDClient(KEY, cache_dir=tmp_path)
+        response = MagicMock(headers={}, text="")
+        response.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "", 0)
+        with patch("src.cfbd_client.requests.get", return_value=response):
+            with pytest.raises(CFBDError, match="isn't JSON"):
+                client.games(2026, 5)
+            assert fetch_preview(client, 401) is None
+        assert not list(tmp_path.glob("**/*.json"))                  # nothing cached
+
     def test_missing_key_is_explained(self, tmp_path):
         with pytest.raises(CFBDError, match="CFBD_API_KEY"):
             CFBDClient("", cache_dir=tmp_path).games(2026, 5)

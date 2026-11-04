@@ -89,7 +89,12 @@ class CFBDClient:
         remaining = response.headers.get("x-calllimit-remaining")
         if remaining and remaining.isdigit():
             self.calls_remaining = int(remaining)
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            # Seen Nov 3, 2026: an empty or non-JSON reply to /games/{id}/preview, which used to stop a whole run
+            raise CFBDError(f"CFBD returned a reply that isn't JSON for {path} "
+                            f"({self._redact(response.text[:120])!r}).") from None
         try:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             with open(cache_file, "w") as f:
