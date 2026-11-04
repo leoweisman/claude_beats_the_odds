@@ -410,7 +410,10 @@ def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool
             for row in rows.values():
                 if isinstance(row.as_of, str):
                     row.as_of = datetime.fromisoformat(row.as_of)
-            path_text = (line_path_text(bet.pick, config, rows, checkpoints[week], record) if bet.pick else "")
+            outcome = outcomes.get(bet.pass_id) or {}
+            stand_in = bet.pick.model_copy(update={"clv_pct_consensus": outcome.get("clv_pct_consensus"),
+                                                   "clv_pct_pinnacle": outcome.get("clv_pct_pinnacle")}) if bet.pick else None
+            path_text = line_path_text(stand_in, config, rows, checkpoints[week], record) if stand_in else ""
             sections.append(pass_section(bet, outcomes.get(bet.pass_id), reasons[week].get((game_id, bet.bet_type), ""),
                                          path_text))
         prompt = CFB_PASS_REVIEW.format(
