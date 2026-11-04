@@ -120,3 +120,22 @@ def test_own_numbers_are_read_and_stored(tmp_path):
                      own_home_spread=-6.0, own_total=44.5)
     row = get_game_extras(2026, 9, db)[0]
     assert row["own_home_spread"] == -6.0 and row["own_total"] == 44.5
+
+
+def test_every_pass_states_its_lean_and_such_a_pass_is_still_logged_as_a_pass():
+    """From si-deep-dive-05938496 (the operator's OK, Nov 3, 2026): passes carry LEAN, LEAN_PRICE, LEAN_WIN_PROB, HELD_BACK_BY."""
+    from src.pick_parser import parse_analysis
+    from src.self_improving.records import parse_pattern_checks, parse_pick_lines
+    prompt = build(allow_defer=True, latest_rerun="Sat Oct 10, 2:00 PM ET")
+    for line in ("LEAN: [the side your fair line favors", "LEAN_PRICE:", "LEAN_WIN_PROB:", "HELD_BACK_BY:",
+                 "**Every pass states its lean.**"):
+        assert line in prompt
+    text = ("---\nGAME: Georgia Bulldogs at Alabama Crimson Tide\nBET_TYPE: total\nPASS: Under 47.5 is about +0.6% EV.\n"
+            "LEAN: Under 47.5\nLEAN_PRICE: Novig -104\nLEAN_WIN_PROB: 51.6% (EV +0.6%)\nHELD_BACK_BY: blend toward the market\n---\n"
+            "---\nGAME: Georgia Bulldogs at Alabama Crimson Tide\nBET_TYPE: spread\nPASS: My number matches the market.\n"
+            "LEAN: none\nLEAN_PRICE: none\nLEAN_WIN_PROB: none\nHELD_BACK_BY: my number matches the market\n---\n")
+    result = parse_analysis(text, sport="ncaaf", week=6, season=2026)
+    assert not result.picks and not result.errors
+    assert [(p["bet_type"], p["reason"]) for p in result.passes] == [
+        ("total", "Under 47.5 is about +0.6% EV."), ("spread", "My number matches the market.")]
+    assert parse_pick_lines(text, "EST_WIN_PROB") == {} and parse_pattern_checks(text) == {}

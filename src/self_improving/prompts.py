@@ -247,6 +247,14 @@ If you are PASSING on a bet type, say so explicitly:
 GAME: {away_team} at {home_team}
 BET_TYPE: [spread | total | moneyline]
 PASS: [one sentence explaining why there's no value]
+LEAN: [the side your fair line favors at the market's main number, e.g. "{away_team} +3.5",
+"Under 47.5" or "{home_team} ML"; or "none" if your fair line matches the market]
+LEAN_PRICE: [for that side, the best book and odds in the odds table at that number,
+e.g. "Novig -104"; or "none"]
+LEAN_WIN_PROB: [your estimated chance that side wins and its EV at LEAN_PRICE, e.g.
+"52.1% (EV +0.6%)"; or "none"]
+HELD_BACK_BY: [a few words on what kept the edge under the 1% step, e.g. "my number matches
+the market", "blend toward the market", "injury uncertainty", "lesson 6"]
 ---
 {defer_section}
 ## Important Reminders
@@ -263,6 +271,9 @@ on offer: if you would only bet at a better price, PASS.
 - **Use the full team names** exactly as written in the GAME line.
 - **Don't force picks, and don't skip small edges.** A bet that clears the ladder's 1%
 EV step is a pick at 0.25u or more; one that doesn't is a pass.
+- **Every pass states its lean.** LEAN, LEAN_PRICE, LEAN_WIN_PROB and HELD_BACK_BY are
+filled in on every pass, even a small or empty lean ("none"). They are recorded for later
+review and never change the ladder: a pass is still a bet whose stated EV is under 1%.
 - **This game was not pre-selected.** Every in-scope game gets a deep dive, whether
 or not it looked interesting beforehand, so many games will have no edge.
 Hold a pick to exactly the standard you would if you were shown only a handful of
