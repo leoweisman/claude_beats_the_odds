@@ -13,7 +13,7 @@ from tests.test_pass_outcomes import FakeClient, board, env, record  # noqa: F40
 def block(bet_type, verdict="right_pass", **kw):
     fields = {"CONFIDENCE": "medium", "HELD_BACK_BY": "blend toward the market",
               "HELD_BACK_DETAIL": "It gave the market 80%.", "WOULD_HAVE_CHANGED": "Nothing",
-              "PRE_DECISION_SOURCES": "none", "SUMMARY": "A fine pass."}
+              "PRE_DECISION_SOURCES": "none", "KNOWN_RELEASE": "none", "SUMMARY": "A fine pass."}
     fields.update(kw)
     body = "\n".join(f"{k}: {v}" for k, v in fields.items())
     return f"---\nPASS_REVIEW\nBET_TYPE: {bet_type}\nVERDICT: {verdict}\n{body}\nKEY_EVIDENCE:\n- one\n- two\n---\n"
@@ -27,6 +27,17 @@ def test_parsing_checks_every_pass_has_a_valid_block():
     _, problems = pr.parse_pass_reviews(block("spread", "missed_information"), ["spread"])
     assert problems == ["spread: missed_information needs PRE_DECISION_SOURCES"]
     _, problems = pr.parse_pass_reviews(block("spread", "variance"), ["spread"])
+    assert "not one of the listed verdicts" in problems[0]
+
+
+def test_late_value_is_split_and_a_known_release_is_recorded():
+    """Nov 4, 2026: market_came_to_lean (no news) is told apart from late_news, and KNOWN_RELEASE is asked for."""
+    fields, problems = pr.parse_pass_reviews(block("spread", "market_came_to_lean") +
+                                             block("total", "late_news", KNOWN_RELEASE="Big Ten report, Wed 8 PM"),
+                                             ["spread", "total"])
+    assert not problems and fields["total"]["known_release"] == "Big Ten report, Wed 8 PM"
+    assert "late_value" not in pr.PASS_VERDICTS and "late_value" not in pr.CFB_PASS_REVIEW
+    _, problems = pr.parse_pass_reviews(block("spread", "late_value"), ["spread"])
     assert "not one of the listed verdicts" in problems[0]
 
 

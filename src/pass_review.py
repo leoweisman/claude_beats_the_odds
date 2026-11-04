@@ -52,7 +52,8 @@ PASS_VERDICTS = {
     "right_pass": "No edge worth betting at the price; the close agrees",
     "sound_caution": "The risk that held it back is what the market then priced",
     "missed_value": "A sound read was held back by a reasoning mistake",
-    "late_value": "The lean gained value only from news or moves after the decision",
+    "late_news": "The lean gained value from news published after the decision",
+    "market_came_to_lean": "With no news, the market moved to the analysis's lean: the read was right",
     "missed_information": "Knowable information was missed that would have made it a bet",
     "unclear": "No valid review could be had",
 }
@@ -100,8 +101,15 @@ toward the lean often doesn't cover the price, so a lean the market moved toward
 been a correct pass.
 4. **A pass can be wrong only if a bet was there to be made.** missed_value needs the stand-in to \
 have closed with real value AND a reason, visible to the analysis at the time, why its own read \
-deserved more weight than it gave it. If the value came from news or moves after the decision \
-that it couldn't have known, that is late_value, not a mistake.
+deserved more weight than it gave it. If the value came from news published after the decision \
+that it couldn't have known, that is late_news, not a mistake. If the market moved to the lean with \
+no news behind it, that is market_came_to_lean: the analysis's read was right and the pass left \
+value, whether or not what held it back was a mistake; say what held it back and whether that was \
+reasonable. If both played a part, choose the one that moved the price more.
+6. **Was a known release the deciding news?** Say whether a release the analysis knew was due \
+when it decided (an availability report on its published schedule, a coach's scheduled \
+announcement, an updated forecast) decided where the market went. That shows whether waiting for \
+it, by deferring with a chosen re-run time, could have captured the value.
 5. **Don't build a story from the box score.** The result explains the game, not whether the \
 decision was wrong.
 
@@ -135,7 +143,7 @@ time, would have changed the decision. You may search the web for recaps and for
 ---
 PASS_REVIEW
 BET_TYPE: spread | total | moneyline
-VERDICT: right_pass | sound_caution | missed_value | late_value | missed_information
+VERDICT: right_pass | sound_caution | missed_value | market_came_to_lean | late_news | missed_information
 CONFIDENCE: low | medium | high
 HELD_BACK_BY: number matched the market | blend toward the market | uncertainty (injury, weather, quarterback) | a lesson or case card | edge only from one book's price or margin | waiting for news | same view already bet in this game | other
 HELD_BACK_DETAIL: [one sentence: the specific reason, naming the lesson or card if one was used]
@@ -143,6 +151,7 @@ KEY_EVIDENCE:
 - [2-4 bullets: the specific facts behind the verdict]
 WOULD_HAVE_CHANGED: [one sentence: what, knowable and visible to the analysis, would have made it a bet — or "Nothing"]
 PRE_DECISION_SOURCES: [for missed_information only: each source with its publication date and time, before the decision — otherwise "none"]
+KNOWN_RELEASE: [if a release the analysis knew was due when it decided (an availability report, a scheduled announcement, a forecast update) decided where the market went: what it was and when it came out — otherwise "none"]
 SUMMARY: [2-3 plain-English sentences]
 ---
 
@@ -154,8 +163,12 @@ suspected, the uncertainty it named) is what the market then priced, against the
 - **missed_value**: the stand-in closed with real value, and what held the analysis back was a \
 reasoning mistake it could have avoided with what it had: blending away a sound read, applying a \
 lesson that didn't fit, waiting for certainty it didn't need.
-- **late_value**: the lean gained value only from news or market moves after the decision that \
-couldn't be known then.
+- **market_came_to_lean**: with no news behind it, the market moved to the analysis's lean after \
+the decision and the stand-in closed with value: the read was right and the pass left value. \
+HELD_BACK_DETAIL says what kept it from being a bet; use missed_value instead only if that was a \
+clear reasoning mistake.
+- **late_news**: the lean gained value from news published after the decision that couldn't be \
+known then (if it was a release the analysis knew was due, name it in KNOWN_RELEASE).
 - **missed_information**: something knowable before the decision, that would have produced a \
 lean or a bet, wasn't found or was misread. Requires PRE_DECISION_SOURCES.
 """
@@ -274,7 +287,8 @@ def parse_pass_reviews(text: str, bet_types: list[str]) -> tuple[dict[str, dict]
                   "held_back_by": field("HELD_BACK_BY").lower().strip("[]"),
                   "held_back_detail": field("HELD_BACK_DETAIL", True), "key_evidence": evidence,
                   "would_have_changed": field("WOULD_HAVE_CHANGED", True),
-                  "pre_decision_sources": field("PRE_DECISION_SOURCES", True), "summary": field("SUMMARY", True)}
+                  "pre_decision_sources": field("PRE_DECISION_SOURCES", True), "summary": field("SUMMARY", True),
+                  "known_release": field("KNOWN_RELEASE", True)}
         if bet_type not in bet_types:
             problems.append(f"a PASS_REVIEW block is for '{bet_type or 'no bet type'}', which wasn't one of the passes")
             continue
@@ -297,7 +311,7 @@ CREATE = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT, pass_id TEXT, game_id TEXT, season INTEGER, week INTEGER,
     bet_type TEXT, verdict TEXT, confidence TEXT, held_back_by TEXT, held_back_detail TEXT, key_evidence TEXT,
-    would_have_changed TEXT, pre_decision_sources TEXT, summary TEXT, flags TEXT, prompt_version TEXT,
+    would_have_changed TEXT, pre_decision_sources TEXT, known_release TEXT, summary TEXT, flags TEXT, prompt_version TEXT,
     model_version TEXT, effort_level TEXT, claude_code_version TEXT, research_calls INTEGER, reviewed_at TEXT
 )"""
 
@@ -307,6 +321,8 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute(CREATE)
+    if "known_release" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({TABLE})")}:
+        conn.execute(f"ALTER TABLE {TABLE} ADD COLUMN known_release TEXT")      # added Nov 4, 2026
     return conn
 
 
@@ -348,6 +364,7 @@ class PassReviewReport:
 
 
 def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool = False, model: str = DEFAULT_MODEL,
+                        pass_ids: Optional[set[str]] = None,
                         claude_path: str = "", cfbd: CFBDClient | None = None, db_path: Path | None = None,
                         deep_dives_dir: Path | None = None, picks_dir: Path | None = None,
                         reviews_dir: Path | None = None, save_dir: Path | None = None,
@@ -356,6 +373,7 @@ def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool
     Review every measured pass of the given weeks that hasn't been reviewed yet
     (or all of them with `rerun`), one session per game. A pass is ready once
     the results job has measured it (its row in pass_outcomes).
+    `pass_ids` limits the run to the games holding those passes.
     """
     report = PassReviewReport()
     db_path = db_path or SELF_IMPROVING.db_path
@@ -382,6 +400,8 @@ def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool
             if bet.pass_id not in outcomes or (bet.pass_id in reviewed and not rerun):
                 continue
             by_game.setdefault((week, bet.record.game_id, bet.record.pull_timing), []).append(bet)
+    if pass_ids is not None:        # only games holding one of these passes (all of that game's passes are reviewed)
+        by_game = {k: v for k, v in by_game.items() if any(b.pass_id in pass_ids for b in v)}
     if not by_game:
         report.nothing_to_do = True
         report.message = "No measured passes are waiting for a review."
@@ -442,7 +462,8 @@ def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool
                 verdict="unclear" if bad else f.get("verdict", "unclear"), confidence="" if bad else f.get("confidence", ""),
                 held_back_by=f.get("held_back_by", ""), held_back_detail=f.get("held_back_detail", ""),
                 key_evidence=f.get("key_evidence", []), would_have_changed=f.get("would_have_changed", ""),
-                pre_decision_sources=f.get("pre_decision_sources", ""), summary=f.get("summary", ""),
+                pre_decision_sources=f.get("pre_decision_sources", ""), known_release=f.get("known_release", ""),
+                summary=f.get("summary", ""),
                 flags=[f"Review rejected after a retry: {p}" for p in bad] + ([] if text_path else
                       ["The deep dive's write-up wasn't found; the review used the records only."]),
                 prompt_version=version, model_version=run.model or model, effort_level=run.effort,
