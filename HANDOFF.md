@@ -15,7 +15,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
   - **Not rehearsed end to end yet.** Plan: Monday after the new AP poll, a Self-Improving dry run on a few Week 10 games (`si_weekly_job.py --dry-run --max-deep-dives 3`), then `si_rerun_job.py --dry-run --as-of <a re-run time> --root <that run's temp folder>`. It costs a few odds credits and some usage. It covers the totals changes and the re-run path together.
 - **Version tags:**
   - Control deep dive: `cfb-deep-dive-fe8dd15c` (frozen; unchanged by all of the above).
-  - Self-Improving: Week 9 ran `si-deep-dive-2dfa8e1c` (follow-up `488d1b5d`). **Week 10 runs `si-deep-dive-5f216a3a`** (re-runs `si-deep-dive-e098c291-rerun`) = test-branch `38547e24` (never live) plus the re-run deferral section.
+  - Self-Improving: Week 9 ran `si-deep-dive-2dfa8e1c` (follow-up `488d1b5d`). **Week 10 runs `si-deep-dive-05938496`** (re-runs `si-deep-dive-070b224a-rerun`) = test-branch `38547e24` plus the re-run deferral section plus every pass stating its lean (added Nov 3, 9 PM; 2-game dry run OK). Also fixed Nov 3: a non-JSON CFBD reply (seen on a game preview) no longer stops a whole run.
   - Lessons: Week 9 `lessons-df3fbece`; Week 10 `lessons-529a4979` (38 cards).
   - Review prompt: `cfb-review-1dbe43b5` (both arms from Week 10; Self-Improving Weeks 6–9 re-reviewed under it). Control Weeks 6–9 keep their older reviews (they feed nothing).
 - **Models:** `claude-opus-5-5`, 1M window; jobs at xhigh; the Control's scan pinned at medium.
