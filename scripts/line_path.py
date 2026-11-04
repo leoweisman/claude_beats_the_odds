@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.arms import ARMS
 from src.config_loader import load_config
+from src.pass_outcomes import all_stand_ins
 from src.line_path import (CHECKPOINT_NAMES, PATH_EXPLANATION, arm_db_paths, fill_week, get_path, live_label_for,
                            path_table, screen_bets, screen_summary, split_lines, take_live_checkpoint, update_arm)
 from src.odds_client import OddsClient
@@ -59,9 +60,10 @@ def main() -> int:
             print("\nERROR: --fill, --show and --take need --week.")
             return 1
     if args.take:
-        print(f"\n  {take_live_checkpoint(client, config, args.week, season, args.take, dbs)}")
+        print(f"\n  {take_live_checkpoint(client, config, args.week, season, args.take, dbs, extra=all_stand_ins(args.week, season, config, dbs))}")
     elif args.fill:
-        report = fill_week(client, config, args.week, season, dbs, estimate=args.estimate)
+        report = fill_week(client, config, args.week, season, dbs, estimate=args.estimate,
+                           extra=all_stand_ins(args.week, season, config, dbs))
         for message in report.messages or ["Nothing to buy: the week's line path is complete."]:
             print(f"  {message}")
         what = "would cost about" if args.estimate else "used about"
@@ -76,7 +78,7 @@ def main() -> int:
             return 0
         week, label = due
         try:
-            print(f"\n  {take_live_checkpoint(client, config, week, season, label, dbs)}")
+            print(f"\n  {take_live_checkpoint(client, config, week, season, label, dbs, extra=all_stand_ins(week, season, config, dbs))}")
         except Exception as e:
             logger.exception("Line-path checkpoint failed")
             print(f"\n  The {label} checkpoint was not taken ({e}); the results job will buy it afterwards.")

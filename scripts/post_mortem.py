@@ -61,6 +61,7 @@ from src.notifier import send_email
 from src.odds_client import OddsClient
 from src.arms import CONTROL, get_arm
 from src.line_path import arm_db_paths, email_sections, fill_week, update_arm
+from src.pass_outcomes import all_stand_ins, close_passes, update_pass_path
 from src.grading import format_clv_pct
 from src.pick_logger import get_picks
 from src.results_job import (format_pinnacle, mark_post_mortem_sent, pinnacle_summary, post_mortem_sent,
@@ -138,16 +139,8 @@ def results_sections(week: int, season: int, picks: list, config: dict, db_path)
     return sections + ([lean] if lean else [])
 
 
-def line_path_step(args, config: dict, season: int, client, arm, db_path, results_dir) -> None:
-    """
-    Before grading: make each pending week's line path complete (buying any
-    checkpoint the scheduled pulls missed; the files are shared, so the
-    Self-Improving run 15 minutes later normally buys nothing) and work out
-    this arm's path rows. A dry run only estimates what would be bought.
-    Never stops the results job.
-    """
-    if args.sport != "ncaaf":
-        return
+def pending_weeks(args, season: int, db_path, results_dir) -> list[int]:
+    """The weeks a results run works on: started picks' weeks whose results email isn't out (or --week)."""
     now = datetime.now(timezone.utc)
     weeks = sorted({p.week for p in get_picks(sport=args.sport, season=season, db_path=db_path)
                     if p.commence_time is not None and p.commence_time <= now})
@@ -155,17 +148,57 @@ def line_path_step(args, config: dict, season: int, client, arm, db_path, result
         weeks = [w for w in weeks if w == args.week]
     elif not args.resend:
         weeks = [w for w in weeks if not post_mortem_sent(args.sport, w, season, results_dir)]
+    return weeks
+
+
+def line_path_step(args, config: dict, season: int, client, arm, db_path, results_dir) -> list[int]:
+    """
+    Before grading: make each pending week's line path complete (buying any
+    checkpoint the scheduled pulls missed, and the alternate lines both
+    arms' picks and passes' stand-in bets need; the files are shared, so the
+    Self-Improving run 15 minutes later normally buys nothing) and work out
+    this arm's path rows, for picks and for passes. A dry run only estimates
+    what would be bought. Never stops the results job. Returns the weeks.
+    """
+    if args.sport != "ncaaf":
+        return []
+    now = datetime.now(timezone.utc)
+    weeks = pending_weeks(args, season, db_path, results_dir)
     for week in weeks:
         try:
-            fill = fill_week(client, config, week, season, arm_db_paths(), now=now, estimate=args.dry_run)
+            extra = all_stand_ins(week, season, config, arm_db_paths())
+            fill = fill_week(client, config, week, season, arm_db_paths(), now=now, estimate=args.dry_run,
+                             extra=extra)
             for message in fill.messages:
                 print(f"  Line path, Week {week}: {message}")
             if fill.estimated_credits:
                 print(f"  Line path, Week {week}: {'would use' if args.dry_run else 'used'} about "
                       f"{fill.estimated_credits} credits")
             update_arm(week, season, config, db_path)
+            update_pass_path(week, season, config, db_path)
         except Exception as e:
             logger.warning("Line path for Week %d not completed (%s: %s); the results job carries on.",
+                           week, type(e).__name__, e)
+    return weeks
+
+
+def pass_outcomes_step(args, config: dict, season: int, client, arm, db_path, weeks: list[int]) -> None:
+    """
+    After grading (closing lines and scores are in): what each pass's lean
+    would have been worth (src/pass_outcomes.py), buying any closing alternate
+    lines its stand-in bet needs. A dry run only estimates. Never stops the
+    results job.
+    """
+    for week in weeks:
+        try:
+            report = close_passes(client, config, week, season, db_path, deep_dives_dir=arm.deep_dives_dir,
+                                  estimate=args.dry_run)
+            for message in report.messages:
+                print(f"  Pass outcomes, Week {week}: {message}")
+            if report.stored:
+                print(f"  Pass outcomes, Week {week}: {report.stored} pass(es) measured")
+        except Exception as e:
+            logger.warning("Pass outcomes for Week %d not worked out (%s: %s); the results job carries on.",
                            week, type(e).__name__, e)
 
 
@@ -207,7 +240,7 @@ def main() -> int:
 
     before = {p.pick_id: p for p in get_picks(sport=args.sport, season=season, week=args.week, db_path=db_path)} \
         if args.recheck_clv else {}
-    line_path_step(args, config, season, client, arm, db_path, results_dir)
+    weeks = line_path_step(args, config, season, client, arm, db_path, results_dir)
     try:
         report = run_results_job(
             sport=args.sport,
@@ -233,6 +266,9 @@ def main() -> int:
         if not args.dry_run:
             send_error_email(config, f"{type(e).__name__}: {e}", arm.label, flag)
         return 1
+
+    if args.sport == "ncaaf":
+        pass_outcomes_step(args, config, season, client, arm, db_path, weeks)
 
     if report.backup_path and not args.dry_run:
         print(f"\n  Database backed up to {report.backup_path}")

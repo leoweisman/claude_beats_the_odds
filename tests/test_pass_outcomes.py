@@ -1,0 +1,178 @@
+"""Tests for the pass outcomes: each pass's lean as a stand-in bet, measured like a pick. No API calls."""
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from src import line_path as lp
+from src import pass_outcomes as po
+from src.data_models import AnalyzedGame
+from src.game_log import log_analyzed_games
+
+CONFIG = {"season": {"week_0_start": "2026-08-29"}, "odds_api": {"bookmakers": ["fanduel", "draftkings"]}}
+HOME, AWAY = "Georgia Bulldogs", "Auburn Tigers"
+KICKOFF = datetime(2026, 10, 17, 19, 30, tzinfo=timezone.utc)
+TUESDAY = datetime(2026, 10, 14, 3, 0, tzinfo=timezone.utc)
+
+
+def record(**kw):
+    base = dict(game_id="g1", sport="ncaaf", season=2026, week=7, home_team=HOME, away_team=AWAY,
+                commence_time=KICKOFF, analyzed_at=TUESDAY, market_home_spread=-10.5, fair_home_spread=-11.0,
+                market_total=50.5, fair_total=50.5, market_home_ml=-400, market_away_ml=300, fair_home_win_pct=78,
+                spread_decision="pass", total_decision="pass", moneyline_decision="pass")
+    base.update(kw)
+    return AnalyzedGame(**base)
+
+
+def outcome(name, point, price):
+    return {"name": name, "point": point, "price": price} if point is not None else {"name": name, "price": price}
+
+
+def board(home_spread=-10.5, home_price=-110, novig_home=-104, pinnacle=(-105, -105), total=50.5):
+    def bk(key, spread_price, pin=False):
+        return {"key": key, "markets": [
+            {"key": "spreads", "outcomes": [outcome(HOME, home_spread, spread_price), outcome(AWAY, -home_spread, -110)]},
+            {"key": "totals", "outcomes": [outcome("Over", total, -110), outcome("Under", total, -110)]},
+            {"key": "h2h", "outcomes": [outcome(HOME, None, -400 if not pin else -380), outcome(AWAY, None, 300)]}]}
+    pin = bk("pinnacle", pinnacle[0], pin=True)
+    pin["markets"][0]["outcomes"][1]["price"] = pinnacle[1]
+    return [{"id": "g1", "home_team": HOME, "away_team": AWAY, "commence_time": KICKOFF.isoformat(),
+             "bookmakers": [bk("fanduel", home_price), bk("novig", novig_home), pin]}]
+
+
+@pytest.fixture
+def env(tmp_path):
+    class Env:
+        db = tmp_path / "si.db"
+        dir = tmp_path / "line_path"
+        closing = tmp_path / "closing"
+        dives = tmp_path / "deep_dives"
+        config = {**CONFIG, "odds_api": {"bookmakers": ["fanduel", "novig"]}}
+
+        def checkpoint(self, label="tue_pull", when=TUESDAY, games=None):
+            lp.save_checkpoint(lp._new_checkpoint(7, 2026, label, when, "live", games or board(), []), self.dir)
+
+        def close(self, games):
+            self.closing.mkdir(exist_ok=True)
+            (self.closing / "ncaaf_closing_20261017_1930_x.json").write_text(json.dumps(
+                {"requested": "2026-10-17T19:30:00Z", "bookmakers_requested": ["fanduel", "novig", "pinnacle"],
+                 "games": games}))
+    e = Env()
+    e.closing.mkdir()
+    return e
+
+
+def test_leans_for_each_bet_type():
+    r = record()
+    assert po.lean_of(r, "spread") == (HOME, 0.5)                 # fair -11 vs market -10.5: home
+    assert po.lean_of(r, "total") == "none"
+    side, size = po.lean_of(r, "moneyline")                       # 78% vs no-vig about 76.2%: home
+    assert side == HOME and 1.5 < size < 2.0
+    assert po.lean_of(record(fair_total=None), "total") is None
+    assert po.lean_of(record(fair_total=49.0), "total") == ("Under", 1.5)
+
+
+def test_a_deferred_bet_counts_with_the_run_that_settled_it(env):
+    log_analyzed_games([record(total_decision="defer"),
+                        record(pull_timing="rerun_20261015T2015", total_decision="pass",
+                               spread_decision="", moneyline_decision="")], env.db)
+    passes = po.decided_passes(7, 2026, env.db)
+    assert [(r.pull_timing, bt, d) for r, bt, d in passes] == [
+        ("standard", "moneyline", False), ("standard", "spread", False), ("rerun_20261015T2015", "total", True)]
+
+
+def test_stand_in_is_the_best_ny_price_at_the_main_number(env):
+    log_analyzed_games([record()], env.db)
+    env.checkpoint()
+    bets = {b.bet_type: b for b in po.pass_bets(7, 2026, env.config, env.db, env.dir)}
+    spread = bets["spread"].pick
+    assert spread.selection == f"{HOME} -10.5" and spread.bookmaker == "novig" and spread.odds == -104
+    assert spread.pick_id == "pass:g1:spread:standard" and spread.pull_timing == "standard"
+    assert bets["total"].lean == "none" and bets["total"].pick is None
+    assert bets["moneyline"].pick.selection == f"{HOME} ML"
+    assert "pinnacle" not in {b.pick.bookmaker for b in bets.values() if b.pick}
+
+
+def test_stated_leans_are_read_from_pass_blocks():
+    text = ("---\nGAME: A at B\nBET_TYPE: total\nPASS: no edge.\nLEAN: Under 47.5\nLEAN_PRICE: Novig -104\n"
+            "LEAN_WIN_PROB: 51.6% (EV +0.6%)\nHELD_BACK_BY: blend toward the market\n---\n"
+            "GAME: A at B\nBET_TYPE: spread\nSELECTION: B -3\nEST_WIN_PROB: 55%\n---\n")
+    assert po.parse_stated_leans(text) == {"total": {
+        "lean": "Under 47.5", "lean_price": "Novig -104", "lean_win_prob": "51.6% (EV +0.6%)",
+        "held_back_by": "blend toward the market"}}
+
+
+class FakeClient:
+    def __init__(self, closing_dir, alt_game=None):
+        self.closing_dir, self.alt_game, self.calls = closing_dir, alt_game, []
+
+    def fetch_historical_event_odds(self, sport, event_id, when, markets, bookmakers=None, save_snapshot=True):
+        self.calls.append((event_id, when, markets))
+        (self.closing_dir / f"ncaaf_closing-alt_{event_id}_x.json").write_text(json.dumps(
+            {"markets": markets, "game": self.alt_game}))
+        return {"game": self.alt_game}
+
+
+def test_close_measures_the_stand_ins_and_buys_alternates_only_when_needed(env):
+    log_analyzed_games([record(home_score=31, away_score=17)], env.db)
+    env.checkpoint()
+    env.close(board(pinnacle=(-115, -105)))                       # closed on the same number: no alternates
+    client = FakeClient(env.closing)
+    report = po.close_passes(client, env.config, 7, 2026, env.db, env.dir, env.closing,
+                             now=datetime(2026, 10, 19, tzinfo=timezone.utc))
+    assert client.calls == [] and report.stored == 3
+    rows = {r["bet_type"]: r for r in po.get_outcomes(2026, 7, env.db)}
+    assert rows["spread"]["result"] == "win" and rows["spread"]["clv_pct_pinnacle"] is not None
+    assert rows["total"]["lean"] == "none" and rows["total"]["clv_pct_pinnacle"] is None
+    assert rows["spread"]["ev_at_decision"] is not None
+
+
+def test_close_buys_the_closing_alternates_a_moved_line_needs(env):
+    log_analyzed_games([record(home_score=31, away_score=17)], env.db)
+    env.checkpoint()
+    env.close(board(home_spread=-12.5))                           # the line moved off -10.5
+    alt = {"id": "g1", "bookmakers": [{"key": "pinnacle", "markets": [{"key": "alternate_spreads", "outcomes": [
+        outcome(HOME, -10.5, -150), outcome(AWAY, 10.5, 130)]}]}]}
+    client = FakeClient(env.closing, alt)
+    po.close_passes(client, env.config, 7, 2026, env.db, env.dir, env.closing, now=datetime(2026, 10, 19, tzinfo=timezone.utc))
+    assert client.calls == [("g1", datetime(2026, 10, 17, 19, 30, tzinfo=timezone.utc), ["alternate_spreads"])]
+    spread = {r["bet_type"]: r for r in po.get_outcomes(2026, 7, env.db)}["spread"]
+    assert spread["clv_pct_pinnacle"] is not None and spread["clv_pct_pinnacle"] > 0.1     # the market came to the lean
+    # A second run buys nothing more
+    client2 = FakeClient(env.closing, alt)
+    po.close_passes(client2, env.config, 7, 2026, env.db, env.dir, env.closing, now=datetime(2026, 10, 19, tzinfo=timezone.utc))
+    assert client2.calls == []
+
+
+def test_games_not_played_yet_are_left_for_later(env):
+    log_analyzed_games([record()], env.db)
+    env.checkpoint()
+    report = po.close_passes(FakeClient(env.closing), env.config, 7, 2026, env.db, env.dir, env.closing,
+                             now=datetime(2026, 10, 16, tzinfo=timezone.utc))
+    assert report.stored == 0
+
+
+def test_the_line_path_buys_alternates_for_stand_ins_only_when_asked(env):
+    """With no extra bets, fill_week behaves exactly as before (the Control's numbers can't change)."""
+    log_analyzed_games([record()], env.db)
+    env.checkpoint(games=board(home_spread=-11.5))                # Tuesday main line differs from the record's
+    env.checkpoint("wed_9pm", datetime(2026, 10, 15, 1, 0, tzinfo=timezone.utc), board(home_spread=-12.5))
+
+    class Client:
+        calls = []
+
+        def fetch_historical_odds(self, sport, when, bookmakers=None, save_snapshot=True):      # missing boards
+            return {"timestamp": when.isoformat(), "games": board()}
+
+        def fetch_historical_event_odds(self, sport, event_id, when, markets, bookmakers=None, save_snapshot=True):
+            self.calls.append((event_id, markets))
+            return {"game": None}
+    client = Client()
+    report = lp.fill_week(client, env.config, 7, 2026, [env.db], now=datetime(2026, 10, 19, tzinfo=timezone.utc),
+                          directory=env.dir)
+    assert client.calls == [] and report.alt_markets_bought == 0                     # no picks: nothing bought
+    extra = po.all_stand_ins(7, 2026, env.config, [env.db], env.dir)
+    lp.fill_week(client, env.config, 7, 2026, [env.db], now=datetime(2026, 10, 19, tzinfo=timezone.utc),
+                 directory=env.dir, extra=extra)
+    assert ("g1", ["alternate_spreads"]) in client.calls

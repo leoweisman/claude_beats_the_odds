@@ -328,11 +328,13 @@ def _add_alternates(client, data: dict[str, Any], picks: list[Pick], books: list
 
 def take_live_checkpoint(client, config: dict, week: int, season: int, label: str,
                          db_paths: Iterable[Path | None] = (None,), now: datetime | None = None,
-                         directory: Path | None = None) -> str:
+                         directory: Path | None = None, extra: Iterable[Pick] = ()) -> str:
     """
     Take a checkpoint now: every game at our books plus Pinnacle (3 credits),
     and live alternate lines for the picks already logged that need them
     (1 credit per market). Does nothing if this checkpoint already exists.
+    `extra`: more bets to pull alternates for (the passes' stand-in bets,
+    src/pass_outcomes.py).
 
     Returns:
         A one-line message for the job's log.
@@ -343,7 +345,7 @@ def take_live_checkpoint(client, config: dict, week: int, season: int, label: st
     books = closing_books(get_bookmakers(config))
     games = client.fetch_odds(SPORT, bookmakers=books, save_snapshot=False)
     data = _new_checkpoint(week, season, label, now, "live", games, books)
-    markets = _add_alternates(client, data, week_picks(week, season, db_paths), books, live=True)
+    markets = _add_alternates(client, data, week_picks(week, season, db_paths) + list(extra), books, live=True)
     path = save_checkpoint(data, directory)
     return (f"Line-path checkpoint {label} (Week {week}) taken live: {len(games)} games"
             + (f", alternate lines for {markets} market(s)" if markets else "") + f". Saved to {path.name}.")
@@ -362,7 +364,8 @@ class FillReport:
 
 
 def fill_week(client, config: dict, week: int, season: int, db_paths: Iterable[Path | None],
-              now: datetime | None = None, estimate: bool = False, directory: Path | None = None) -> FillReport:
+              now: datetime | None = None, estimate: bool = False, directory: Path | None = None,
+              extra: Iterable[Pick] = ()) -> FillReport:
     """
     Make the week's line path complete: buy any checkpoint that is missing
     (30 credits each) and any alternate lines the picks still need (10 credits
@@ -371,13 +374,15 @@ def fill_week(client, config: dict, week: int, season: int, db_paths: Iterable[P
 
     Args:
         estimate: Count what would be bought (and the credits) without buying.
+        extra: More bets the alternate lines are bought for (the passes'
+            stand-in bets, src/pass_outcomes.py).
     """
     now = now or datetime.now(timezone.utc)
     db_paths = list(db_paths)
     report = FillReport()
     if week < FIRST_WEEK.get(season, 0):
         return report
-    picks = week_picks(week, season, db_paths)
+    picks = week_picks(week, season, db_paths) + list(extra)
     if not picks:
         return report
     books = closing_books(get_bookmakers(config))
