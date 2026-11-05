@@ -115,6 +115,27 @@ def test_live_checkpoint_pulls_alternates_for_a_moved_line(env):
     assert row.price_at_book == 110 and row.clv_pct_pinnacle is not None
 
 
+def test_a_failed_alternates_request_keeps_the_checkpoint_and_is_bought_later(env):
+    """Wed Nov 4, 2026: an HTTP 502 on one game's alternate lines used to lose the whole live checkpoint."""
+    from src.odds_client import OddsAPIError
+    env.pick()                                                                # Auburn +10.5; the line moves to 9.5
+    alts = {"evt_georgia_auburn": game(book("pinnacle", "alternate_spreads", (-10.5, -125), (10.5, 115)))}
+
+    class Flaky(FakeClient):
+        def fetch_event_odds(self, sport, event_id, markets, bookmakers=None):
+            self.calls.append(("live-alt", event_id, markets))
+            raise OddsAPIError("The-Odds-API returned HTTP 502 ... Internal Server Error")
+    client = Flaky(live=board(away_line=9.5), historical=board(away_line=9.5), alternates=alts)
+    message = lp.take_live_checkpoint(client, CONFIG, 7, 2026, "wed_9pm", [env.db], et(14, 21), env.dir)
+    assert "taken live" in message and "1 game(s)' alternate lines failed" in message
+    saved = lp.load_checkpoint(7, 2026, "wed_9pm", env.dir)
+    assert saved is not None and saved["games"]                               # the board is kept
+    assert "evt_georgia_auburn" not in saved["alt_markets"]                    # not marked as pulled
+    # The results job's fill buys the missing lines afterwards (only that checkpoint's, nothing else twice)
+    lp.fill_week(client, CONFIG, 7, 2026, [env.db], now=et(16, 12), directory=env.dir)
+    assert "alternate_spreads" in lp.load_checkpoint(7, 2026, "wed_9pm", env.dir)["alt_markets"]["evt_georgia_auburn"]
+
+
 def test_fill_buys_missing_past_checkpoints_only(env):
     env.pick()
     client = FakeClient(historical=board(away_line=9.5),

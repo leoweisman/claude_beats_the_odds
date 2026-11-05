@@ -71,7 +71,7 @@ from src.grading import (
     grade_pick,
     needs_alternate_lines,
 )
-from src.odds_client import CLOSING_SNAPSHOTS_DIR
+from src.odds_client import CLOSING_SNAPSHOTS_DIR, OddsAPIError
 from src.pick_logger import get_picks
 from src.results_job import EmailSection, EmailTable, closing_books
 from src.results_scorer import calculate_pnl
@@ -311,14 +311,26 @@ def _needed_alternates(data: dict[str, Any], picks: list[Pick], books: list[str]
 
 
 def _add_alternates(client, data: dict[str, Any], picks: list[Pick], books: list[str], live: bool) -> int:
-    """Pull the alternate lines the picks need into a checkpoint. Returns the number of markets pulled."""
+    """
+    Pull the alternate lines the picks need into a checkpoint. Returns the
+    number of markets pulled. A game whose request fails (e.g. the API's
+    HTTP 502 on Wed Nov 4, 2026, which used to lose the whole checkpoint) is
+    skipped and not marked as pulled, so a later fill buys it; the rest of the
+    checkpoint is kept. The failures are listed in data["alt_failures"].
+    """
     pulled = 0
     for game_id, markets in _needed_alternates(data, picks, books).items():
-        if live:
-            game = client.fetch_event_odds(SPORT, game_id, markets, bookmakers=books)
-        else:
-            game = client.fetch_historical_event_odds(SPORT, game_id, data["as_of"], markets,
-                                                      bookmakers=books, save_snapshot=False).get("game")
+        try:
+            if live:
+                game = client.fetch_event_odds(SPORT, game_id, markets, bookmakers=books)
+            else:
+                game = client.fetch_historical_event_odds(SPORT, game_id, data["as_of"], markets,
+                                                          bookmakers=books, save_snapshot=False).get("game")
+        except OddsAPIError as e:
+            logger.warning("Alternate lines for game %s at %s not pulled (%s); a later fill buys them.",
+                           game_id, data.get("label", "checkpoint"), e)
+            data.setdefault("alt_failures", {})[game_id] = str(e)[:200]
+            continue
         data["alt_markets"].setdefault(game_id, []).extend(markets)   # recorded even if empty: not bought twice
         pulled += len(markets)
         if game:
@@ -347,8 +359,11 @@ def take_live_checkpoint(client, config: dict, week: int, season: int, label: st
     data = _new_checkpoint(week, season, label, now, "live", games, books)
     markets = _add_alternates(client, data, week_picks(week, season, db_paths) + list(extra), books, live=True)
     path = save_checkpoint(data, directory)
+    failed = len(data.get("alt_failures", {}))
     return (f"Line-path checkpoint {label} (Week {week}) taken live: {len(games)} games"
-            + (f", alternate lines for {markets} market(s)" if markets else "") + f". Saved to {path.name}.")
+            + (f", alternate lines for {markets} market(s)" if markets else "")
+            + (f"; {failed} game(s)' alternate lines failed and will be bought by the results job" if failed else "")
+            + f". Saved to {path.name}.")
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +429,11 @@ def fill_week(client, config: dict, week: int, season: int, db_paths: Iterable[P
                 report.messages.append(f"{label}: would buy {count} alternate market(s)")
             continue
         live = data["source"] == "live" and now - data["as_of"] <= _LIVE_ALT_WINDOW
+        data.pop("alt_failures", None)                  # this run's failures only
         markets = _add_alternates(client, data, open_picks, books, live=live)
+        if data.get("alt_failures"):
+            report.messages.append(f"{label}: alternate lines for {len(data['alt_failures'])} game(s) failed; "
+                                   "the next run tries again")
         if markets:
             report.alt_markets_bought += markets
             report.estimated_credits += markets * (1 if live else 10)
