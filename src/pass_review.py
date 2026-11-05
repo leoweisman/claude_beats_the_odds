@@ -151,7 +151,8 @@ KEY_EVIDENCE:
 - [2-4 bullets: the specific facts behind the verdict]
 WOULD_HAVE_CHANGED: [one sentence: what, knowable and visible to the analysis, would have made it a bet — or "Nothing"]
 PRE_DECISION_SOURCES: [for missed_information only: each source with its publication date and time, before the decision — otherwise "none"]
-KNOWN_RELEASE: [if a release the analysis knew was due when it decided (an availability report, a scheduled announcement, a forecast update) decided where the market went: what it was and when it came out — otherwise "none"]
+RELEASE_DECIDED: yes | no  [yes only if a release the analysis knew was due when it decided (an availability report on its published schedule, a scheduled announcement, a forecast update) is what moved the market after the decision; no if nothing moved, the move had no news behind it, or the news wasn't a scheduled release]
+RELEASE: [if yes: what it was and when it came out — otherwise "none"]
 SUMMARY: [2-3 plain-English sentences]
 ---
 
@@ -168,7 +169,7 @@ the decision and the stand-in closed with value: the read was right and the pass
 HELD_BACK_DETAIL says what kept it from being a bet; use missed_value instead only if that was a \
 clear reasoning mistake.
 - **late_news**: the lean gained value from news published after the decision that couldn't be \
-known then (if it was a release the analysis knew was due, name it in KNOWN_RELEASE).
+known then (if it was a release the analysis knew was due, answer RELEASE_DECIDED yes).
 - **missed_information**: something knowable before the decision, that would have produced a \
 lean or a bet, wasn't found or was misread. Requires PRE_DECISION_SOURCES.
 """
@@ -288,7 +289,8 @@ def parse_pass_reviews(text: str, bet_types: list[str]) -> tuple[dict[str, dict]
                   "held_back_detail": field("HELD_BACK_DETAIL", True), "key_evidence": evidence,
                   "would_have_changed": field("WOULD_HAVE_CHANGED", True),
                   "pre_decision_sources": field("PRE_DECISION_SOURCES", True), "summary": field("SUMMARY", True),
-                  "known_release": field("KNOWN_RELEASE", True)}
+                  "release_decided": field("RELEASE_DECIDED").lower().strip("[]").split()[0] if field("RELEASE_DECIDED") else "",
+                  "known_release": field("RELEASE", True)}
         if bet_type not in bet_types:
             problems.append(f"a PASS_REVIEW block is for '{bet_type or 'no bet type'}', which wasn't one of the passes")
             continue
@@ -298,6 +300,8 @@ def parse_pass_reviews(text: str, bet_types: list[str]) -> tuple[dict[str, dict]
             problems.append(f"{bet_type}: CONFIDENCE must be low, medium or high")
         if verdict == "missed_information" and fields["pre_decision_sources"].lower() in ("", "none"):
             problems.append(f"{bet_type}: missed_information needs PRE_DECISION_SOURCES")
+        if fields["release_decided"] not in ("yes", "no"):
+            problems.append(f"{bet_type}: RELEASE_DECIDED must be yes or no")
         if not fields["summary"]:
             problems.append(f"{bet_type}: SUMMARY is missing")
         out[bet_type] = fields
@@ -311,7 +315,8 @@ CREATE = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT, pass_id TEXT, game_id TEXT, season INTEGER, week INTEGER,
     bet_type TEXT, verdict TEXT, confidence TEXT, held_back_by TEXT, held_back_detail TEXT, key_evidence TEXT,
-    would_have_changed TEXT, pre_decision_sources TEXT, known_release TEXT, summary TEXT, flags TEXT, prompt_version TEXT,
+    would_have_changed TEXT, pre_decision_sources TEXT, release_decided TEXT, known_release TEXT, summary TEXT, flags TEXT,
+    prompt_version TEXT,
     model_version TEXT, effort_level TEXT, claude_code_version TEXT, research_calls INTEGER, reviewed_at TEXT
 )"""
 
@@ -321,8 +326,10 @@ def _connect(db_path: Path | None) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute(CREATE)
-    if "known_release" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({TABLE})")}:
-        conn.execute(f"ALTER TABLE {TABLE} ADD COLUMN known_release TEXT")      # added Nov 4, 2026
+    columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({TABLE})")}
+    for name in ("known_release", "release_decided"):                      # added Nov 4-5, 2026
+        if name not in columns:
+            conn.execute(f"ALTER TABLE {TABLE} ADD COLUMN {name} TEXT")
     return conn
 
 
@@ -462,7 +469,8 @@ def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool
                 verdict="unclear" if bad else f.get("verdict", "unclear"), confidence="" if bad else f.get("confidence", ""),
                 held_back_by=f.get("held_back_by", ""), held_back_detail=f.get("held_back_detail", ""),
                 key_evidence=f.get("key_evidence", []), would_have_changed=f.get("would_have_changed", ""),
-                pre_decision_sources=f.get("pre_decision_sources", ""), known_release=f.get("known_release", ""),
+                pre_decision_sources=f.get("pre_decision_sources", ""), release_decided=f.get("release_decided", ""),
+                known_release=f.get("known_release", ""),
                 summary=f.get("summary", ""),
                 flags=[f"Review rejected after a retry: {p}" for p in bad] + ([] if text_path else
                       ["The deep dive's write-up wasn't found; the review used the records only."]),
