@@ -49,6 +49,7 @@ from src.config_loader import load_config
 from src.exports import write_exports
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
+from src.game_log import log_run_note
 from src.pick_logger import DB_PATH, get_latest_session, get_picks
 from src.arms import CONTROL
 from src.game_log import get_analyzed_games
@@ -80,6 +81,8 @@ def parse_args() -> argparse.Namespace:
                              "(to rehearse a scheduled run on another day)")
     parser.add_argument("--retry", action="store_true",
                         help="After a failure: only analyze games with no completed deep dive this week")
+    parser.add_argument("--note", default="",
+                        help="A note about this run (e.g. a delayed start), saved in the run_notes table and shown in the email")
     args = parser.parse_args()
     if args.as_of and not args.dry_run:
         parser.error("--as-of can only be used with --dry-run")
@@ -238,6 +241,9 @@ def main() -> int:
     if credits is not None:
         print(f"  API credits remaining: {credits}")
 
+    if args.note and not args.dry_run:
+        log_run_note(SPORT, report.season, report.week, args.note, db_path)
+
     try:
         send_picks_email(
             picks=get_picks(sport=SPORT, season=report.season, week=report.week, db_path=db_path),
@@ -248,7 +254,7 @@ def main() -> int:
             config=config,
             dry_run=args.dry_run,
             rejected=report.rejected,
-            notes=report.notes,
+            notes=([args.note] if args.note else []) + report.notes,
             sections=report.sections,
             games=report.analyzed,
             deferrals=report.deferrals,

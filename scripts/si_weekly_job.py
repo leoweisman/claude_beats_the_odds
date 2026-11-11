@@ -40,6 +40,7 @@ from src.exports import write_exports
 from src.game_log import get_analyzed_games
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
+from src.game_log import log_run_note
 from src.pick_logger import get_picks
 from src.self_improving.weekly import SIPaths, default_paths, run_si_weekly_job
 from src.weekly_job import SPORT, WeeklyJobError, current_week
@@ -68,6 +69,8 @@ def parse_args() -> argparse.Namespace:
                         help="Only analyze games that have no completed deep dive yet this week (after a failure)")
     parser.add_argument("--send-test-email", action="store_true",
                         help="Dry runs only: send the email for real, subject marked 'REHEARSAL (not logged)'")
+    parser.add_argument("--note", default="",
+                        help="A note about this run (e.g. a delayed start), saved in the run_notes table and shown in the email")
     args = parser.parse_args()
     if args.as_of and not args.dry_run:
         parser.error("--as-of can only be used with --dry-run")
@@ -155,12 +158,16 @@ def main() -> int:
         except Exception as e:
             logger.warning("CSV exports were not updated: %s", e)
 
+    if args.note and not args.dry_run:
+        log_run_note(SPORT, report.season, report.week, args.note, paths.db_path)
+
     try:
         send_picks_email(
             picks=get_picks(sport=SPORT, season=report.season, week=report.week, db_path=paths.db_path),
             passes=report.passes, sport=SPORT, week=report.week, season=report.season, config=config,
             dry_run=args.dry_run and not args.send_test_email, rejected=report.rejected,
-            notes=(["REHEARSAL: these are test picks from a dry run. Nothing was logged."] if args.send_test_email else [])
+            notes=([args.note] if args.note else [])
+            + (["REHEARSAL: these are test picks from a dry run. Nothing was logged."] if args.send_test_email else [])
             + report.notes,
             sections=report.sections, games=report.analyzed, deferrals=report.deferrals, arm_label=LABEL,
             subject_suffix=" — REHEARSAL (not logged)" if args.send_test_email else (" — retry" if args.retry else ""),

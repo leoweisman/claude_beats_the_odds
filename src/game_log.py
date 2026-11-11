@@ -17,7 +17,7 @@ Rules, matching the picks log:
 
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -110,6 +110,23 @@ def get_analyzed_games(
     finally:
         conn.close()
     return [AnalyzedGame(**dict(row)) for row in rows]
+
+
+def log_run_note(sport: str, season: int, week: int, note: str, db_path: Path | None = None) -> None:
+    """
+    Record a note about a weekly run in the arm's run_notes table, e.g. a start
+    delayed by the operator (--note on the weekly jobs; added Nov 10, 2026).
+    Notes are only ever added, never changed.
+    """
+    conn = _connect(db_path)
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS run_notes (sport TEXT, season INTEGER, week INTEGER, note TEXT, "
+                     "logged_at TEXT)")
+        conn.execute("INSERT INTO run_notes VALUES (?, ?, ?, ?, ?)",
+                     (sport, season, week, note, datetime.now(timezone.utc).isoformat()))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def update_game_results(game: AnalyzedGame, db_path: Path | None = None, **fields) -> None:
