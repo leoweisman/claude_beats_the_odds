@@ -51,12 +51,14 @@ logger = logging.getLogger(__name__)
 SPORT = "ncaaf"
 SEED_SOURCE = "control-week-5"     # the operator-approved Week 5 cards
 OWN_SOURCE = "self-improving"
+PASS_SOURCE = "pass"               # pass cards (src/self_improving/pass_lessons.py), from Nov 10, 2026
 
 CARDS_INTRO = (
     "One card per reviewed pick. \"Verdict\" is the reviewer's judgment of the decision, not the outcome. "
     "CLV % is the pick's price against the closing price at the same line: at its book / median across books / "
     "Pinnacle fair — the last is the bet's estimated expected value against Pinnacle's closing price with its "
-    "margin removed (0 = break-even; NM = no Pinnacle price). Week 5 cards show only the first two."
+    "margin removed (0 = break-even; NM = no Pinnacle price). Week 5 cards show only the first two. "
+    "Cards marked PASS are bets you passed on: their value is what a bet on your lean would have been worth at the close."
 )
 LESSONS_TAIL = (
     "They describe patterns from past picks, both what has gone wrong and what has worked, to check your "
@@ -124,7 +126,12 @@ def retire_cards(week: int, reason: str, directory: Path | None = None) -> list[
 
 def lessons_intro(cards: dict[str, dict], card_ids: list[str]) -> str:
     seed = sum(1 for i in card_ids if cards.get(i, {}).get("source") == SEED_SOURCE)
-    own = len(card_ids) - seed
+    passes = sum(1 for i in card_ids if cards.get(i, {}).get("source") == PASS_SOURCE)
+    own = len(card_ids) - seed - passes
+    if passes:
+        return (f"These come from reviews of past picks and passes ({len(card_ids)} so far: {seed} by an earlier "
+                f"version of this process, {own} of your own earlier picks, {passes} of your own earlier passes). "
+                f"{LESSONS_TAIL}")
     if own == 0:
         where = f"by an earlier version of this process ({seed} picks so far)"
     else:
@@ -241,7 +248,7 @@ You maintain the lessons list and case cards that a college football betting ana
 making picks. They come from after-action reviews of earlier picks. Your output is shown to the \
 analyst word for word, so write plainly and precisely.
 
-## Task 1 — write a case card for each NEW reviewed pick below
+## Task 1 — write a case card for each NEW reviewed pick and pass below
 
 Use exactly the format of the existing cards. Do not mention the result (win, loss, push) or the \
 final score of that pick's game; the verdict and CLV carry the judgment. Never write Pinnacle's \
@@ -253,7 +260,19 @@ came only from one low-margin book). Facts about other games \
 (for example a team's earlier scores) are fine when the review relies on them. Reasoning: 3-4 \
 sentences. Review finding: the review's main point in 2-4 sentences.
 
-Format for each new card:
+A PASS card describes a bet the analyst passed on. Use this format for it (the id is the PASS ID given):
+
+CARD: <pass id>
+### <Away> at <Home> — PASS on the <bet type> (leaned <side>, or "no lean")
+- **Its reason:** ...
+- **Pass verdict:** <verdict> — <plain meaning> (<review confidence> confidence).
+- **What held it back:** ...
+- **Review finding:** ...
+- **What would have changed the decision:** ...
+- **Value of the lean (Pinnacle fair):** <at the close, or "no lean">
+END_CARD
+
+Format for each new pick card:
 
 CARD: <pick id>
 ### <Away> at <Home> — <selection> (<book> <odds>), <units>u, <confidence>
@@ -281,12 +300,15 @@ fair CLV % on the cards; the analyst cannot see Pinnacle, so never tell them to 
 exchange they can see as the fair price. Never tell the analyst which side to take. Merge lessons that \
 say the same thing; drop one that no card supports any more.
 
-Passes are evidence too. The last section below shows, for every bet the analyst decided in earlier \
-weeks, picks and passes alike, whether the closing line moved toward the analysis's fair line (its \
-number after blending toward the market) from the market it analyzed. When the close often moved \
-toward the fair line on games the analyst passed, the caution behind those passes cost value. So any \
-lesson that recommends caution (passing, shrinking toward the market, waiting for news) must say how \
-the passes have closed, with counts, next to how the picks closed. A habit becomes advice only when \
+Passes are evidence too, and they are most of what the analyst decides. The last section below shows \
+what a bet on each earlier pass's lean would have been worth at the close against Pinnacle's fair price, \
+next to the picks' own closing value, and what the pass reviews found (each pass's verdict and what held \
+it back). Judge passes by that value, not by direction: the close moving toward the analysis's number \
+is not by itself evidence that a pass cost value, because half a point often doesn't cover the price. \
+Any lesson that recommends caution (passing, shrinking toward the market, waiting for news) must give \
+the pass numbers next to the picks' (value at the close, and the pass-review verdicts with counts), and \
+any lesson about passes must be balanced the same way as the others: where passing was right, and where \
+it left value. A habit becomes advice only when \
 the record supports it: the picks or passes that followed it closed better than those that didn't, \
 with counts both ways. If the record doesn't show that, describe it as a habit that hasn't yet shown \
 an effect. Never set a number for how far to blend toward the market, nor any other fixed weight, cut \
@@ -310,11 +332,11 @@ END_LESSONS
 
 {existing_cards}
 
-## New reviewed picks (write a card for each)
+## New reviewed picks and passes (write a card for each)
 
 {new_material}
 
-## How the market closed on every bet analyzed, picks and passes
+## How the passes did, and what their reviews found
 
 {market_outcomes}
 """
@@ -574,14 +596,21 @@ def rebuild_lessons(
         report.method, report.message = "carried over", "No new reviews: last week's lessons and cards carried over."
         return report
 
-    total = len(card_ids) + len(new_ids)
+    # Pass cards (from Nov 10, 2026): chosen by fixed rules, written by the builder like the pick cards
+    from src.self_improving.pass_lessons import (mechanical_pass_card, pass_findings, pass_material,
+                                                 select_pass_cards)
+    games = {g.game_id: f"{g.away_team} at {g.home_team}" for g in get_analyzed_games(SPORT, season, db_path=db_path)}
+    pass_rows = {r["pass_id"]: r for r in select_pass_cards(cards, week, season, db_path)}
+    new_pass_ids = list(pass_rows)
+    total = len(card_ids) + len(new_ids) + len(new_pass_ids)
+    material = ([review_material(picks[i], reviews[i]) for i in new_ids]
+                + [pass_material(pass_rows[i], games.get(pass_rows[i]["game_id"], "")) for i in new_pass_ids])
     prompt = BUILDER_PROMPT.format(
         total=total,
         previous_lessons=previous_numbered,
         existing_cards="\n\n".join(cards[i]["card"] for i in card_ids),
-        new_material="\n\n".join(review_material(picks[i], reviews[i]) for i in new_ids)
-        or "None: every reviewed pick already has a card.",
-        market_outcomes=market_outcomes(week, season, db_path),
+        new_material="\n\n".join(material) or "None: every reviewed pick and pass already has a card.",
+        market_outcomes=pass_findings(week, season, db_path),
     )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     folder = save_dir or ((directory or SI_LESSONS_DIR) / "sessions")
@@ -597,11 +626,11 @@ def rebuild_lessons(
         if not run.ok:
             problems = [f"the session failed ({run.error})"]
             continue
-        new_cards, numbered, problems = parse_builder_output(run.text, new_ids, total)
+        new_cards, numbered, problems = parse_builder_output(run.text, new_ids + new_pass_ids, total)
         if problems and run.all_text != run.text:
             # The answer hit the output limit and was continued in a second
             # message (Week 9, 2026 rebuild): read it whole
-            new_cards, numbered, problems = parse_builder_output(run.all_text, new_ids, total)
+            new_cards, numbered, problems = parse_builder_output(run.all_text, new_ids + new_pass_ids, total)
         if not problems:
             break
 
@@ -615,6 +644,9 @@ def rebuild_lessons(
         report.problems = problems
         for i in new_ids:
             cards[i] = {"week": picks[i].week, "source": OWN_SOURCE, "card": mechanical_card(picks[i], reviews[i])}
+        for i in new_pass_ids:
+            cards[i] = {"week": pass_rows[i]["week"], "source": PASS_SOURCE,
+                        "card": mechanical_pass_card(pass_rows[i], games.get(pass_rows[i]["game_id"], ""))}
         numbered = previous_numbered
         note = (f"The lessons rebuild for Week {week} failed ({'; '.join(problems)}), so last week's lessons "
                 f"list was kept and the {len(new_ids)} new card(s) were made straight from the reviews.")
@@ -622,11 +654,13 @@ def rebuild_lessons(
     else:
         for i in new_ids:
             cards[i] = {"week": picks[i].week, "source": OWN_SOURCE, "card": new_cards[i]}
+        for i in new_pass_ids:
+            cards[i] = {"week": pass_rows[i]["week"], "source": PASS_SOURCE, "card": new_cards[i]}
         note = ""
         report.method = "rebuilt"
     save_cards(cards, directory)
-    all_ids = card_ids + new_ids
-    sources += [f"{OWN_SOURCE}:{i}" for i in new_ids]
+    all_ids = card_ids + new_ids + new_pass_ids
+    sources += [f"{OWN_SOURCE}:{i}" for i in new_ids] + [f"{PASS_SOURCE}:{i}" for i in new_pass_ids]
     lesson_set = compose(week, season, numbered, cards, all_ids, note)
     if rebuild_reason.strip() and existing.exists():
         old_version = json.loads(existing.read_text()).get("version", "unknown")
@@ -636,7 +670,8 @@ def rebuild_lessons(
         report.method = "rebuilt again"
     report.path = save_week(lesson_set, numbered, report.method, sources, directory,
                             rebuild_reason=rebuild_reason.strip())
-    report.new_cards = len(new_ids)
-    report.message = (f"Week {week} lessons {report.method}: {len(new_ids)} new card(s), {len(all_ids)} in total."
+    report.new_cards = len(new_ids) + len(new_pass_ids)
+    report.message = (f"Week {week} lessons {report.method}: {len(new_ids)} new card(s)"
+                      + (f" and {len(new_pass_ids)} pass card(s)" if new_pass_ids else "") + f", {len(all_ids)} in total."
                       + (f" {note}" if note else ""))
     return report

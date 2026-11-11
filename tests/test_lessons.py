@@ -295,8 +295,10 @@ def test_builder_gets_the_market_outcomes_and_the_new_rules(seeded):
                return_value=ClaudeRun(ok=True, text=builder_answer(["own-1"], 2))) as claude:
         L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
     prompt = " ".join(claude.call_args.args[0].split())
-    assert "## How the market closed on every bet analyzed, picks and passes" in prompt
-    assert "Auburn Tigers at Georgia Bulldogs, spread (passed)" in prompt
+    # From Nov 10, 2026 the passes are judged by value at the close and their reviews, not points of movement
+    assert "## How the passes did, and what their reviews found" in prompt
+    assert "Judge passes by that value, not by direction" in prompt
+    assert "Auburn Tigers at Georgia Bulldogs, spread (passed)" not in prompt
     assert "Never set a number for how far to blend toward the market" in prompt
     assert "A habit becomes advice only when the record supports it" in prompt
 
@@ -315,7 +317,7 @@ def test_rebuild_again_supersedes_the_old_file_and_keeps_it_on_failure(seeded):
     again = "LESSONS\n**1. Rewritten lesson.** (2 of 2)\nText.\nEND_LESSONS\n"
     with patch("src.self_improving.lessons.run_claude", return_value=ClaudeRun(ok=True, text=again)) as claude:
         report = L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s", rebuild_reason="test")
-    assert "None: every reviewed pick already has a card." in claude.call_args.args[0]
+    assert "None: every reviewed pick and pass already has a card." in claude.call_args.args[0]
     assert report.method == "rebuilt again"
     assert (folder / "superseded" / f"ncaaf_2026_week_7_{old}.json").exists()
     saved = json.loads((folder / "ncaaf_2026_week_7.json").read_text())
