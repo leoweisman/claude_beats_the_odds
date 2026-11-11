@@ -402,7 +402,9 @@ def parse_builder_output(text: str, new_ids: list[str], total: int) -> tuple[dic
     if not lessons:
         problems.append("no LESSONS block")
     else:
-        counts = re.findall(r"\((\d+) of (\d+)\)", lessons)
+        # Only each lesson's own count, right after its bold title; the text may quote other "(n of m)" figures,
+        # e.g. from the pass section (the first Nov 10, 2026 rebuild was rejected for that)
+        counts = re.findall(r"^\*\*\d+\..*?\*\*\s*\((\d+) of (\d+)\)", lessons, re.MULTILINE)
         if not counts:
             problems.append("the lessons have no counts")
         elif any(int(of) != total or int(n) > total for n, of in counts):

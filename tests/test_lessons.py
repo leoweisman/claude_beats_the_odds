@@ -342,3 +342,13 @@ def test_si_prompt_opens_with_the_line_as_a_benchmark():
     assert "the line is a strong estimate and your benchmark" in text
     assert "make your own estimate from specific evidence and compare it with the price on offer" in text
     assert "starting assumption is that the line is roughly right" not in text
+
+
+def test_only_each_lessons_own_count_is_checked():
+    """Lesson text may quote other "(n of m)" figures (Nov 10, 2026: "(17 of 57 positive)" was taken for a count)."""
+    text = ("LESSONS\n**1. A lesson.** (2 of 3)\nPasses closed positive (17 of 57) and picks (5 of 9).\n"
+            "**2. Another.** (1 of 3)\nText.\nEND_LESSONS\n")
+    _, lessons, problems = L.parse_builder_output(text, [], 3)
+    assert not problems and "(17 of 57)" in lessons
+    _, _, problems = L.parse_builder_output(text.replace("(1 of 3)", "(1 of 4)"), [], 3)
+    assert problems == ["lesson counts must be out of 3"]
