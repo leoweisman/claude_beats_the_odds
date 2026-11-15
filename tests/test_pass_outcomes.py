@@ -182,7 +182,7 @@ def test_the_line_path_buys_alternates_for_stand_ins_only_when_asked(env):
 def test_a_delayed_game_is_measured_at_its_real_kickoff(env, monkeypatch):
     """Nov 13, 2026 ground stop: the close is the snapshot at ESPN's (later) kickoff, not the listed one."""
     real = datetime(2026, 10, 17, 23, 0, tzinfo=timezone.utc)                       # 3.5 hours late
-    monkeypatch.setattr("src.schedule_check.espn_kickoff_corrections", lambda games, fetch_day=None: ({"g1": real}, ""))
+    monkeypatch.setattr("src.pass_outcomes.espn_kickoff_corrections", lambda games, fetch_day=None: ({"g1": real}, ""))
     log_analyzed_games([record(home_score=31, away_score=17)], env.db)
     env.checkpoint()
     env.close(board(pinnacle=(-115, -105)))                                         # at the listed 19:30

@@ -44,6 +44,7 @@ from src.line_path import (BENCHMARK_BOOK, PathRow, _as_pick, is_rerun_label, lo
                            path_rows)
 from src.odds_client import CLOSING_SNAPSHOTS_DIR
 from src.results_job import closing_books
+from src.schedule_check import espn_kickoff_corrections
 from src.results_scorer import calculate_pnl
 
 logger = logging.getLogger(__name__)
@@ -405,7 +406,6 @@ def close_passes(client, config: dict, week: int, season: int, db_path: Path | N
     bets = pass_bets(week, season, config, db_path, directory, deep_dives_dir)
     checkpoints: dict[str, Optional[dict]] = {}
     # Real kickoffs (ESPN) for delayed or early games, as the results job uses for the picks
-    from src.schedule_check import espn_kickoff_corrections
     started = {b.record.game_id: (b.record.game_id, b.record.home_team, b.record.away_team, b.record.commence_time)
                for b in bets if b.record.commence_time is not None and b.record.commence_time <= now}
     kickoffs = espn_kickoff_corrections(list(started.values()))[0] if started else {}
