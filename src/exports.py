@@ -193,6 +193,9 @@ PICK_COLUMNS = [
     "closing_price_at_line", "clv_pct_same_book", "consensus_price_at_line", "clv_pct_consensus", "clv_pct_books",
     "pinnacle_price_at_line", "pinnacle_other_price", "pinnacle_fair_probability", "clv_pct_pinnacle",
     "clv_pct_pinnacle_plain",
+    # Estimated Pinnacle fair figure where the measured one is NM (src/pinnacle_estimate.py; never mixed in)
+    "clv_pct_pinnacle_est", "pinnacle_est_source", "pinnacle_est_from_line", "pinnacle_est_distance",
+    "pinnacle_est_minutes_before_kickoff",
     "away_score", "home_score", "result", "pnl_units",
     "review_verdict", "review_confidence", "review_surprise_sd", "review_summary",
 ]
@@ -278,9 +281,16 @@ def write_exports(
     games_path = directory / f"{sport}_{season}_games.csv"
     picks = sorted(picks, key=lambda p: (p.week, p.commence_time.isoformat() if p.commence_time else "", p.home_team, p.bet_type))
     reviews = get_reviews(sport, season, db_path=db_path)
+    from src.pinnacle_estimate import stored_for        # imported here to keep this module light
+    estimates = stored_for(picks, db_path) if sport == "ncaaf" else {}
     rows = []
     for p in picks:
         row = pick_row(p, find_game(p, games))
+        est = estimates.get(p.pick_id)
+        if est:
+            row.update(clv_pct_pinnacle_est=est.clv_pct, pinnacle_est_source=est.source,
+                       pinnacle_est_from_line=est.anchor_line, pinnacle_est_distance=est.distance,
+                       pinnacle_est_minutes_before_kickoff=est.minutes_before_kickoff)
         review = reviews.get(p.pick_id)
         if review:
             row.update(review_verdict=review.verdict, review_confidence=review.confidence,

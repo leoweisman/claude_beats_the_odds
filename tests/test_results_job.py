@@ -701,6 +701,30 @@ class TestPinnacle:
         assert report.weeks[0].email is not None                       # never holds up the email
         assert "NM" in report.weeks[0].email[1]
 
+    def test_an_nm_picks_estimate_is_shown_next_to_the_measured_figures(self, env):
+        """Nov 15, 2026: an estimated Pinnacle figure stands in for NM, marked est., with its own average."""
+        from src.pinnacle_estimate import ESTIMATE_NOTE, Estimate
+        env.log()
+        client = FakeClient(scores=[GEORGIA_FINAL], closing_games=[closing_game(self.PINNACLE_MAIN)])
+        seen = []
+
+        def estimates(picks):
+            seen.append(len(picks))
+            return {p.pick_id: Estimate(item_id=p.pick_id, kind="pick", game_id=p.game_id, season=2026, week=5,
+                                        bet_type="spread", closing_snapshot=None, source="close", anchor_line=9.5,
+                                        distance=1.0, clv_pct=0.031)
+                    for p in picks if p.clv_pct_pinnacle is None}
+
+        report = env.run(client, SATURDAY_NIGHT, pinnacle_estimates=estimates)
+        text, html = report.weeks[0].email[1], report.weeks[0].email[2]
+        assert seen == [1]
+        assert "est +3.1%" in text and "with est.:" in text and "+3.1% (1 of 1 picks, 1 estimated)" in text
+        assert ESTIMATE_NOTE in text and "est +3.1%" in html
+        # A failure working them out never holds up the email
+        env.log(game_id="evt_iowa2", home_team="Iowa Hawkeyes", away_team="Ohio State Buckeyes")
+        broken = env.run(client, SATURDAY_NIGHT, resend=True, pinnacle_estimates=lambda picks: 1 / 0)
+        assert broken.weeks and "with est." not in (broken.weeks[0].email or ("", "", ""))[1]
+
     def test_filled_in_later_without_touching_clv_pct(self, env, tmp_path):
         """A week graded before Pinnacle was added: only the Pinnacle fields are filled in."""
         import json

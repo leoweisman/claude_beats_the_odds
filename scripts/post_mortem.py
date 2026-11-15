@@ -62,8 +62,11 @@ from src.odds_client import OddsClient
 from src.arms import CONTROL, get_arm
 from src.line_path import arm_db_paths, email_sections, fill_week, update_arm
 from src.pass_outcomes import all_stand_ins, close_passes, update_pass_path
+from src.oddspapi_client import OddsPapiClient
+from src.pinnacle_estimate import HISTORY_PATH, estimate_passes, estimate_picks, get_estimates
 from src.grading import format_clv_pct
 from src.pick_logger import get_picks
+from scripts.weekly_job import load_env_file
 from src.results_job import (format_pinnacle, mark_post_mortem_sent, pinnacle_summary, post_mortem_sent,
                              run_results_job, summarize)
 
@@ -117,7 +120,7 @@ def send_error_email(config: dict, error: str, label: str = "Control", flag: str
         logger.error("Could not send the error email either: %s", e)
 
 
-def print_recheck(before: dict, after: list) -> None:
+def print_recheck(before: dict, after: list, estimates: dict | None = None) -> None:
     """--recheck-clv: each pick's CLV % (book / median / Pinnacle fair) before and after."""
     def three(p) -> str:
         return f"{format_clv_pct(p.clv_pct_same_book):>7} / {format_clv_pct(p.clv_pct_consensus):>7} / {format_pinnacle(p):>6}"
@@ -125,7 +128,9 @@ def print_recheck(before: dict, after: list) -> None:
     for p in sorted(after, key=lambda x: x.commence_time.isoformat() if x.commence_time else ""):
         old = before.get(p.pick_id)
         mark = "" if old is not None and three(old) == three(p) else "  <- changed"
-        print(f"    {p.selection[:30]:30s} {three(old) if old else '':>28}  ->  {three(p)}{mark}")
+        est = (estimates or {}).get(p.pick_id)
+        extra = f"  ({est.label()}, {est.describe()})" if est is not None and p.clv_pct_pinnacle is None else ""
+        print(f"    {p.selection[:30]:30s} {three(old) if old else '':>28}  ->  {three(p)}{mark}{extra}")
     week = summarize(after)
     print(f"    Week (weighted by units): CLV % {format_clv_pct(week['clv_pct_same_book'])} at our book / "
           f"{format_clv_pct(week['clv_pct_consensus'])} median; vs. Pinnacle {pinnacle_summary(week) or 'n/a'}")
@@ -202,8 +207,25 @@ def pass_outcomes_step(args, config: dict, season: int, client, arm, db_path, we
                            week, type(e).__name__, e)
 
 
+def estimate_step(args, config: dict, season: int, oddspapi, arm, db_path, weeks: list[int]) -> None:
+    """
+    After the passes are measured: an estimated Pinnacle fair figure for each NM pass's stand-in bet
+    (src/pinnacle_estimate.py; the picks' are done as the email is built). Never stops the results job.
+    """
+    for week in weeks:
+        try:
+            new = estimate_passes(week, season, config, db_path, oddspapi=oddspapi, deep_dives_dir=arm.deep_dives_dir)
+            done = [e for e in new if e.clv_pct is not None]
+            if new:
+                print(f"  Pinnacle estimates, Week {week}: {len(done)} of {len(new)} NM pass(es) estimated")
+        except Exception as e:
+            logger.warning("Pinnacle estimates for Week %d's passes not worked out (%s: %s); the results job "
+                           "carries on.", week, type(e).__name__, e)
+
+
 def main() -> int:
     args = parse_args()
+    load_env_file()                      # the OddsPapi key, for the rare estimate whose game Pinnacle took down
 
     try:
         config = load_config()
@@ -216,6 +238,11 @@ def main() -> int:
         print("\nERROR: --recheck-clv needs --week (e.g. --week 6).")
         return 1
     client = OddsClient(config)
+    oddspapi = OddsPapiClient()
+    estimates_on = args.sport == "ncaaf" and HISTORY_PATH.exists()
+    if args.sport == "ncaaf" and not estimates_on:
+        logger.warning("No past-results file at %s, so NM Pinnacle figures are not estimated. Build it with: "
+                       "python scripts/pinnacle_estimate.py --build-history", HISTORY_PATH)
     arm = get_arm(args.arm)
     flag = "" if arm.is_control else f" --arm {arm.key}"
 
@@ -260,6 +287,8 @@ def main() -> int:
             recheck_clv=args.recheck_clv,
             extra_sections=(lambda week, picks: results_sections(week, season, picks, config, db_path))
             if args.sport == "ncaaf" else None,
+            pinnacle_estimates=(lambda picks: estimate_picks(picks, db_path, oddspapi=oddspapi))
+            if estimates_on else None,
         )
     except Exception as e:
         logger.exception("Results job failed")
@@ -269,6 +298,8 @@ def main() -> int:
 
     if args.sport == "ncaaf":
         pass_outcomes_step(args, config, season, client, arm, db_path, weeks)
+        if estimates_on:
+            estimate_step(args, config, season, oddspapi, arm, db_path, weeks)
 
     if report.backup_path and not args.dry_run:
         print(f"\n  Database backed up to {report.backup_path}")
@@ -276,7 +307,9 @@ def main() -> int:
         print(f"\n  {report.message}")
 
     if args.recheck_clv:
-        print_recheck(before, get_picks(sport=args.sport, season=season, week=args.week, db_path=db_path))
+        after = get_picks(sport=args.sport, season=season, week=args.week, db_path=db_path)
+        estimates = estimate_picks(after, db_path, oddspapi=oddspapi) if estimates_on else None
+        print_recheck(before, after, estimates)
 
     credits = client.get_remaining_credits()
     if credits is not None:

@@ -32,6 +32,7 @@ from src.review_log import get_reviews
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.line_path import season_lines
+from src.pinnacle_estimate import estimates_line, stored_for
 from src.results_job import CLV_EXPLANATION, SPORT_NAMES, _clv_summary, pinnacle_summary, scan_split, summarize
 
 
@@ -49,6 +50,7 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
     """Build the season report as text."""
     db = None if arm.is_control else arm.db_path
     picks = get_picks(sport=sport, season=season, db_path=db)
+    estimates = stored_for(picks, db) if sport == "ncaaf" else {}
     games = get_deep_dive_games(sport, season, picks_dir=None if arm.is_control else arm.picks_dir)
     summary = summarize(picks)
     label = f"{SPORT_NAMES.get(sport, sport.upper())} {arm.label}"
@@ -68,6 +70,8 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
         f"- Avg CLV %, same book: {format_clv_pct(summary['clv_pct_same_book'])}",
         f"- Avg CLV %, consensus: {format_clv_pct(summary['clv_pct_consensus'])}",
         f"- Avg CLV % vs. Pinnacle, fair price (0 = break-even): {pinnacle_summary(summary) or 'n/a'}",
+    ] + ([f"- The same with estimates for NM picks: {estimates_line(picks, estimates)}"]
+         if estimates_line(picks, estimates) else []) + [
         f"- Avg line move, same book: {_clv_summary(summary, 'same_book')}",
         f"- Avg line move, consensus: {_clv_summary(summary, 'consensus')}",
         "",
@@ -94,6 +98,15 @@ def build_report(sport: str, season: int, arm: Arm = CONTROL) -> str:
             f"{week_summary['pnl']:+.2f}u | {format_clv_pct(week_summary['clv_pct_consensus'])} | "
             f"{pinnacle_summary(week_summary) or 'n/a'} | {_clv_summary(week_summary, 'consensus')} |"
         )
+
+    if estimates:
+        lines += ["", "## Estimated Pinnacle figures (NM picks)", "",
+                  "Pinnacle had no price at these picks' lines, so the fair price is estimated "
+                  "(src/pinnacle_estimate.py). Shown apart from the measured figures, never mixed into them.", "",
+                  "| Week | Pick | Odds | Est. Pinnacle fair | How |", "|---|---|---|---|---|"]
+        for p in sorted((p for p in picks if p.pick_id in estimates), key=lambda p: (p.week, p.selection)):
+            est = estimates[p.pick_id]
+            lines.append(f"| {p.week} | {p.selection} | {p.odds:+d} | {est.label()} | {est.describe()} |")
 
     if sport == "ncaaf":
         lines += ["", "## Line path (CLV through the week)", ""] + season_lines(picks, season, load_config(), db)
