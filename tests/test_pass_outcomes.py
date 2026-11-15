@@ -109,7 +109,8 @@ class FakeClient:
 
     def fetch_historical_event_odds(self, sport, event_id, when, markets, bookmakers=None, save_snapshot=True):
         self.calls.append((event_id, when, markets))
-        (self.closing_dir / f"ncaaf_closing-alt_{event_id}_x.json").write_text(json.dumps(
+        stamp = when.astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
+        (self.closing_dir / f"ncaaf_closing-alt_{event_id}_{stamp}_x.json").write_text(json.dumps(
             {"markets": markets, "game": self.alt_game}))
         return {"game": self.alt_game}
 
@@ -176,3 +177,27 @@ def test_the_line_path_buys_alternates_for_stand_ins_only_when_asked(env):
     lp.fill_week(client, env.config, 7, 2026, [env.db], now=datetime(2026, 10, 19, tzinfo=timezone.utc),
                  directory=env.dir, extra=extra)
     assert ("g1", ["alternate_spreads"]) in client.calls
+
+
+def test_a_delayed_game_is_measured_at_its_real_kickoff(env, monkeypatch):
+    """Nov 13, 2026 ground stop: the close is the snapshot at ESPN's (later) kickoff, not the listed one."""
+    real = datetime(2026, 10, 17, 23, 0, tzinfo=timezone.utc)                       # 3.5 hours late
+    monkeypatch.setattr("src.schedule_check.espn_kickoff_corrections", lambda games, fetch_day=None: ({"g1": real}, ""))
+    log_analyzed_games([record(home_score=31, away_score=17)], env.db)
+    env.checkpoint()
+    env.close(board(pinnacle=(-115, -105)))                                         # at the listed 19:30
+    (env.closing / "ncaaf_closing_20261017_2300_y.json").write_text(json.dumps(
+        {"requested": "2026-10-17T23:00:00Z", "bookmakers_requested": ["fanduel", "novig", "pinnacle"],
+         "games": board(pinnacle=(-130, 110))}))
+    early = po.close_passes(FakeClient(env.closing), env.config, 7, 2026, env.db, env.dir, env.closing,
+                            now=datetime(2026, 10, 17, 21, 0, tzinfo=timezone.utc))
+    assert early.stored == 0                                                        # before the real kickoff: waits
+    po.close_passes(FakeClient(env.closing), env.config, 7, 2026, env.db, env.dir, env.closing,
+                    now=datetime(2026, 10, 19, tzinfo=timezone.utc))
+    spread = {r["bet_type"]: r for r in po.get_outcomes(2026, 7, env.db)}["spread"]
+    main_at_real, _, _ = po._main_close("g1", env.closing, real)
+    assert main_at_real is not None and spread["clv_pct_pinnacle"] is not None
+    listed_value = po.find_benchmark_price(po.pass_bets(7, 2026, env.config, env.db, env.dir)[0].pick or
+                                           po.pass_bets(7, 2026, env.config, env.db, env.dir)[1].pick,
+                                           [po._main_close("g1", env.closing)[0]]).clv_pct
+    assert spread["clv_pct_pinnacle"] != listed_value                               # measured at 23:00, not 19:30

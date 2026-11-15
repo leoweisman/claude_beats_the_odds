@@ -55,7 +55,7 @@ from src.grading import (
 from src.odds_client import CLOSING_SNAPSHOTS_DIR, OddsAPIError, OddsClient
 from src.pick_logger import get_deep_dive_games, get_picks, update_pick_post_mortem
 from src.results_scorer import calculate_pnl
-from src.schedule_check import earlier_espn_kickoffs
+from src.schedule_check import espn_kickoff_corrections
 from src.team_names import match_strength
 
 logger = logging.getLogger(__name__)
@@ -93,7 +93,8 @@ def _has_benchmark(snapshot: dict[str, Any]) -> bool:
 def closing_kickoff(game_id: str, listed: datetime, kickoffs: dict[str, datetime] | None) -> datetime:
     """
     When to take a game's closing line: the listed kickoff, or ESPN's if ESPN
-    has the game starting earlier (see schedule_check.earlier_espn_kickoffs).
+    has the game starting more than 15 minutes earlier or later (a delay or postponement;
+    see schedule_check.espn_kickoff_corrections).
     """
     return (kickoffs or {}).get(game_id, listed)
 
@@ -267,8 +268,8 @@ def fetch_closing_lines(
         if pick.commence_time is None or pick.selection_side is None:
             problems[pick.pick_id] = "no kickoff time or side recorded, so closing lines can't be looked up"
             continue
-        if pick.commence_time > now:
-            continue
+        if closing_kickoff(pick.game_id, pick.commence_time, kickoffs) > now:
+            continue                 # not started yet (a delayed or postponed game waits for its real kickoff)
         by_kickoff.setdefault(closing_kickoff(pick.game_id, pick.commence_time, kickoffs), []).append(pick)
 
     for kickoff, group in sorted(by_kickoff.items()):
@@ -449,6 +450,8 @@ def fetch_closing_prices(
             pick = pick.model_copy(update={"clv_pct_checked_at": None, "pinnacle_checked_at": None})
         if pick.clv_pct_checked_at is not None and pick.pinnacle_checked_at is not None:
             continue
+        if closing_kickoff(pick.game_id, pick.commence_time, kickoffs) > now:
+            continue                 # a delayed or postponed game: its close comes after its real kickoff
         by_kickoff.setdefault(closing_kickoff(pick.game_id, pick.commence_time, kickoffs), []).append(pick)
 
     for kickoff, group in sorted(by_kickoff.items()):
@@ -562,7 +565,7 @@ def fill_game_results(
     by_kickoff: dict[datetime, list[AnalyzedGame]] = {}
     for game in games:
         needs = game.closing_snapshot_time is None or game.game_id in (redo_games or set())
-        if needs and game.commence_time is not None and game.commence_time <= now:
+        if needs and game.commence_time is not None and closing_kickoff(game.game_id, game.commence_time, kickoffs) <= now:
             by_kickoff.setdefault(closing_kickoff(game.game_id, game.commence_time, kickoffs), []).append(game)
 
     for kickoff, group in sorted(by_kickoff.items()):
@@ -1306,7 +1309,7 @@ def run_results_job(
         reuse_saved_closing: The Self-Improving arm: use closing snapshots the
             Control's run already saved instead of buying them again.
         kickoff_check: Finds games ESPN has kicking off earlier than listed
-            (default: schedule_check.earlier_espn_kickoffs; tests pass a fake).
+            (default: schedule_check.espn_kickoff_corrections; tests pass a fake).
         recheck_clv: Work out CLV % and the Pinnacle comparison again for
             every started pick in the week(s) processed, even where already
             recorded, and take closing lines again where the recorded snapshot
@@ -1370,7 +1373,7 @@ def run_results_job(
         to_check = {p.game_id: (p.game_id, p.home_team, p.away_team, p.commence_time) for p in needs_closing + needs_prices}
         to_check.update({g.game_id: (g.game_id, g.home_team, g.away_team, g.commence_time)
                          for g in games_need_closing + (games_started if recheck_clv else [])})
-        kickoffs, kickoff_warning = (kickoff_check or earlier_espn_kickoffs)(list(to_check.values()))
+        kickoffs, kickoff_warning = (kickoff_check or espn_kickoff_corrections)(list(to_check.values()))
         if kickoff_warning:
             logger.warning("%s The listed kickoff times are used.", kickoff_warning)
 
@@ -1378,10 +1381,12 @@ def run_results_job(
     redo_closing: set[str] = set()
     redo_games: set[str] = set()
     if recheck_clv:
+        # ...and those taken well before a delayed real kickoff (from Nov 15, 2026), once it has passed
+        off = lambda snap, kick: snap > kick or (kick - snap > timedelta(minutes=30) and kick <= now)
         redo_closing = {p.pick_id for p in started if p.game_id in kickoffs and p.closing_snapshot_time is not None
-                        and p.closing_snapshot_time > kickoffs[p.game_id]}
+                        and off(p.closing_snapshot_time, kickoffs[p.game_id])}
         redo_games = {g.game_id for g in games_started if g.game_id in kickoffs and g.closing_snapshot_time is not None
-                      and g.closing_snapshot_time > kickoffs[g.game_id]}
+                      and off(g.closing_snapshot_time, kickoffs[g.game_id])}
         needs_closing = needs_closing + [p for p in started if p.pick_id in redo_closing]
         games_need_closing = games_need_closing + [g for g in games_started if g.game_id in redo_games]
 

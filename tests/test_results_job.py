@@ -786,6 +786,25 @@ def test_earlier_espn_kickoffs_matches_teams_and_ignores_delays():
     assert earlier_espn_kickoffs(games, fetch_day=broken)[0] == {}
 
 
+def test_kickoff_corrections_cover_delays_and_postponements():
+    """Nov 13, 2026 ground stop: later kickoffs are corrected too, including a game moved to the next day."""
+    from src.schedule_check import espn_kickoff_corrections
+    team = lambda loc, mascot: {"name": f"{loc} {mascot}", "location": loc, "mascot": mascot}
+    listed = datetime(2026, 11, 14, 21, 15, tzinfo=timezone.utc)          # Sat 4:15 PM ET
+    espn = {1: [{"home": team("Oklahoma", "Sooners"), "away": team("Ole Miss", "Rebels"),
+                 "kickoff": datetime(2026, 11, 15, 18, 0, tzinfo=timezone.utc)}],      # Sun 1:00 PM ET
+            0: [{"home": team("BYU", "Cougars"), "away": team("Baylor", "Bears"),
+                 "kickoff": datetime(2026, 11, 15, 0, 5, tzinfo=timezone.utc)},        # 3.5 hours late
+                {"home": team("Iowa", "Hawkeyes"), "away": team("Purdue", "Boilermakers"),
+                 "kickoff": datetime(2026, 11, 14, 21, 20, tzinfo=timezone.utc)}]}     # 5 minutes: ignored
+    fetch_day = lambda day: espn.get((day - listed.date()).days, [])
+    games = [("om", "Oklahoma Sooners", "Ole Miss Rebels", listed), ("by", "BYU Cougars", "Baylor Bears", listed),
+             ("pi", "Iowa Hawkeyes", "Purdue Boilermakers", listed)]
+    corrected, warning = espn_kickoff_corrections(games, fetch_day=fetch_day)
+    assert warning == "" and corrected == {"om": datetime(2026, 11, 15, 18, 0, tzinfo=timezone.utc),
+                                           "by": datetime(2026, 11, 15, 0, 5, tzinfo=timezone.utc)}
+
+
 class TestRecheckClv:
     """post_mortem.py --recheck-clv: CLV % worked out again after a fix; only post-mortem fields change."""
 

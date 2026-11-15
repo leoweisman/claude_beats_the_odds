@@ -144,6 +144,51 @@ def fetch_espn_day(day) -> list[dict[str, Any]]:
     return games
 
 
+def espn_kickoff_corrections(
+    games: list[tuple[str, str, str, datetime]],
+    fetch_day=None,
+) -> tuple[dict[str, datetime], str]:
+    """
+    Games whose real kickoff (ESPN) differs from The-Odds-API's listed time by
+    more than 15 minutes, EARLIER or LATER, so the closing line is taken at the
+    real kickoff. Earlier: a too-late listed time would make the "close" a live
+    in-game price (Kansas at Utah, Week 6 2026). Later: a delay or postponement
+    would make the close hours or a day early (the FAA ground stop of Nov 13,
+    2026: Baylor at BYU and Utah at Arizona started about 3 hours late, Ole Miss
+    at Oklahoma moved to the next day). Looks from the day before the listed
+    kickoff to three days after it. Never raises.
+
+    Returns:
+        ({game_id: ESPN kickoff}, warning). The warning says why ESPN couldn't
+        be read, if so; the listed times are then used.
+    """
+    fetch_day = fetch_day or fetch_espn_day
+    days = sorted({listed.astimezone(EASTERN).date() + timedelta(days=d) for _, _, _, listed in games
+                   for d in (-1, 0, 1, 2, 3)})
+    espn: list[dict[str, Any]] = []
+    try:
+        for day in days:
+            espn.extend(fetch_day(day))
+    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+        warning = f"ESPN's schedule could not be read to check kickoff times ({type(e).__name__}: {e})."
+        logger.warning(warning)
+        return {}, warning
+
+    corrected: dict[str, datetime] = {}
+    for game_id, home, away, listed in games:
+        matches = [g for g in espn if team_matches(g["home"], home) and team_matches(g["away"], away)
+                   and timedelta(hours=-12) <= g["kickoff"] - listed <= timedelta(days=3)]
+        if not matches:
+            continue
+        g = min(matches, key=lambda m: abs(m["kickoff"] - listed))
+        if abs(g["kickoff"] - listed) > KICKOFF_TOLERANCE:
+            corrected[game_id] = g["kickoff"]
+            logger.warning("%s at %s: ESPN kickoff %s differs from the odds data's %s; "
+                           "the closing line is taken at ESPN's time", away, home,
+                           _format_time(g["kickoff"]), _format_time(listed))
+    return corrected, ""
+
+
 def earlier_espn_kickoffs(
     games: list[tuple[str, str, str, datetime]],
     fetch_day=None,

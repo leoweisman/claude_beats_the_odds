@@ -337,8 +337,14 @@ def get_pass_path(db_path: Path | None = None) -> dict[str, dict[str, dict[str, 
 # The close: buy what is missing, then measure
 # ---------------------------------------------------------------------------
 
-def _main_close(game_id: str, closing_dir: Path) -> tuple[Optional[dict], Optional[datetime], list[dict]]:
-    """A game's main closing snapshot (with Pinnacle), the moment it was taken, and its saved closing alternates."""
+def _main_close(game_id: str, closing_dir: Path, kickoff: Optional[datetime] = None
+                ) -> tuple[Optional[dict], Optional[datetime], list[dict]]:
+    """
+    A game's main closing snapshot (with Pinnacle), the moment it was taken,
+    and its saved closing alternates taken at the same moment. With `kickoff`
+    (the real kickoff, when ESPN corrected it), the snapshot taken at that time
+    is used; otherwise the earliest-stamped one.
+    """
     found = []
     for path in closing_dir.glob(f"{SPORT}_closing_*.json"):
         try:
@@ -350,11 +356,18 @@ def _main_close(game_id: str, closing_dir: Path) -> tuple[Optional[dict], Option
         for g in saved.get("games", []):
             if g.get("id") == game_id:
                 found.append((path.name, g, saved.get("requested") or saved.get("timestamp")))
+    if kickoff is not None:
+        stamp = kickoff.astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
+        at_kickoff = [f for f in found if f[0].startswith(f"{SPORT}_closing_{stamp}_")]
+        if not at_kickoff:
+            return None, None, []               # not bought yet at the real kickoff
+        found = at_kickoff
     if not found:
         return None, None, []
-    _, main, when = min(found, key=lambda f: f[0])     # earliest kickoff stamp (an ESPN-corrected one, if any)
+    name, main, when = min(found, key=lambda f: f[0])     # earliest kickoff stamp (an ESPN-corrected one, if any)
+    stamp = name[len(f"{SPORT}_closing_"):][:13]
     alternates, markets = [], set()
-    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_*.json")):
+    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_{stamp}_*.json")):
         try:
             saved = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -391,16 +404,22 @@ def close_passes(client, config: dict, week: int, season: int, db_path: Path | N
     books, close_books = _our_books(config), closing_books(get_bookmakers(config))
     bets = pass_bets(week, season, config, db_path, directory, deep_dives_dir)
     checkpoints: dict[str, Optional[dict]] = {}
+    # Real kickoffs (ESPN) for delayed or early games, as the results job uses for the picks
+    from src.schedule_check import espn_kickoff_corrections
+    started = {b.record.game_id: (b.record.game_id, b.record.home_team, b.record.away_team, b.record.commence_time)
+               for b in bets if b.record.commence_time is not None and b.record.commence_time <= now}
+    kickoffs = espn_kickoff_corrections(list(started.values()))[0] if started else {}
+    real = lambda rec: kickoffs.get(rec.game_id, rec.commence_time)
 
     # What to buy: a closing alternate market per game, when Pinnacle or our books closed off the stand-in's number
     needed: dict[str, set[str]] = {}
     closes: dict[str, tuple] = {}
     for bet in bets:
-        if bet.pick is None or bet.pick.commence_time is None or bet.pick.commence_time > now:
+        if bet.pick is None or bet.pick.commence_time is None or real(bet.record) > now:
             continue
         gid = bet.record.game_id
         if gid not in closes:
-            closes[gid] = _main_close(gid, closing_dir)
+            closes[gid] = _main_close(gid, closing_dir, kickoffs.get(gid))
         main, moment, extra = closes[gid]
         if main is None or bet.bet_type not in ALT_MARKET_KEYS:
             continue
@@ -419,7 +438,7 @@ def close_passes(client, config: dict, week: int, season: int, db_path: Path | N
             report.alt_markets_bought += len(markets)
         except Exception as e:      # the row is stored without the figure; a later run buys it
             report.messages.append(f"closing alternate lines for game {gid} not bought ({e})")
-        closes[gid] = _main_close(gid, closing_dir)
+        closes[gid] = _main_close(gid, closing_dir, kickoffs.get(gid))
     if count:
         report.messages.append(f"bought closing alternate lines for {report.alt_markets_bought} market(s)")
 
@@ -427,7 +446,7 @@ def close_passes(client, config: dict, week: int, season: int, db_path: Path | N
     rows = []
     for bet in bets:
         rec, pick = bet.record, bet.pick
-        if rec.commence_time is not None and rec.commence_time > now:
+        if rec.commence_time is not None and real(rec) > now:
             continue                                              # not played yet
         row = dict(pass_id=bet.pass_id, game_id=rec.game_id, season=rec.season, week=rec.week,
                    pull_timing=rec.pull_timing, bet_type=bet.bet_type, deferred=int(bet.deferred), lean=bet.lean,
@@ -446,7 +465,7 @@ def close_passes(client, config: dict, week: int, season: int, db_path: Path | N
             if game is not None:
                 row["ev_at_decision"] = find_benchmark_price(
                     pick, [game, *data["alternates"].get(rec.game_id, [])]).clv_pct
-            main, _, extra = closes.get(rec.game_id) or _main_close(rec.game_id, closing_dir)
+            main, _, extra = closes.get(rec.game_id) or _main_close(rec.game_id, closing_dir, kickoffs.get(rec.game_id))
             if main is not None:
                 snapshot = [main, *extra[1:]]
                 row["clv_pct_consensus"] = find_closing_prices(pick, snapshot, books).clv_pct_consensus
