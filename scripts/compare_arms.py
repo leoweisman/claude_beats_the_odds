@@ -30,6 +30,7 @@ from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.line_path import PathRow, get_path, pick_moment, split_cells
 from src.pick_logger import get_picks
+from src.pinnacle_estimate import estimates_line, stored_for
 from src.results_job import pinnacle_summary, summarize
 
 SPORT = "ncaaf"
@@ -39,12 +40,13 @@ def _db(arm: Arm):
     return None if arm.is_control else arm.db_path
 
 
-def _summary_row(name: str, picks: list[Pick]) -> str:
+def _summary_row(name: str, picks: list[Pick], db_path=None) -> str:
     s = summarize(picks)
+    est = estimates_line(picks, stored_for(picks, db_path))
     roi = f"{s['roi_pct']:+.1f}%" if s["roi_pct"] is not None else "n/a"
     return (f"| {name} | {s['picks']} | {s['units']:g}u | {s['record']} | {s['pnl']:+.2f}u | {roi} | "
             f"{format_clv_pct(s['clv_pct_same_book'])} | {format_clv_pct(s['clv_pct_consensus'])} | "
-            f"{pinnacle_summary(s) or 'n/a'} |")
+            f"{pinnacle_summary(s) or 'n/a'}{f'; with est. {est}' if est else ''} |")
 
 
 def _pick_text(p: Pick) -> str:
@@ -102,14 +104,16 @@ def build(season: int, week: int | None = None) -> str:
     header = ["| Arm | Picks | Units | Record | P/L | ROI | CLV % (book) | CLV % (median) | Pinnacle (fair) |",
               "|---|---|---|---|---|---|---|---|---|"]
     lines += [f"## Totals (from Week {first}, when both arms ran)", ""] + header + [
-        _summary_row(CONTROL.label, control_same), _summary_row(SELF_IMPROVING.label, picks["self_improving"]), ""]
+        _summary_row(CONTROL.label, control_same, _db(CONTROL)),
+        _summary_row(SELF_IMPROVING.label, picks["self_improving"], _db(SELF_IMPROVING)), ""]
     lines += ["CLV % is the main measure. With a few dozen picks, record and P/L are mostly luck.", ""]
 
     weeks = sorted({p.week for p in control_same} | {p.week for p in picks["self_improving"]} | {g.week for g in games["self_improving"]})
     lines += ["## Week by week", ""] + header
     for wk in weeks:
-        lines.append(_summary_row(f"Week {wk} Control", [p for p in control_same if p.week == wk]))
-        lines.append(_summary_row(f"Week {wk} Self-Improving", [p for p in picks["self_improving"] if p.week == wk]))
+        lines.append(_summary_row(f"Week {wk} Control", [p for p in control_same if p.week == wk], _db(CONTROL)))
+        lines.append(_summary_row(f"Week {wk} Self-Improving", [p for p in picks["self_improving"] if p.week == wk],
+                                  _db(SELF_IMPROVING)))
     lines.append("")
     lines += movement_section(picks, first)
 

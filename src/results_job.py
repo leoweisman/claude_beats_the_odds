@@ -848,8 +848,9 @@ class _ResultRow:
     pinnacle: str = "—"     # '-2.4%', 'NM' or '—'
 
 
-def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None) -> list[_ResultRow]:
-    """The results table, earliest kickoff first."""
+def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None,
+                 estimates: dict | None = None) -> list[_ResultRow]:
+    """The results table, earliest kickoff first (an estimated Pinnacle figure, if any, in place of NM)."""
     rows = []
     ordered = sorted(picks, key=lambda p: (p.commence_time.isoformat() if p.commence_time else "9999", p.home_team))
     for pick in ordered:
@@ -872,13 +873,15 @@ def _result_rows(picks: list[Pick], analyzed: list[AnalyzedGame] | None) -> list
             clv=(f"{format_clv_pct(pick.clv_pct_same_book)} / {format_clv_pct(pick.clv_pct_consensus)}"
                  + ("*" if few else "")) if pick.clv_pct_checked_at else "—",
             few_books=few,
-            pinnacle=format_pinnacle(pick),
+            pinnacle=(estimates[pick.pick_id].label() if estimates and pick.pick_id in estimates
+                      else format_pinnacle(pick)),
         ))
     return rows
 
 
-def _headline(summary: dict[str, Any], season: bool = False) -> list[tuple[str, str]]:
-    """The key numbers for the top of the email, as (label, value) pairs."""
+def _headline(summary: dict[str, Any], season: bool = False, estimated: str = "") -> list[tuple[str, str]]:
+    """The key numbers for the top of the email, as (label, value) pairs (`estimated`: the Pinnacle
+    average with estimates filling in NM picks, from src.pinnacle_estimate.estimates_line)."""
     roi = f" (ROI {summary['roi_pct']:+.1f}%)" if summary["roi_pct"] is not None else ""
     record = summary["record"] + ("" if season else " (W-L-P)")
     return [
@@ -888,7 +891,7 @@ def _headline(summary: dict[str, Any], season: bool = False) -> list[tuple[str, 
         ("CLV %", f"{format_clv_pct(summary['clv_pct_same_book'])} at our book, "
                   f"{format_clv_pct(summary['clv_pct_consensus'])} vs. median of books"),
     ] + ([("vs. Pinnacle", pinnacle_summary(summary) + ", fair price (0 = break-even)")]
-         if pinnacle_summary(summary) else [])
+         if pinnacle_summary(summary) else []) + ([("  with est.", estimated)] if estimated else [])
 
 
 @dataclass
@@ -994,6 +997,7 @@ def build_post_mortem_email(
     arm_label: str = "",
     show_scan: bool = True,
     extra_sections: list[EmailSection] | None = None,
+    pinnacle_estimates: dict | None = None,
 ) -> tuple[str, str, str]:
     """
     Build the post-mortem email.
@@ -1018,6 +1022,9 @@ def build_post_mortem_email(
         show_scan: False for the Self-Improving arm, which has no scan.
         extra_sections: EmailSection blocks shown after the results and
             scan (the line path and benchmark).
+        pinnacle_estimates: Estimated Pinnacle figures for NM picks, by pick id
+            (src/pinnacle_estimate.py): shown as 'est +x%' in the table and as a
+            "with est." average under the measured one. None leaves the email as before.
 
     Returns:
         (subject, plain-text body, HTML body).
@@ -1027,7 +1034,13 @@ def build_post_mortem_email(
         label = f"{label} {arm_label}"
     week_summary = summarize(week_picks)
     season_summary = summarize(season_picks)
-    rows = _result_rows(week_picks, analyzed)
+    rows = _result_rows(week_picks, analyzed, pinnacle_estimates)
+    week_estimated = season_estimated = est_note = ""
+    if pinnacle_estimates:
+        from src.pinnacle_estimate import ESTIMATE_NOTE, estimates_line
+        week_estimated = estimates_line(week_picks, pinnacle_estimates)
+        season_estimated = estimates_line(season_picks, pinnacle_estimates)
+        est_note = ESTIMATE_NOTE if any(r.pinnacle.startswith("est") for r in rows) else ""
     week_scan = scan_split(week_picks, week_games)
     season_scan = scan_split(season_picks, season_games)
     needs_grading_help = any(flag.startswith("NOT GRADED") for flag in flags)
@@ -1047,9 +1060,9 @@ def build_post_mortem_email(
 
     # ---- Plain text ----
     lines = [f"{label} Agent Results — Week {week}, {season}", "=" * 50, "", "THIS WEEK"]
-    lines += [f"  {name + ':':<14}{value}" for name, value in _headline(week_summary)]
+    lines += [f"  {name + ':':<14}{value}" for name, value in _headline(week_summary, estimated=week_estimated)]
     lines += ["", "-" * 50, f"SEASON TO DATE ({season})"]
-    lines += [f"  {name + ':':<14}{value}" for name, value in _headline(season_summary, season=True)]
+    lines += [f"  {name + ':':<14}{value}" for name, value in _headline(season_summary, season=True, estimated=season_estimated)]
     lines.append("")
 
     if flags:
@@ -1071,6 +1084,8 @@ def build_post_mortem_email(
             lines.append(f"  {few_note}")
         if alt_note:
             lines.append(f"  {alt_note}")
+        if est_note:
+            lines.append(f"  {est_note}")
     else:
         lines.append("  No picks this week.")
 
@@ -1132,7 +1147,7 @@ def build_post_mortem_email(
                 "</tr>"
             )
         note = "".join(f"<div style='font-size:12px;color:#888;margin-top:6px;'>{_escape(n)}</div>"
-                       for n in (few_note, alt_note) if n)
+                       for n in (few_note, alt_note, est_note) if n)
         results_html = (
             "<div style='overflow-x:auto;'><table style='border-collapse:collapse;width:100%;font-size:13px;'>"
             f"<thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>{note}"
@@ -1164,9 +1179,9 @@ def build_post_mortem_email(
     <p style="margin:0 0 16px 0;color:#777;font-size:14px;">Week {week}, {season}</p>
 
     <div style="background:#f0f4f8;border-radius:8px;padding:12px 14px;margin-bottom:16px;">
-        {stats_html("This week", _headline(week_summary))}
+        {stats_html("This week", _headline(week_summary, estimated=week_estimated))}
         <hr style="border:none;border-top:1px solid #d5dde6;margin:12px 0;">
-        {stats_html(f"Season to date ({season})", _headline(season_summary, season=True))}
+        {stats_html(f"Season to date ({season})", _headline(season_summary, season=True, estimated=season_estimated))}
     </div>
     {flags_html}
 
@@ -1278,6 +1293,7 @@ def run_results_job(
     kickoff_check=None,
     recheck_clv: bool = False,
     extra_sections=None,
+    pinnacle_estimates=None,
 ) -> JobReport:
     """
     Grade what has finished, fetch closing lines, and prepare any post-mortem emails due.
@@ -1315,6 +1331,9 @@ def run_results_job(
             recorded, and take closing lines again where the recorded snapshot
             came after ESPN's kickoff (post_mortem.py --recheck-clv, after a
             fix to how closing prices are read). Only post-mortem fields change.
+        pinnacle_estimates: Optional function (picks) -> estimated Pinnacle figures by
+            pick id for the NM ones (src/pinnacle_estimate.estimate_picks); used in
+            the email. Leaving it out leaves the email as before.
         extra_sections: Optional function (week, that week's picks) -> list of
             EmailSection blocks for the email (the line path and benchmark). A
             failure there leaves those sections out; the email still goes.
@@ -1472,9 +1491,10 @@ def run_results_job(
             p.closing_snapshot_time is not None and p.clv_pct_checked_at is not None for p in picks
         )
         if complete or final or too_late:
+            season_picks = get_picks(sport=sport, season=season, db_path=db_path)
             week_report.email = build_post_mortem_email(
                 picks,
-                get_picks(sport=sport, season=season, db_path=db_path),
+                season_picks,
                 flags,
                 sport,
                 week,
@@ -1486,6 +1506,7 @@ def run_results_job(
                 arm_label=arm_label,
                 show_scan=show_scan,
                 extra_sections=_sections(extra_sections, week, picks),
+                pinnacle_estimates=_estimates(pinnacle_estimates, season_picks),
             )
         report.weeks.append(week_report)
 
@@ -1495,6 +1516,17 @@ def run_results_job(
         else:
             report.message = "Nothing to grade yet: no pick's game has kicked off. No API calls were made."
     return report
+
+
+def _estimates(pinnacle_estimates, picks: list[Pick]) -> dict | None:
+    """The estimated Pinnacle figures for the email, or none if working them out fails (never stops the email)."""
+    if pinnacle_estimates is None:
+        return None
+    try:
+        return pinnacle_estimates(picks)
+    except Exception as e:
+        logger.warning("Estimated Pinnacle figures left out (%s: %s)", type(e).__name__, e)
+        return None
 
 
 def _sections(extra_sections, week: int, picks: list[Pick]) -> list[EmailSection]:
