@@ -301,6 +301,7 @@ class OddsClient:
             "event_id": event_id,
             "requested": when_text,
             "markets": markets,
+            "bookmakers_requested": sorted(target_bookmakers),   # so a later run knows it can reuse this file
             "timestamp": body.get("timestamp"),
             "game": game,
         }
