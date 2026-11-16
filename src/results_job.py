@@ -401,6 +401,31 @@ def _main_closing_games(
     return {g.get("id"): g for g in games}
 
 
+def saved_closing_alternates(game_id: str, kickoff: datetime, closing_dir: Path,
+                             books: list[str]) -> tuple[list[dict], set[str]]:
+    """
+    A game's closing alternate lines already bought at this kickoff (saved files), and the markets they cover,
+    so a re-run or the other arm doesn't buy them again (about 120-160 credits a recheck before Nov 16, 2026).
+    A file counts only if it asked for every book in `books` (files from before that was recorded count if
+    Pinnacle is in them, since the books were the same apart from Pinnacle).
+    """
+    stamp = kickoff.astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
+    games, markets = [], set()
+    for path in sorted(closing_dir.glob(f"ncaaf_closing-alt_{game_id}_{stamp}_*.json")):
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        game = saved.get("game")
+        asked = saved.get("bookmakers_requested")
+        usable = set(books) <= set(asked) if asked is not None else \
+            any(b.get("key") == BENCHMARK_BOOK for b in (game or {}).get("bookmakers", []))
+        if game and usable:
+            games.append(game)
+            markets |= set(saved.get("markets") or [])
+    return games, markets
+
+
 def fetch_closing_prices(
     picks: list[Pick],
     client: OddsClient,
@@ -470,13 +495,20 @@ def fetch_closing_prices(
             if needs_alternate_lines(pick, main_games.get(pick.game_id), books):
                 needed.setdefault(pick.game_id, set()).add(ALT_MARKET_KEYS[pick.bet_type])
 
-        alt_games: dict[str, Optional[dict]] = {}
+        alt_games: dict[str, list[dict]] = {}
         alt_errors: dict[str, str] = {}
         for game_id, markets in sorted(needed.items()):
+            # Reuse what is already saved at this kickoff; buy only the markets that aren't
+            saved, covered = saved_closing_alternates(game_id, kickoff, closing_dir, closing_books(bookmaker_keys))
+            alt_games[game_id] = saved
+            missing = sorted(set(markets) - covered)
+            if not missing:
+                continue
             try:
-                result = client.fetch_historical_event_odds(group[0].sport, game_id, kickoff, sorted(markets),
+                result = client.fetch_historical_event_odds(group[0].sport, game_id, kickoff, missing,
                                                             bookmakers=closing_books(bookmaker_keys))
-                alt_games[game_id] = result.get("game")
+                if result.get("game"):
+                    alt_games[game_id].append(result["game"])
             except OddsAPIError as e:
                 alt_errors[game_id] = str(e)
 
@@ -489,7 +521,7 @@ def fetch_closing_prices(
                 problems[pick.pick_id] = "game not found in the closing odds snapshot"
                 continue
 
-            closing_games = [main, alt_games.get(pick.game_id)]
+            closing_games = [main, *alt_games.get(pick.game_id, [])]
             benchmark = find_benchmark_price(pick, closing_games)
             update_pick_post_mortem(
                 pick.pick_id,

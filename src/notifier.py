@@ -7,6 +7,7 @@ Supports HTML email with plain-text fallback.
 
 import logging
 import smtplib
+import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from dataclasses import dataclass, field
@@ -17,6 +18,12 @@ from src.data_models import AnalyzedGame, Pick
 from src.game_context import game_heading, game_numbers, kickoff_label, short_matchup, short_selection
 
 logger = logging.getLogger(__name__)
+
+# A temporary failure (a 4xx reply such as Gmail's "421 Temporary System Problem", a dropped connection, or no
+# network) is tried again after these waits, in seconds; anything else (a 5xx reply, a bad password) is not.
+# Nov 16, 2026: Gmail refused the 2:15 AM Self-Improving results email with a 421, and that was the week's last
+# scheduled run, so nothing tried again.
+RETRY_WAITS = (60, 120, 240)
 
 # Sport display names
 SPORT_NAMES = {
@@ -65,23 +72,37 @@ def send_email(subject: str, text_body: str, html_body: str | None, config: dict
     if html_body:
         msg.attach(MIMEText(html_body, "html"))
 
-    try:
-        with smtplib.SMTP(email_config["smtp_server"], email_config["smtp_port"]) as server:
-            server.starttls()
-            server.login(sender, email_config["sender_password"])
-            server.sendmail(sender, recipients, msg.as_string())
-        logger.info("Email sent to %s", ", ".join(recipients))
-    except smtplib.SMTPAuthenticationError:
-        logger.error(
-            "Email auth failed. Check your Gmail app password in config.yaml. "
-            "You need a Gmail App Password, not your regular password. "
-            "See: https://support.google.com/accounts/answer/185833"
-        )
-        raise
-    except smtplib.SMTPException as e:
-        logger.error("Failed to send email: %s", e)
-        raise
+    for attempt in range(len(RETRY_WAITS) + 1):
+        try:
+            with smtplib.SMTP(email_config["smtp_server"], email_config["smtp_port"], timeout=60) as server:
+                server.starttls()
+                server.login(sender, email_config["sender_password"])
+                server.sendmail(sender, recipients, msg.as_string())
+            logger.info("Email sent to %s", ", ".join(recipients))
+            return True
+        except smtplib.SMTPAuthenticationError:
+            logger.error(
+                "Email auth failed. Check your Gmail app password in config.yaml. "
+                "You need a Gmail App Password, not your regular password. "
+                "See: https://support.google.com/accounts/answer/185833"
+            )
+            raise
+        except (smtplib.SMTPException, OSError) as e:
+            if not _temporary(e) or attempt == len(RETRY_WAITS):
+                logger.error("Failed to send email: %s", e)
+                raise
+            logger.warning("Email not sent (temporary failure: %s); trying again in %d seconds",
+                           e, RETRY_WAITS[attempt])
+            time.sleep(RETRY_WAITS[attempt])
     return True
+
+
+def _temporary(error: Exception) -> bool:
+    """Worth trying again: a 4xx SMTP reply, a dropped connection, or a network error."""
+    code = getattr(error, "smtp_code", None)
+    if isinstance(code, int):
+        return 400 <= code < 500
+    return isinstance(error, (smtplib.SMTPServerDisconnected, OSError))
 
 
 def send_picks_email(
