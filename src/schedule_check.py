@@ -144,6 +144,24 @@ def fetch_espn_day(day) -> list[dict[str, Any]]:
     return games
 
 
+# Each day's ESPN schedule, once read, is kept for the rest of the run (for up to ESPN_KEEP), so one dropped
+# connection later in a results run doesn't undo a kickoff correction an earlier step made (Nov 15, 2026:
+# an SSL error while the Control's passes were measured sent them back to a stale close).
+ESPN_KEEP = timedelta(hours=1)
+_espn_days: dict[Any, tuple[datetime, list[dict[str, Any]]]] = {}
+
+
+def fetch_espn_day_kept(day) -> list[dict[str, Any]]:
+    """fetch_espn_day, but a day read successfully in the last hour isn't read again."""
+    now = datetime.now(timezone.utc)
+    kept = _espn_days.get(day)
+    if kept is not None and now - kept[0] < ESPN_KEEP:
+        return kept[1]
+    games = fetch_espn_day(day)
+    _espn_days[day] = (now, games)
+    return games
+
+
 def espn_kickoff_corrections(
     games: list[tuple[str, str, str, datetime]],
     fetch_day=None,
@@ -162,7 +180,7 @@ def espn_kickoff_corrections(
         ({game_id: ESPN kickoff}, warning). The warning says why ESPN couldn't
         be read, if so; the listed times are then used.
     """
-    fetch_day = fetch_day or fetch_espn_day
+    fetch_day = fetch_day or fetch_espn_day_kept
     days = sorted({listed.astimezone(EASTERN).date() + timedelta(days=d) for _, _, _, listed in games
                    for d in (-1, 0, 1, 2, 3)})
     espn: list[dict[str, Any]] = []
@@ -211,7 +229,7 @@ def earlier_espn_kickoffs(
         earlier, warning). The warning says why ESPN couldn't be read, if so;
         the listed times are then used.
     """
-    fetch_day = fetch_day or fetch_espn_day
+    fetch_day = fetch_day or fetch_espn_day_kept
     days = sorted({d for _, _, _, listed in games
                    for d in (listed.astimezone(EASTERN).date(), listed.astimezone(EASTERN).date() - timedelta(days=1))})
     espn: list[dict[str, Any]] = []
