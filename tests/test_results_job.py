@@ -6,9 +6,11 @@ The odds API is replaced by a fake — no network, no credits. Every test
 uses a temporary database.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import requests
 
 from src.odds_client import OddsAPIError
 from src.pick_logger import get_picks, log_pick, update_pick_post_mortem
@@ -867,3 +869,61 @@ class TestRecheckClv:
                 kickoff_check=lambda games: ({"evt_georgia_auburn": early}, ""))
         assert client.historical_calls[0]["when"] == early
         assert env.picks()[0].closing_snapshot_time == early - timedelta(minutes=3)
+
+
+class TestSavedAlternatesReused:
+    """Nov 16, 2026: closing alternate lines already bought at this kickoff aren't bought again (rechecks, other arm)."""
+
+    def saved(self, tmp_path, markets, game, books=WITH_PINNACLE, name="x"):
+        folder = tmp_path / "closing"
+        folder.mkdir(exist_ok=True)
+        record = {"requested": "2026-10-03T19:30:00Z", "markets": markets, "timestamp": "2026-10-03T19:27:00Z",
+                  "game": game}
+        if books is not None:
+            record["bookmakers_requested"] = books
+        (folder / f"ncaaf_closing-alt_evt_georgia_auburn_20261003_1930_{name}.json").write_text(json.dumps(record))
+
+    def test_a_recheck_reads_the_saved_lines_instead_of_buying(self, env, tmp_path):
+        TestRecheckClv().graded_week(env)
+        self.saved(tmp_path, ["alternate_spreads"], GEORGIA_ALTS)
+        client = FakeClient()
+        env.run(client, SUNDAY_NIGHT, only_week=5, recheck_clv=True)
+        assert client.event_calls == []
+        assert env.picks()[0].clv_pct_same_book == pytest.approx(0.0606, abs=1e-4)
+
+    def test_only_the_markets_not_saved_are_bought(self, env, tmp_path):
+        TestRecheckClv().graded_week(env)
+        self.saved(tmp_path, ["alternate_totals"], GEORGIA_ALTS)
+        client = FakeClient()
+        env.run(client, SUNDAY_NIGHT, only_week=5, recheck_clv=True)
+        assert [c["markets"] for c in client.event_calls] == [["alternate_spreads"]]
+
+    def test_a_file_that_didnt_ask_for_every_book_is_bought_again(self, env, tmp_path):
+        TestRecheckClv().graded_week(env)
+        self.saved(tmp_path, ["alternate_spreads"], GEORGIA_ALTS, books=["fanduel"], name="a")
+        self.saved(tmp_path, ["alternate_spreads"], GEORGIA_ALTS, books=None, name="b")   # older, no Pinnacle in it
+        client = FakeClient()
+        env.run(client, SUNDAY_NIGHT, only_week=5, recheck_clv=True)
+        assert len(client.event_calls) == 1
+
+
+def test_one_espn_read_is_kept_for_the_rest_of_the_run(monkeypatch):
+    """Nov 15, 2026: an SSL error in a later step mustn't undo an earlier step's kickoff correction."""
+    from src import schedule_check as sc
+    team = lambda loc, mascot: {"name": f"{loc} {mascot}", "location": loc, "mascot": mascot}
+    listed = datetime(2026, 11, 14, 21, 15, tzinfo=timezone.utc)
+    moved = datetime(2026, 11, 15, 18, 0, tzinfo=timezone.utc)
+    calls = []
+
+    def fetch(day):
+        calls.append(day)
+        if len(calls) > 5:                       # every read after the first round fails
+            raise requests.exceptions.SSLError("dropped")
+        return [{"home": team("Oklahoma", "Sooners"), "away": team("Ole Miss", "Rebels"), "kickoff": moved}] \
+            if day == moved.astimezone(sc.EASTERN).date() else []
+
+    monkeypatch.setattr(sc, "fetch_espn_day", fetch)
+    monkeypatch.setattr(sc, "_espn_days", {})
+    games = [("om", "Oklahoma Sooners", "Ole Miss Rebels", listed)]
+    assert sc.espn_kickoff_corrections(games)[0] == {"om": moved}
+    assert sc.espn_kickoff_corrections(games)[0] == {"om": moved} and len(calls) == 5
