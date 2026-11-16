@@ -268,3 +268,78 @@ class TestDeferralsInEmail:
         send_picks_email([make_pick()], [], sport="ncaaf", week=6, season=2026, dry_run=True,
                          subject_suffix=" — Thursday follow-up")
         assert "Subject: [CFB] Agent Picks — Week 6, 2026 — Thursday follow-up" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Sending: a temporary failure is tried again (Nov 16, 2026: Gmail's 421 at 2:15 AM)
+# ---------------------------------------------------------------------------
+
+EMAIL_CONFIG = {"notifications": {"email": {"enabled": True, "sender_email": "a@example.com",
+                                            "recipient_emails": ["b@example.com"], "smtp_server": "smtp.example.com",
+                                            "smtp_port": 587, "sender_password": "x"}}}
+
+
+def fake_smtp(failures):
+    """An SMTP class whose first sends raise the given errors, then succeed."""
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, *args):
+            pass
+
+        def sendmail(self, sender, recipients, message):
+            if failures:
+                raise failures.pop(0)
+            sent.append(message)
+
+    return FakeSMTP, sent
+
+
+def test_a_temporary_gmail_failure_is_tried_again(monkeypatch):
+    import smtplib
+    from src import notifier
+    smtp, sent = fake_smtp([smtplib.SMTPResponseException(421, b"4.3.0 Temporary System Problem"),
+                            smtplib.SMTPServerDisconnected("dropped")])
+    waits = []
+    monkeypatch.setattr(notifier.smtplib, "SMTP", smtp)
+    monkeypatch.setattr(notifier.time, "sleep", waits.append)
+    assert notifier.send_email("s", "body", None, EMAIL_CONFIG) is True
+    assert len(sent) == 1 and waits == [60, 120]
+
+
+def test_a_permanent_failure_is_not_tried_again(monkeypatch):
+    import smtplib
+    import pytest
+    from src import notifier
+    smtp, sent = fake_smtp([smtplib.SMTPResponseException(550, b"5.7.1 rejected")])
+    waits = []
+    monkeypatch.setattr(notifier.smtplib, "SMTP", smtp)
+    monkeypatch.setattr(notifier.time, "sleep", waits.append)
+    with pytest.raises(smtplib.SMTPResponseException):
+        notifier.send_email("s", "body", None, EMAIL_CONFIG)
+    assert waits == [] and sent == []
+
+
+def test_it_gives_up_after_the_last_wait(monkeypatch):
+    import smtplib
+    import pytest
+    from src import notifier
+    smtp, sent = fake_smtp([smtplib.SMTPResponseException(421, b"busy") for _ in range(4)])
+    waits = []
+    monkeypatch.setattr(notifier.smtplib, "SMTP", smtp)
+    monkeypatch.setattr(notifier.time, "sleep", waits.append)
+    with pytest.raises(smtplib.SMTPResponseException):
+        notifier.send_email("s", "body", None, EMAIL_CONFIG)
+    assert waits == list(notifier.RETRY_WAITS) and sent == []
