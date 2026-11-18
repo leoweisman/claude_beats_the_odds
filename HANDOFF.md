@@ -2,11 +2,11 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Tue Nov 17, 2026 (9:15 PM ET).*
+*Last updated: Tue Nov 17, 2026 (9:45 PM ET).*
 
 ## Tonight (Tue Nov 17)
 
-- **Both 11 PM weekly jobs are HELD** (launchd bootout at 9:07 PM; the operator's OK: start may move to the 12:40 AM usage reset). Week 11 Self-Improving pass reviews running since 9:06 PM, then the Week 12 lessons rebuild (`--week 12 --rebuild`), then both weekly jobs by hand with `--note`, then switch the schedules back on: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.cfbagent.weekly.plist` (and `...si-weekly.plist`).
+- **Both 11 PM weekly jobs are HELD** (launchd bootout at 9:07 PM; the operator's OK: start may move to the 12:40 AM usage reset). Week 11 Self-Improving pass reviews done 9:24 PM (51 passes, 22 games, none unclear; 25 right, 9 sound caution, 6 late news, 11 market came to lean); Week 12 lessons rebuilt 9:41 PM → `lessons-3c2c605d` (Week 11's 2 pass cards in, both Under leans; 66 cards; Monday's `e2212795` in `superseded/`; ground stop still treated as news after the bet, no road-team rule). Next: both weekly jobs by hand with `--note`, then switch the schedules back on: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.cfbagent.weekly.plist` (and `...si-weekly.plist`).
 
 ## Current state
 
