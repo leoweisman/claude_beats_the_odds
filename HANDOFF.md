@@ -2,11 +2,12 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Tue Nov 17, 2026 (9:45 PM ET).*
+*Last updated: Wed Nov 18, 2026 (3:30 AM ET).*
 
-## Tonight (Tue Nov 17)
+## Week 12 runs (done Wed Nov 18)
 
-- **Both 11 PM weekly jobs are HELD** (launchd bootout at 9:07 PM; the operator's OK: start may move to the 12:40 AM usage reset). Week 11 Self-Improving pass reviews done 9:24 PM (51 passes, 22 games, none unclear; 25 right, 9 sound caution, 6 late news, 11 market came to lean); Week 12 lessons rebuilt 9:41 PM → `lessons-3c2c605d` (Week 11's 2 pass cards in, both Under leans; 66 cards; Monday's `e2212795` in `superseded/`; ground stop still treated as news after the bet, no road-team rule). Next: both weekly jobs by hand with `--note`, then switch the schedules back on: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.cfbagent.weekly.plist` (and `...si-weekly.plist`).
+- Held from 11 PM for the Week 11 pass reviews (51, none unclear) and a Week 12 lessons rebuild (`lessons-3c2c605d`), then run by hand after the usage reset with `--note`, one arm after the other, 8 deep dives at a time (config back to the default 4 afterwards; 11 PM schedules switched back on at 3:25 AM). Self-Improving 2:33–3:05 AM: 24 games, 4 picks (all 0.25u, three unders, none at Novig; all three with a Pinnacle price below break-even against it at the pick), 61 passes, 7 deferrals re-running Wed 8:30 PM–Thu 10 PM. Control 3:05–3:25 AM: 24 games, 19 picks, 51 passes. Credits 6,266.
+- New: `scripts/progress.py` (deep-dive progress bar; `--watch` only in a separate Terminal window, since `!` shows output only when a command ends). Proposed, waiting for the operator: a rolling pool instead of fixed batches of deep dives.
 
 ## Current state
 
