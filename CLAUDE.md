@@ -196,6 +196,10 @@ python scripts/weekly_job.py
 # Rehearsal on a temporary copy of the database, email printed instead of sent
 python scripts/weekly_job.py --dry-run --max-deep-dives 2
 
+# How far along a weekly run is: a bar of deep dives done, what's running, an estimated finish (read only; both arms)
+python scripts/progress.py --watch
+python scripts/progress.py --log <log file>     # a run started by hand, logged outside logs/
+
 # Rehearse a scheduled run on another day (dry runs only)
 python scripts/weekly_job.py --dry-run --max-deep-dives 2 --as-of 2026-10-06T23:00-04:00
 
