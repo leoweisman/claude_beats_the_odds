@@ -2,12 +2,15 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Wed Nov 18, 2026 (3:30 AM ET).*
+*Last updated: Mon Nov 23, 2026 (2:40 PM ET).*
 
-## Week 12 runs (done Wed Nov 18)
+## This week (Week 13), as of Mon Nov 23, 2:40 PM
 
-- Held from 11 PM for the Week 11 pass reviews (51, none unclear) and a Week 12 lessons rebuild (`lessons-3c2c605d`), then run by hand after the usage reset with `--note`, one arm after the other, 8 deep dives at a time (config back to the default 4 afterwards; 11 PM schedules switched back on at 3:25 AM). Self-Improving 2:33–3:05 AM: 24 games, 4 picks (all 0.25u, three unders, none at Novig; all three with a Pinnacle price below break-even against it at the pick), 61 passes, 7 deferrals re-running Wed 8:30 PM–Thu 10 PM. Control 3:05–3:25 AM: 24 games, 19 picks, 51 passes. Credits 6,266.
-- New: `scripts/progress.py` (deep-dive progress bar; `--watch` only in a separate Terminal window, since `!` shows output only when a command ends). Proposed, waiting for the operator: a rolling pool instead of fixed batches of deep dives.
+- **API plan upgraded to 100,000 credits for the month** (the operator, Nov 23): credit limits no longer constrain the season. The Week 12 Control results run spent ~4,100 (about 3,350 of it line-path alternates bought afterwards); credits had fallen to ~1,720 before the upgrade.
+- **Week 12 results** (Sun Nov 22): Self-Improving 5-0, CLV +10.9% book / +11.0% median / +2.9% Pinnacle fair (+3.2% with the Alabama estimate) — its best week; Control 19 picks.
+- **Week 12 pass reviews** run by hand Nov 23 (67 passes, none unclear: 38 right, 17 market came to lean, 7 late news, 3 sound caution, 1 missed value, 1 missed information). The noon Week 13 rebuild (`lessons-e9405bd7`, in `superseded/`) ran without them; **rebuilt 2:35 PM → `lessons-3a36339d`** (73 cards; Week 12's 2 pass cards added; only lesson 3's title changed). The 12 pass cards in use: 7 sides, 5 unders, no overs.
+- **Two subagent reports in, waiting for the operator's decisions** (my sorting: do / do with changes / don't): a code review of everything since Oct 31 (1 high bug — a re-run due at its latest allowed slot is always marked missed; 3 medium — results crash with two pending weeks, the benchmark and pass fallback use stale pre-delay closes, pass cards dropped by a rebuild; a guardrail question about decision-time fair-price wording on cards; 4 low; cleanup) and an API efficiency audit (Week 12 ≈ 4,560 credits; A–E could bring it to ~1,000–1,100 with no data lost; D, live closing lines, needs a side-by-side trial). Proposed for before Tue 11 PM: the re-run slot fix, the two-pending-weeks fix, and live alternates for every analyzed game at re-run/follow-up checkpoints.
+- **Still to do:** schedule pass reviews in the Sun/Mon review jobs (missed by hand two weeks running); the visual map of how the files connect (after the fixes); Option B test design.
 
 ## Current state
 
