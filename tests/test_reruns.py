@@ -89,8 +89,22 @@ def test_a_rerun_the_laptop_slept_through_runs_on_waking_or_passes_after_the_lat
     due, _ = rr.claim_due(tmp_path, et(6, 7, 3))                            # woke Friday morning: runs now
     assert len(due) == 1
     rr.finish(tmp_path, due[0], status="scheduled")                         # (as if it had been put back)
-    due, missed = rr.claim_due(tmp_path, et(7, 14, 5))                       # past 90 minutes before kickoff
+    due, missed = rr.claim_due(tmp_path, et(7, 14, 6))                       # past 90 minutes (+5 grace) before kickoff
     assert not due and missed[0]["status"] == "missed" and missed[0]["result"] == "pass"
+
+
+def test_a_rerun_due_at_the_latest_slot_runs_when_the_job_starts_a_few_seconds_late(tmp_path):
+    """Nov 23, 2026: launchd starts the job seconds after the quarter; the latest slot used to be marked missed."""
+    rr.schedule_deferrals([_deferral()], {"g1": KICKOFF}, {("g1", "total"): "Saturday Nov 7, 2:00 PM ET"},
+                          TUESDAY, 10, 2026, tmp_path)
+    due, missed = rr.claim_due(tmp_path, et(7, 14, 0) + timedelta(seconds=5))
+    assert len(due) == 1 and not missed
+    # A missing RERUN_AT for a game before Thursday night defaults to the latest slot, which must also run
+    thursday = datetime(2026, 11, 5, 19, 30, tzinfo=EASTERN)
+    rr.schedule_deferrals([_deferral(game_id="g2")], {"g2": thursday}, {}, TUESDAY, 10, 2026, tmp_path)
+    due, missed = rr.claim_due(tmp_path, et(5, 18, 0) + timedelta(seconds=5))
+    assert [i["game_id"] for i in due] == ["g2"] and not missed
+    assert rr.too_late(et(5, 18, 5), thursday) is False and rr.too_late(et(5, 18, 6), thursday) is True
 
 
 def test_a_failed_rerun_is_tried_once_more_then_left_undecided(tmp_path):

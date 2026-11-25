@@ -39,6 +39,7 @@ RERUNS_FROM_WEEK = {2026: 10}
 
 QUARTERS = (0, 15, 30, 45)
 LATEST_BEFORE_KICKOFF = timedelta(minutes=90)
+RERUN_GRACE = timedelta(minutes=5)            # start-up allowance at the latest slot (see too_late)
 FALLBACK_WEEKDAY, FALLBACK_TIME = 3, time(21, 0)       # Thursday 9:00 PM ET (Monday = 0)
 MAX_ATTEMPTS = 2                                       # the first re-run may move once; the second decides
 MAX_FAILURES = 2                                       # a re-run that fails twice is left undecided (a pass)
@@ -92,6 +93,16 @@ def latest_rerun(kickoff: datetime) -> datetime:
     """The latest time a re-run may be chosen for: 90 minutes before kickoff, rounded down to the quarter hour."""
     latest = (kickoff - LATEST_BEFORE_KICKOFF).astimezone(EASTERN)
     return latest.replace(minute=latest.minute - latest.minute % 15, second=0, microsecond=0)
+
+
+def too_late(now: datetime, kickoff: datetime) -> bool:
+    """
+    Whether a re-run for a game kicking off at `kickoff` can no longer run at `now`: more than 90 minutes
+    before kickoff has passed, allowing RERUN_GRACE for the job's start-up. launchd starts the job a few
+    seconds after the quarter, so a re-run due at the latest allowed slot (kickoff minus 90 minutes,
+    rounded down) used to be marked missed every time (found Nov 23, 2026).
+    """
+    return now > kickoff - LATEST_BEFORE_KICKOFF + RERUN_GRACE
 
 
 def fallback_time(now: datetime, kickoff: datetime) -> Optional[datetime]:
@@ -332,7 +343,7 @@ def claim_due(root: Path, now: datetime) -> tuple[list[dict], list[dict]]:
                 if datetime.fromisoformat(item["rerun_at"]) > now:
                     continue
                 kickoff = datetime.fromisoformat(item["kickoff"]) if item.get("kickoff") else None
-                if kickoff is not None and now > kickoff - LATEST_BEFORE_KICKOFF:
+                if kickoff is not None and too_late(now, kickoff):
                     item.update(status="missed", result="pass", finished_at=now.isoformat(),
                                 result_note=f"Nothing had run by 90 minutes before kickoff (the re-run was due "
                                             f"{item['rerun_at_text']}; the laptop was probably asleep), so it is a pass.")
