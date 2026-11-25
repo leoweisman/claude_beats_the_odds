@@ -927,3 +927,12 @@ def test_one_espn_read_is_kept_for_the_rest_of_the_run(monkeypatch):
     games = [("om", "Oklahoma Sooners", "Ole Miss Rebels", listed)]
     assert sc.espn_kickoff_corrections(games)[0] == {"om": moved}
     assert sc.espn_kickoff_corrections(games)[0] == {"om": moved} and len(calls) == 5
+
+
+def test_two_pending_weeks_are_both_processed(env):
+    """Nov 23, 2026: a variable reused inside the week loop crashed the run when two weeks were pending."""
+    env.log()                                                        # Week 5, Auburn @ Georgia
+    env.log(week=6, **IOWA)                                          # Week 6, also started, also not sent
+    client = FakeClient(scores=[GEORGIA_FINAL, IOWA_FINAL])
+    report = env.run(client, SATURDAY_NIGHT)
+    assert [w.week for w in report.weeks] == [5, 6]
