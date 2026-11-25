@@ -34,6 +34,7 @@ import logging
 import shutil
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from scripts.weekly_job import load_env_file
-from src.arms import SELF_IMPROVING, SI_CFBD_CACHE_DIR
+from src.arms import SELF_IMPROVING, SI_CFBD_CACHE_DIR, get_arm
 from src.cfbd_client import CFBDClient
 from src.claude_runner import DEFAULT_MODEL, find_claude
 from src.config_loader import load_config
@@ -49,6 +50,7 @@ from src.exports import write_exports
 from src.line_path import arm_db_paths, checkpoint_before_run, our_books_boards
 from src.notifier import send_email, send_picks_email
 from src.odds_client import OddsClient
+from src.option_b import pinnacle_for_run
 from src.self_improving.reruns import all_items, claim_due, format_et, release_failed, slot_label
 from src.self_improving.weekly import SIPaths, default_paths, run_si_rerun_batch
 from src.weekly_job import SPORT
@@ -85,13 +87,21 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Work on temporary copies; print the email")
     parser.add_argument("--as-of", default="", help="Dry runs only: act as if it were this time (ISO format)")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--arm", default="self_improving", choices=["self_improving", "option_b"],
+                        help="self_improving (default), or option_b: the Option B test arm's re-runs")
     parser.add_argument("--root", default="", help="Dry runs only: copy this Self-Improving data folder (e.g. a "
                                                      "Tuesday dry run's temporary folder) instead of the real one")
     args = parser.parse_args()
     if (args.as_of or args.root) and not args.dry_run:
         parser.error("--as-of and --root can only be used with --dry-run")
 
-    paths = SIPaths(root=Path(args.root)) if args.root else default_paths()
+    global LABEL
+    arm = get_arm(args.arm)
+    LABEL = arm.label
+    if args.root:
+        paths = SIPaths(root=Path(args.root))
+    else:
+        paths = default_paths() if arm.key == "self_improving" else SIPaths(root=arm.data_dir)
     if args.show:
         show(paths)
         return 0
@@ -111,7 +121,7 @@ def main() -> int:
 
     due, missed = claim_due(paths.root, now)
     if not due and not missed:
-        print(f"  {now.astimezone().strftime('%Y-%m-%d %H:%M')}: no Self-Improving re-run is due.")
+        print(f"  {now.astimezone().strftime('%Y-%m-%d %H:%M')}: no {LABEL} re-run is due.")
         if temp_dir is not None:
             shutil.rmtree(temp_dir, ignore_errors=True)
         return 0
@@ -136,11 +146,15 @@ def main() -> int:
         if week_due and not args.dry_run:
             # The re-run's pick-moment checkpoint (with Pinnacle; never shown to the deep dive)
             print(f"  {checkpoint_before_run(client, config, week, season, label, now)}")
+        week_paths = paths
+        if week_due and arm.key == "option_b":
+            # Pinnacle's prices from the re-run's own checkpoint (the same moment as its odds), for the prompt
+            week_paths = replace(paths, pinnacle=pinnacle_for_run(client, config, week, season, label, now))
         boards = our_books_boards(week, season, config, before=now, db_paths=arm_db_paths()) if week_due else []
         try:
             report = run_si_rerun_batch(
                 config, client, week_due, label, cfbd=CFBDClient(cache_dir=SI_CFBD_CACHE_DIR),
-                now=now if args.as_of else None, model=args.model, claude_path=claude_path, paths=paths,
+                now=now if args.as_of else None, model=args.model, claude_path=claude_path, paths=week_paths,
                 earlier_pulls=boards, missed=week_missed,
             )
         except Exception as e:
@@ -165,7 +179,7 @@ def main() -> int:
               f"{len(report.deferrals)} moved")
         if not args.dry_run:
             try:
-                write_exports(SPORT, season, SELF_IMPROVING.db_path, SELF_IMPROVING.exports_dir)
+                write_exports(SPORT, season, arm.db_path, arm.exports_dir)
             except Exception as e:
                 logger.warning("CSV exports were not updated: %s", e)
         try:

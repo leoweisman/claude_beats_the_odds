@@ -78,7 +78,10 @@ class Arm:
 CONTROL = Arm(key="control", label="Control", data_dir=DATA_DIR)
 SELF_IMPROVING = Arm(key="self_improving", label="Self-Improving", data_dir=DATA_DIR / "self_improving")
 
-ARMS = {arm.key: arm for arm in (CONTROL, SELF_IMPROVING)}
+# The Option B test arm (src/option_b.py; the operator's design, Nov 24, 2026): the Self-Improving analysis with
+# Pinnacle's current prices shown, kept in its own folder and never mixed into the other two arms' numbers
+OPTION_B = Arm(key="option_b", label="Option B test", data_dir=DATA_DIR / "option_b")
+ARMS = {arm.key: arm for arm in (CONTROL, SELF_IMPROVING, OPTION_B)}
 
 
 def get_arm(key: str) -> Arm:

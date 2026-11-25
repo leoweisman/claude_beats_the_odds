@@ -191,6 +191,32 @@ JOBS = [
         "when": [{"Weekday": 1, "Hour": 12, "Minute": 0}],
         "log": "self_improving_lessons.log",
     },
+    # ---- The Option B test arm (src/option_b.py; the operator's design, Nov 24, 2026) ----
+    {
+        "label": "com.cfbagent.optionb-reruns",
+        "description": "Option B test: re-runs of deferred decisions (only if any are due) — every 15 minutes, "
+                       "a minute after the Self-Improving job so they share its checkpoint",
+        "script": "si_rerun_job.py",
+        "args": ["--arm", "option_b"],
+        "when": [{"Minute": m} for m in (1, 16, 31, 46)],
+        "log": "option_b_rerun_job.log",
+    },
+    {
+        "label": "com.cfbagent.optionb-results",
+        "description": "Option B test: results — Sunday 2:30 AM",
+        "script": "post_mortem.py",
+        "args": ["--arm", "option_b"],
+        "when": [{"Weekday": 0, "Hour": 2, "Minute": 30}],
+        "log": "option_b_results_job.log",
+    },
+    {
+        "label": "com.cfbagent.optionb-results-final",
+        "description": "Option B test: results (final run, only if needed) — Monday 2:30 AM",
+        "script": "post_mortem.py",
+        "args": ["--final", "--arm", "option_b"],
+        "when": [{"Weekday": 1, "Hour": 2, "Minute": 30}],
+        "log": "option_b_results_job.log",
+    },
     # ---- Both arms ----
     {
         "label": "com.cfbagent.line-checkpoints",

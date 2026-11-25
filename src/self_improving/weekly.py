@@ -90,6 +90,13 @@ class SIPaths:
     root: Path
     sunday_dir: Path = SI_SUNDAY_SNAPSHOTS_DIR      # read; a missed Sunday pull is bought into here
     lessons_dir: Path = SI_LESSONS_DIR              # read only
+    # The Option B test only (src/option_b.py): each game's Pinnacle text for the prompt. None for the
+    # Self-Improving arm, whose prompt never shows Pinnacle.
+    pinnacle: Optional[dict[str, str]] = None
+
+    @property
+    def variant(self) -> str:
+        return "option_b" if self.pinnacle is not None else ""
 
     @property
     def db_path(self) -> Path:
@@ -200,6 +207,8 @@ def dive_one(
         away_rank=find_rank(away, rankings) or "", home_rank=find_rank(home, rankings) or "",
         extra_note=extra_note, allow_defer=(stage == "main"),
         latest_rerun=format_et(latest_rerun(kickoff)) if kickoff else "",
+        pinnacle_table=(None if paths.pinnacle is None else paths.pinnacle.get(
+            game.get("id", ""), "Pinnacle had no price for this game at the moment; it often posts college lines late.")),
     )
     transcripts = paths.transcripts(week, season)
     slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
@@ -219,7 +228,7 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
             model: str, paths: SIPaths, extra_passes: dict[str, list[dict]] | None = None,
             pull_timing: Optional[str] = None) -> None:
     """Record analyzed games, picks and the Self-Improving extras."""
-    prompt_version = si_prompt_version(stage)
+    prompt_version = si_prompt_version(stage, paths.variant)
     pull_timing = pull_timing or ("standard" if stage == "main" else "followup")
     now_text = datetime.now(timezone.utc).isoformat()
     for dive in dives:

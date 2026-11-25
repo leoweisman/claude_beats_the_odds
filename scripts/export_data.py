@@ -31,7 +31,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Rewrite the season's CSV exports from the database.")
     parser.add_argument("--season", type=int, default=None, help="Season year (default: from config.yaml)")
     parser.add_argument("--sport", default="ncaaf", choices=["ncaaf", "ncaab", "ncaaw"], help="Sport (default: ncaaf)")
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm of the experiment (default: control)")
     args = parser.parse_args()
     arm = get_arm(args.arm)

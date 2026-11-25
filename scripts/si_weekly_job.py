@@ -24,6 +24,7 @@ import logging
 import shutil
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from scripts.weekly_job import load_env_file
-from src.arms import SELF_IMPROVING
+from src.arms import SELF_IMPROVING, get_arm
 from src.cfbd_client import CFBDClient
 from src.arms import SI_CFBD_CACHE_DIR
 from src.claude_runner import DEFAULT_MODEL, find_claude
@@ -45,6 +46,7 @@ from src.pick_logger import get_picks
 from src.self_improving.weekly import SIPaths, default_paths, run_si_weekly_job
 from src.weekly_job import SPORT, WeeklyJobError, current_week
 from src.line_path import checkpoint_before_run
+from src.option_b import pinnacle_for_run
 
 logging.basicConfig(
     level=logging.INFO,
@@ -69,6 +71,9 @@ def parse_args() -> argparse.Namespace:
                         help="Only analyze games that have no completed deep dive yet this week (after a failure)")
     parser.add_argument("--send-test-email", action="store_true",
                         help="Dry runs only: send the email for real, subject marked 'REHEARSAL (not logged)'")
+    parser.add_argument("--arm", default="self_improving", choices=["self_improving", "option_b"],
+                        help="self_improving (default), or option_b: the Option B test arm (same analysis, Pinnacle's "
+                             "current prices shown; its own folder)")
     parser.add_argument("--note", default="",
                         help="A note about this run (e.g. a delayed start), saved in the run_notes table and shown in the email")
     args = parser.parse_args()
@@ -93,7 +98,10 @@ def send_error_email(config: dict, error: str) -> None:
 
 
 def main() -> int:
+    global LABEL
     args = parse_args()
+    arm = get_arm(args.arm)
+    LABEL = arm.label
     load_env_file()
     try:
         config = load_config()
@@ -105,9 +113,9 @@ def main() -> int:
     client = OddsClient(config)
     cfbd = CFBDClient(cache_dir=SI_CFBD_CACHE_DIR)
     temp_dir = None
-    paths = default_paths()
+    paths = default_paths() if arm.key == "self_improving" else SIPaths(root=arm.data_dir)
     if args.dry_run:
-        temp_dir = Path(tempfile.mkdtemp(prefix="cfb-agent-si-dry-run-"))
+        temp_dir = Path(tempfile.mkdtemp(prefix=f"cfb-agent-{arm.key.replace('_', '-')}-dry-run-"))
         if paths.db_path.exists():
             shutil.copy(paths.db_path, temp_dir / "cfb_agent.db")
         if paths.picks_dir.exists():
@@ -133,6 +141,12 @@ def main() -> int:
             line_week = args.week if args.week is not None else current_week(config)
             line_season = args.season or config.get("season", {}).get("year")
             print(f"  {checkpoint_before_run(client, config, line_week, line_season, 'tue_pull')}")
+        if arm.key == "option_b":
+            # Pinnacle's prices from the same moment as the run's odds (the checkpoint just taken), for the prompt
+            week_b = args.week if args.week is not None else current_week(config, as_of or datetime.now().astimezone())
+            season_b = args.season or config.get("season", {}).get("year")
+            paths = replace(paths, pinnacle=pinnacle_for_run(client, config, week_b, season_b, "tue_pull", as_of))
+            print(f"  Option B: Pinnacle's prices for {len(paths.pinnacle)} game(s) on the board")
         report = run_si_weekly_job(
             config, client, cfbd=cfbd, week=args.week, season=args.season, now=as_of, model=args.model,
             claude_path=claude_path, max_deep_dives=args.max_deep_dives, paths=paths, skip_game_ids=skip,
@@ -154,7 +168,7 @@ def main() -> int:
           f"{len(report.passes)} pass(es), {len(report.rejected)} rejected, {report.cfbd_calls} CFBD calls")
     if not args.dry_run:
         try:
-            write_exports(SPORT, report.season, SELF_IMPROVING.db_path, SELF_IMPROVING.exports_dir)
+            write_exports(SPORT, report.season, arm.db_path, arm.exports_dir)
         except Exception as e:
             logger.warning("CSV exports were not updated: %s", e)
 
@@ -175,7 +189,7 @@ def main() -> int:
     except Exception as e:
         logger.error("Picks were logged but the email could not be sent: %s", e)
         print(f"\nERROR: picks were logged, but the email could not be sent ({e}).")
-        print(f"  Send it by hand: python scripts/send_picks_email.py --arm self_improving --week {report.week} "
+        print(f"  Send it by hand: python scripts/send_picks_email.py --arm {arm.key} --week {report.week} "
               f"--season {report.season} --sport {SPORT}")
         return 1
     finally:

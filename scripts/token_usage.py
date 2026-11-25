@@ -63,7 +63,7 @@ def main() -> int:
     parser.add_argument("--week", type=int, required=True)
     parser.add_argument("--season", type=int, default=2026)
     parser.add_argument("--sport", default="ncaaf")
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"])
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"])
     args = parser.parse_args()
 
     folder = get_arm(args.arm).deep_dives_dir / f"{args.sport}_week_{args.week}_{args.season}"

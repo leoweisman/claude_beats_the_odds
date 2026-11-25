@@ -55,7 +55,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--regrade", action="store_true",
                         help="Also re-grade picks that already have a result (to correct a wrong score)")
     parser.add_argument("--yes", action="store_true", help="Don't ask for confirmation")
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm's picks to grade (default: control)")
     return parser.parse_args()
 
