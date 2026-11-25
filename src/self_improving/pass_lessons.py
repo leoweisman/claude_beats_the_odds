@@ -31,8 +31,8 @@ from src.grading import format_clv_pct
 from src.pass_outcomes import get_outcomes
 from src.pass_review import PASS_VERDICTS, get_pass_reviews, pass_reasons
 from src.pick_logger import get_picks
+from src.self_improving.lessons import PASS_SOURCE
 
-PASS_SOURCE = "pass"
 EV_RE = re.compile(r"([+\-−]?\d+(?:\.\d+)?)\s*%\s*\)?\s*EV|EV\s*([+\-−]?\d+(?:\.\d+)?)\s*%", re.I)
 VALUE_LEFT = ("market_came_to_lean", "missed_value", "missed_information", "late_news")
 CAUTION_RIGHT = ("sound_caution", "right_pass")

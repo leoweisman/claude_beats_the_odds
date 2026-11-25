@@ -109,3 +109,22 @@ def test_a_bad_answer_is_retried_then_left_unclear(env, tmp_path):
     stored = {r["bet_type"]: r for r in pr.get_pass_reviews(2026, 7, env.db).values()}
     assert stored["spread"]["verdict"] == "right_pass"
     assert stored["total"]["verdict"] == "unclear" and stored["total"]["flags"]
+
+
+def test_an_unlisted_held_back_reason_is_counted_as_other():
+    fields, problems = pr.parse_pass_reviews(block("spread", HELD_BACK_BY="the vibes were off"), ["spread"])
+    assert not problems and fields["spread"]["held_back_by"] == "other"
+    assert fields["spread"]["held_back_detail"].startswith("(the vibes were off)")
+
+
+def test_a_pass_left_unclear_is_reviewed_again_next_run(env, tmp_path):
+    _measured(env)
+    first = Runner(block("spread"), block("spread"))                       # total and moneyline unclear
+    kw = dict(cfbd=NoCFBD(), db_path=env.db, deep_dives_dir=env.dives, picks_dir=tmp_path / "picks",
+              reviews_dir=tmp_path / "reviews", save_dir=tmp_path / "s", line_path_dir=env.dir)
+    pr.run_pass_review_job(env.config, 2026, [7], runner=first, **kw)
+    second = Runner(block("total") + block("moneyline", "sound_caution"))       # only the unclear ones are asked again
+    pr.run_pass_review_job(env.config, 2026, [7], runner=second, **kw)
+    assert len(second.prompts) == 1
+    stored = {r["bet_type"]: r["verdict"] for r in pr.get_pass_reviews(2026, 7, env.db).values()}
+    assert stored == {"spread": "right_pass", "total": "right_pass", "moneyline": "sound_caution"}

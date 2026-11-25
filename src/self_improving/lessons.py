@@ -38,12 +38,11 @@ from typing import Optional
 
 from src.arms import SELF_IMPROVING, SI_LESSONS_DIR
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, run_claude
-from src.data_models import AnalyzedGame, Pick, PickReview
+from src.data_models import Pick, PickReview
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
 from src.pick_logger import get_picks
 from src.review_log import get_reviews
-from src.self_improving.reruns import is_rerun
 from src.team_names import match_strength
 
 logger = logging.getLogger(__name__)
@@ -412,126 +411,6 @@ def parse_builder_output(text: str, new_ids: list[str], total: int) -> tuple[dic
     return {i: c for i, c in cards.items() if i in new_ids}, lessons, problems
 
 
-# ---------------------------------------------------------------------------
-# How the market closed on every analyzed bet (picks and passes)
-# ---------------------------------------------------------------------------
-
-BET_FIELDS = {   # bet type: (market, fair, close, decision) columns of games_analyzed
-    "spread": ("market_home_spread", "fair_home_spread", "closing_home_spread", "spread_decision"),
-    "total": ("market_total", "fair_total", "closing_total", "total_decision"),
-}
-
-
-@dataclass
-class BetOutcome:
-    """One decided bet: where the market was, the fair line, and where it closed (in points)."""
-
-    game: AnalyzedGame
-    bet_type: str
-    decision: str            # "pick" or "pass"
-    market: float
-    fair: float
-    close: float
-
-    @property
-    def toward_fair(self) -> Optional[float]:
-        """Points the close moved toward the fair line (negative: away); None if fair = market."""
-        gap = self.fair - self.market
-        if gap == 0:
-            return None
-        return (self.close - self.market) * (1 if gap > 0 else -1)
-
-
-def decided_bets(week: int, season: int, db_path: Path | None = None) -> list[BetOutcome]:
-    """
-    Every spread and total the deep dives picked or passed before `week`, with a
-    fair line and a close. A bet deferred on Tuesday counts with its Thursday
-    decision. Moneylines are left out: their close is a price, not a line.
-    """
-    games: dict[str, dict[str, AnalyzedGame]] = {}
-    for game in get_analyzed_games(sport=SPORT, season=season, db_path=db_path):
-        if game.week < week:
-            games.setdefault(game.game_id, {})[game.pull_timing] = game
-    bets = []
-    for by_timing in games.values():
-        if "standard" not in by_timing:
-            continue
-        for bet_type, (market_f, fair_f, close_f, decision_f) in BET_FIELDS.items():
-            game = by_timing["standard"]
-            if getattr(game, decision_f) == "defer" and "followup" in by_timing:
-                game = by_timing["followup"]
-            elif getattr(game, decision_f) == "defer":
-                # From Week 10, 2026: the re-run that decided it (a re-run may have moved it once)
-                for timing in sorted(t for t in by_timing if is_rerun(t)):
-                    if (getattr(by_timing[timing], decision_f) or "").split(":")[0].strip() in ("pick", "pass"):
-                        game = by_timing[timing]
-                        break
-            decision = getattr(game, decision_f).split(":")[0].strip()
-            values = [getattr(game, f) for f in (market_f, fair_f, close_f)]
-            if decision in ("pick", "pass") and None not in values:
-                bets.append(BetOutcome(game, bet_type, decision, *values))
-    return sorted(bets, key=lambda b: (b.game.week, b.game.commence_time, b.game.home_team, b.bet_type))
-
-
-def _summary_line(label: str, bets: list[BetOutcome]) -> str:
-    moved = [b.toward_fair for b in bets if b.toward_fair is not None]
-    same = len(bets) - len(moved)
-    if not moved:
-        return f"- {label}: {len(bets)}, all with the fair line the same as the market."
-    toward, away = sum(1 for m in moved if m > 0), sum(1 for m in moved if m < 0)
-    return (f"- {label}: {len(bets)}. Of the {len(moved)} where the fair line differed from the market, the close "
-            f"moved toward it in {toward}, away from it in {away} and not at all in {len(moved) - toward - away} "
-            f"(on average {sum(moved) / len(moved):+.2f} points toward it); {same} had the fair line the same as "
-            "the market.")
-
-
-def _bet_line(b: BetOutcome) -> str:
-    g = b.game
-    what = "picked" if b.decision == "pick" else "passed"
-    if b.bet_type == "spread":
-        numbers = f"market {g.home_team} {b.market:+g}, fair {b.fair:+g}, close {b.close:+g}"
-    else:
-        numbers = f"market {b.market:g}, fair {b.fair:g}, close {b.close:g}"
-    move = b.toward_fair
-    if move is None:
-        verdict = "fair line the same as the market"
-    elif move == 0:
-        verdict = "the close didn't move"
-    else:
-        verdict = f"moved {abs(move):g} {'toward' if move > 0 else 'away from'} the fair line"
-        if move > abs(b.fair - b.market):
-            verdict += ", past it"
-    return f"- Week {g.week}, {g.away_team} at {g.home_team}, {b.bet_type} ({what}): {numbers} — {verdict}"
-
-
-def market_outcomes(week: int, season: int, db_path: Path | None = None) -> str:
-    """
-    The builder's section on how the market closed on every analyzed bet, so
-    passes count as evidence alongside the reviewed picks. Uses only the
-    market, the deep dive's own fair line and the close (the median of our
-    books, never Pinnacle) from the arm's own analyzed-game records.
-    """
-    bets = decided_bets(week, season, db_path)
-    if not bets:
-        return "No analyzed games with a fair line and a close yet."
-    lines = [
-        "Lines are from the median of the analyst's own books: the market when the game was analyzed, the "
-        "analysis's fair line (after blending toward the market) and the close. Spreads are the home team's. "
-        "Moneylines are not included.",
-        "",
-    ]
-    for bet_type in BET_FIELDS:
-        for decision, label in (("pick", "picks"), ("pass", "passes")):
-            lines.append(_summary_line(f"{bet_type.capitalize()} {label}",
-                                       [b for b in bets if b.bet_type == bet_type and b.decision == decision]))
-    for side, label in ((-1, "below"), (1, "above")):
-        group = [b for b in bets if b.bet_type == "total" and (b.fair - b.market) * side > 0]
-        if group:
-            lines.append(_summary_line(f"Totals with the fair total {label} the market (picks and passes)", group))
-    lines += ["", "Every bet:"] + [_bet_line(b) for b in bets]
-    return "\n".join(lines)
-
-
 @dataclass
 class RebuildReport:
     week: int
@@ -581,7 +460,8 @@ def rebuild_lessons(
     new_ids = [pid for pid in own_ids if pid not in cards]
     card_ids = [i for i in previous.card_ids if i in cards] + [i for i in own_ids if i in cards and i not in previous.card_ids]
     previous_numbered = re.sub(r"^These come from reviews.*?\n\n", "", previous.lessons, count=1, flags=re.DOTALL)
-    sources = [f"{SEED_SOURCE}:{i}" if cards.get(i, {}).get("source") == SEED_SOURCE else f"{OWN_SOURCE}:{i}" for i in card_ids]
+    source_of = lambda i: {SEED_SOURCE: SEED_SOURCE, PASS_SOURCE: PASS_SOURCE}.get(cards.get(i, {}).get("source"), OWN_SOURCE)
+    sources = [f"{source_of(i)}:{i}" for i in card_ids]
 
     if not new_ids and not rebuild_reason.strip() and existing.exists():
         # Already built for this week (e.g. by hand before the scheduled Monday run) and nothing new

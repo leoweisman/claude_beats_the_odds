@@ -187,15 +187,3 @@ def test_the_tuesday_email_puts_the_rerun_times_up_front(env):
                                [{"game": "A at B", "bet_type": "total", "waiting_for": "report", "pick_if": "Under"}],
                                "No picks.")
     assert "DEFERRED TO THURSDAY" in control and "Deferred to Thursday: 1" in control
-
-
-def test_lessons_count_a_deferred_bet_with_its_rerun_decision(env):
-    from src.data_models import AnalyzedGame
-    from src.game_log import log_analyzed_games
-    base = dict(game_id="g1", sport="ncaaf", season=2026, week=10, home_team="Alabama Crimson Tide",
-                away_team="Georgia Bulldogs", market_total=55.5, fair_total=53.5, closing_total=54.5)
-    log_analyzed_games([AnalyzedGame(pull_timing="standard", total_decision="defer", **base),
-                        AnalyzedGame(pull_timing="rerun_20261105T1945", total_decision="defer", **base),
-                        AnalyzedGame(pull_timing="rerun_20261106T1100", total_decision="pass", **base)], env.db_path)
-    bets = [b for b in L.decided_bets(11, 2026, env.db_path) if b.bet_type == "total"]
-    assert len(bets) == 1 and bets[0].decision == "pass" and bets[0].game.pull_timing == "rerun_20261106T1100"
