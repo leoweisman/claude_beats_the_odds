@@ -41,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--season", type=int, default=None, help="Season year (default: from config.yaml)")
     parser.add_argument("--sport", default="ncaaf", choices=["ncaaf", "ncaab", "ncaaw"], help="Sport (default: ncaaf)")
     parser.add_argument("--output", default="", help="Also write the report to this file")
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm of the experiment (default: control)")
     return parser.parse_args()
 

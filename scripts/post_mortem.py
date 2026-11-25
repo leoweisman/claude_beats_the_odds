@@ -95,7 +95,7 @@ def parse_args() -> argparse.Namespace:
                         help="Do the work and save the results, but don't send (or mark as sent) any email")
     parser.add_argument("--dry-run", action="store_true",
                         help="Work on a temporary copy of the database and print the email instead of sending")
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm of the experiment (default: control)")
     parser.add_argument("--recheck-clv", action="store_true",
                         help="Work out a week's CLV %% and Pinnacle numbers again (needs --week; prints before/after)")

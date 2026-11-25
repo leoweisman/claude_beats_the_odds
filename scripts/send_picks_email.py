@@ -71,7 +71,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Preview the email without sending",
     )
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm's picks (default: control)")
     parser.add_argument(
         "--sample",

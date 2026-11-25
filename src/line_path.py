@@ -1068,7 +1068,7 @@ def followup_will_run(week: int, season: int) -> bool:
     from src.pick_logger import get_latest_session, has_session
     from src.self_improving.reruns import uses_reruns
     for name, arm in ARMS.items():
-        if name == "self_improving" and uses_reruns(week, season):
+        if name != "control" and uses_reruns(week, season):      # the Self-Improving arm and the Option B test
             continue
         if (get_latest_session(SPORT, week, season, arm.picks_dir, stage="main")["deferrals"]
                 and not has_session(SPORT, week, season, "followup", arm.picks_dir)):

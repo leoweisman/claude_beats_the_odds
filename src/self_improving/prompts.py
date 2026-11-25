@@ -16,6 +16,7 @@ from different versions can be compared rather than mixed.
 """
 
 import hashlib
+from typing import Optional
 
 from src.analysis_prompts import CFB_FOLLOWUP_NOTE
 
@@ -363,7 +364,37 @@ This re-run was already moved once, so it can't be moved again: PICK or PASS. If
 unclear, PASS."""
 
 
-def si_prompt_version(stage: str = "main") -> str:
+# The Option B test (src/option_b.py; the operator's design, Nov 24, 2026): the test arm's prompt only, inserted
+# before "## Line Movement". The Self-Improving arm's prompt, and its version tag, are unchanged.
+OPTION_B_SECTION = """\
+## Pinnacle's Current Prices (a sharp book you can't bet)
+
+Pinnacle is a high-limit sportsbook whose prices are widely treated as sharp. It isn't
+available in New York, so you can't bet there and it isn't in the odds table above. Its
+prices at this moment are shown so you can check your own estimate against a sharp market.
+
+{pinnacle_table}
+
+The "vig-adjusted chance" is Pinnacle's two prices with its margin taken out. Read it with
+care:
+- It is Pinnacle's price now, not a fair price and not the closing price. Lines move between
+  now and kickoff, and a price that looks good against Pinnacle now can move away from you.
+- It is one strong estimate of this game, like the market consensus in the odds table, not
+  the answer. Treat it as part of the market: read it alongside the New York lines in step 1,
+  and let it inform your one blend toward the market in step 4. Don't adjust for it a second
+  time. Your own estimate, built from specific evidence, still decides the bet.
+- A New York price that beats Pinnacle's vig-adjusted chance is a price difference, not an
+  edge. Never bet a side for that reason alone: Pinnacle can be the one that is behind, and a
+  New York book can be ahead of it. Your EST_WIN_PROB and EV come from your own estimate at
+  the best New York price, as always; never copy Pinnacle's chance into them.
+- Equally, Pinnacle disagreeing with you is not by itself a reason to pass. Treat it as a
+  reason to look for what you might be missing (news, a lineup change, a weather update)
+  before you size the bet, and lower your estimate only for a reason you can name.
+
+"""
+
+
+def si_prompt_version(stage: str = "main", variant: str = "") -> str:
     """
     Version tag for the Self-Improving deep-dive prompt.
 
@@ -372,6 +403,8 @@ def si_prompt_version(stage: str = "main") -> str:
             decisions, from Week 10, 2026), or 'followup' (the Thursday
             follow-up, Weeks 6-9, 2026). Weeks before 10 ran 'main' with the
             Control's deferral section; this tag covers SI_DEFER_SECTION.
+        variant: 'option_b' for the Option B test arm (its own tag, ending
+            '-optionb'); '' for the Self-Improving arm.
     """
     text = SI_DEEP_DIVE + {
         "main": SI_DEFER_SECTION,
@@ -379,6 +412,9 @@ def si_prompt_version(stage: str = "main") -> str:
         "followup": CFB_FOLLOWUP_NOTE,
     }.get(stage, "")
     suffix = {"followup": "-followup", "rerun": "-rerun"}.get(stage, "")
+    if variant == "option_b":
+        text += OPTION_B_SECTION
+        suffix += "-optionb"
     return "si-deep-dive-" + hashlib.sha256(text.encode()).hexdigest()[:8] + suffix
 
 
@@ -401,6 +437,7 @@ def build_si_prompt(
     allow_defer: bool = False,
     tool_cap: int = TOOL_CAP,
     latest_rerun: str = "",
+    pinnacle_table: Optional[str] = None,
 ) -> str:
     """
     Build the Self-Improving deep-dive prompt for one game.
@@ -422,8 +459,11 @@ def build_si_prompt(
         tool_cap: Lookups allowed with the CFBD tool.
         latest_rerun: The latest re-run time allowed for this game, for display
             ('Sat Nov 7, 10:30 AM ET'); used in the deferral section.
+        pinnacle_table: The Option B test only: Pinnacle's current prices for this
+            game (src/option_b.py). None (the Self-Improving arm) leaves the prompt
+            exactly as it is.
     """
-    return SI_DEEP_DIVE.format(
+    prompt = SI_DEEP_DIVE.format(
         away_team=away_team,
         home_team=home_team,
         away_label=f"{away_rank} {away_team}".strip(),
@@ -444,3 +484,7 @@ def build_si_prompt(
                                               latest_rerun=latest_rerun or "90 minutes before kickoff")
         if allow_defer else "",
     )
+    if pinnacle_table is not None:
+        section = OPTION_B_SECTION.format(pinnacle_table=pinnacle_table.strip())
+        prompt = prompt.replace("## Line Movement\n", section + "## Line Movement\n", 1)
+    return prompt

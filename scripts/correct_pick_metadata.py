@@ -66,7 +66,7 @@ def main() -> int:
     parser.add_argument("--field", required=True, choices=sorted(METADATA_FIELDS | SI_EXTRAS_FIELDS))
     parser.add_argument("--value", default=None,
                         help="The corrected value (not used for pattern_check / est_win_prob, which come from the write-up)")
-    parser.add_argument("--arm", default="control", choices=["control", "self_improving"],
+    parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm's picks (default: control)")
     parser.add_argument("--pick-id", action="append", default=[], help="Full pick ID; repeat for several")
     parser.add_argument("--games-week", type=int, default=None,
