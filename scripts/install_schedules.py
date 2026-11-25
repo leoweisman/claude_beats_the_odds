@@ -194,10 +194,11 @@ JOBS = [
     # ---- Both arms ----
     {
         "label": "com.cfbagent.line-checkpoints",
-        "description": "Line path: odds checkpoint for both arms' picks — Wednesday, Thursday and Friday 9:00 PM",
+        "description": "Line path: odds checkpoint for both arms' picks — Sunday, Monday, Wednesday, Thursday and Friday 9:00 PM",
         "script": "line_path.py",
         "args": [],
-        "when": [{"Weekday": 3, "Hour": 21, "Minute": 0}, {"Weekday": 4, "Hour": 21, "Minute": 0},
+        "when": [{"Weekday": 0, "Hour": 21, "Minute": 0}, {"Weekday": 1, "Hour": 21, "Minute": 0},
+                 {"Weekday": 3, "Hour": 21, "Minute": 0}, {"Weekday": 4, "Hour": 21, "Minute": 0},
                  {"Weekday": 5, "Hour": 21, "Minute": 0}],
         "log": "line_checkpoints.log",
     },

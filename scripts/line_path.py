@@ -5,11 +5,14 @@ Line path — CFB Betting Analysis Agent
 Odds checkpoints through the week (see src/line_path.py), for both arms'
 picks. Nothing here changes a pick; Pinnacle is never shown to a deep dive.
 
-  Scheduled Wednesday, Thursday and Friday 9:00 PM ET (no options): takes
-  that evening's checkpoint live — every game at our books plus Pinnacle
-  (3 credits) and alternate lines for picks off their number (1 credit per
-  market). If the Mac ran it late (more than 90 minutes after 9 PM) it does
-  nothing, and the results job buys that checkpoint afterwards instead.
+  Scheduled Sunday, Monday, Wednesday, Thursday and Friday 9:00 PM ET (no
+  options; Sunday and Monday from Week 13, 2026): takes that evening's
+  checkpoint live — every game at our books plus Pinnacle (3 credits) and
+  both alternate markets for every game that matters (1 credit per market):
+  on Sunday and Monday the games the scope rules predict, later in the week
+  every game either arm analyzed, plus any bet's alternates. If the Mac ran
+  it late (more than 90 minutes after 9 PM) it does nothing, and the results
+  job buys that checkpoint afterwards instead.
 
 Usage:
   python scripts/line_path.py                              # the scheduled checkpoint, if due
@@ -31,7 +34,8 @@ from src.arms import ARMS
 from src.config_loader import load_config
 from src.pass_outcomes import all_stand_ins
 from src.line_path import (CHECKPOINT_NAMES, PATH_EXPLANATION, arm_db_paths, fill_week, get_path, live_label_for,
-                           path_table, screen_bets, screen_summary, split_lines, take_live_checkpoint, update_arm)
+                           path_table, screen_bets, screen_summary, split_lines, take_live_checkpoint, update_arm,
+                           analyzed_game_ids, predicted_scope)
 from src.odds_client import OddsClient
 from src.pick_logger import get_picks
 
@@ -73,12 +77,17 @@ def main() -> int:
     elif not args.show:
         due = live_label_for(datetime.now(timezone.utc), config)
         if due is None:
-            print("\n  No line-path checkpoint is due now (Wed/Thu/Fri 9:00-10:30 PM ET). "
+            print("\n  No line-path checkpoint is due now (Sun/Mon/Wed/Thu/Fri 9:00-10:30 PM ET). "
                   "Anything missed is bought by the results job.")
             return 0
         week, label = due
         try:
-            print(f"\n  {take_live_checkpoint(client, config, week, season, label, dbs, extra=all_stand_ins(week, season, config, dbs))}")
+            now = datetime.now(timezone.utc)
+            # Both alternate markets live for every game that matters now: before the Tuesday runs (Sunday and
+            # Monday) the games the scope rules predict, afterwards every game either arm analyzed
+            games = (lambda board: predicted_scope(board, config, week, now)) if label in ("sun_9pm", "mon_9pm") \
+                else analyzed_game_ids(week, season, dbs)
+            print(f"\n  {take_live_checkpoint(client, config, week, season, label, dbs, now, extra=all_stand_ins(week, season, config, dbs), games=games)}")
         except Exception as e:
             logger.exception("Line-path checkpoint failed")
             print(f"\n  The {label} checkpoint was not taken ({e}); the results job will buy it afterwards.")
