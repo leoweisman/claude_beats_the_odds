@@ -279,8 +279,8 @@ EMAIL_CONFIG = {"notifications": {"email": {"enabled": True, "sender_email": "a@
                                             "smtp_port": 587, "sender_password": "x"}}}
 
 
-def fake_smtp(failures):
-    """An SMTP class whose first sends raise the given errors, then succeed."""
+def fake_smtp(failures, quit_error=None):
+    """An SMTP class whose first sends raise the given errors, then succeed (`quit_error`: QUIT's reply fails)."""
     sent = []
 
     class FakeSMTP:
@@ -303,6 +303,13 @@ def fake_smtp(failures):
             if failures:
                 raise failures.pop(0)
             sent.append(message)
+
+        def quit(self):
+            if quit_error is not None:
+                raise quit_error
+
+        def close(self):
+            pass
 
     return FakeSMTP, sent
 
@@ -343,3 +350,29 @@ def test_it_gives_up_after_the_last_wait(monkeypatch):
     with pytest.raises(smtplib.SMTPResponseException):
         notifier.send_email("s", "body", None, EMAIL_CONFIG)
     assert waits == list(notifier.RETRY_WAITS) and sent == []
+
+
+def test_an_email_the_server_accepted_is_never_sent_again(monkeypatch):
+    """Nov 24, 2026: a 421 to QUIT after the message went through used to send it again, up to four times."""
+    import smtplib
+    from src import notifier
+    smtp, sent = fake_smtp([], quit_error=smtplib.SMTPResponseException(421, b"closing"))
+    waits = []
+    monkeypatch.setattr(notifier.smtplib, "SMTP", smtp)
+    monkeypatch.setattr(notifier.time, "sleep", waits.append)
+    assert notifier.send_email("s", "body", None, EMAIL_CONFIG) is True
+    assert len(sent) == 1 and waits == []
+
+
+def test_smtp_errors_without_a_code_are_not_retried(monkeypatch):
+    import smtplib
+    import pytest
+    from src import notifier
+    smtp, sent = fake_smtp([smtplib.SMTPRecipientsRefused({"b@example.com": (550, b"no such user")})])
+    waits = []
+    monkeypatch.setattr(notifier.smtplib, "SMTP", smtp)
+    monkeypatch.setattr(notifier.time, "sleep", waits.append)
+    with pytest.raises(smtplib.SMTPRecipientsRefused):
+        notifier.send_email("s", "body", None, EMAIL_CONFIG)
+    assert waits == []
+    assert notifier._temporary(ConnectionRefusedError()) is True and notifier._temporary(TimeoutError()) is True
