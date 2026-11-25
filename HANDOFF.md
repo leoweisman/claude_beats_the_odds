@@ -2,15 +2,15 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Mon Nov 23, 2026 (2:40 PM ET).*
+*Last updated: Wed Nov 25, 2026 (1:25 AM ET).*
 
-## This week (Week 13), as of Mon Nov 23, 2:40 PM
+## This week (Week 13), as of Wed Nov 25, 1:25 AM
 
-- **API plan upgraded to 100,000 credits for the month** (the operator, Nov 23): credit limits no longer constrain the season. The Week 12 Control results run spent ~4,100 (about 3,350 of it line-path alternates bought afterwards); credits had fallen to ~1,720 before the upgrade.
-- **Week 12 results** (Sun Nov 22): Self-Improving 5-0, CLV +10.9% book / +11.0% median / +2.9% Pinnacle fair (+3.2% with the Alabama estimate) — its best week; Control 19 picks.
-- **Week 12 pass reviews** run by hand Nov 23 (67 passes, none unclear: 38 right, 17 market came to lean, 7 late news, 3 sound caution, 1 missed value, 1 missed information). The noon Week 13 rebuild (`lessons-e9405bd7`, in `superseded/`) ran without them; **rebuilt 2:35 PM → `lessons-3a36339d`** (73 cards; Week 12's 2 pass cards added; only lesson 3's title changed). The 12 pass cards in use: 7 sides, 5 unders, no overs.
-- **Two subagent reports in, waiting for the operator's decisions** (my sorting: do / do with changes / don't): a code review of everything since Oct 31 (1 high bug — a re-run due at its latest allowed slot is always marked missed; 3 medium — results crash with two pending weeks, the benchmark and pass fallback use stale pre-delay closes, pass cards dropped by a rebuild; a guardrail question about decision-time fair-price wording on cards; 4 low; cleanup) and an API efficiency audit (Week 12 ≈ 4,560 credits; A–E could bring it to ~1,000–1,100 with no data lost; D, live closing lines, needs a side-by-side trial). Proposed for before Tue 11 PM: the re-run slot fix, the two-pending-weeks fix, and live alternates for every analyzed game at re-run/follow-up checkpoints.
-- **Still to do:** schedule pass reviews in the Sun/Mon review jobs (missed by hand two weeks running); the visual map of how the files connect (after the fixes); Option B test design.
+- **Merged Nov 24–25 (the operator's OK):** the code-review fixes (#1 re-run latest slot, #2 two pending weeks, #3 closes for delayed games via `recorded_close`, #4 pass cards carried over / no back-fill, #6 totals tie, #7 email retry, #8 re-run errors, #10 cleanup) and the API changes (A, B live alternates for every game that matters; C live Sunday/Monday 9 PM; E no double Thursday pull; D live closes denied). Not done yet: #9 (passes for weeks with no picks). #5 (decision-time wording on cards): status quo for now, the operator leans to strictly closing values. Two orphaned Week 6 pass cards retired.
+- **Option B test arm** (`data/option_b/`, label "Option B test", prompt `si-deep-dive-0dfe4682-optionb`, re-runs `6a410f27-rerun-optionb`): the Self-Improving analysis with Pinnacle's current main lines and vig-adjusted chances (as part of the market, never "fair"); same games, lessons and cards; own picks, re-runs and results; no reviews or lessons. The fair-vs-Pinnacle comparison is to be worked out afterwards (to build before Sunday).
+- **Week 13 runs (Wed 12:10–1:17 AM, by hand with `--note`; Control paused this week):** Self-Improving 21 games, 7 picks (1.75u), 2 deferrals (Arizona State game, re-run Thu 9 AM). Option B 21 games, 9 picks (2.25u, all Novig), 2 deferrals (USC–UCLA spread Wed 8:30 PM; Baylor–Houston spread Fri 11 PM). Three picks are identical in both arms. EV vs Pinnacle at the pick: Self-Improving −0.5%, Option B +0.5% (the close decides).
+- **The operator must reinstall the schedules** (`! venv/bin/python scripts/install_schedules.py --install`, then `--status`): turns the 11 PM weekly jobs back on for next week, and adds the Option B re-run (every 15 min, :01) and results jobs (Sun/Mon 2:30 AM) and the Sunday/Monday 9 PM checkpoints. **Needed before Wed 8:31 PM** for Option B's first re-run.
+- **Still to do:** schedule pass reviews in the Sun/Mon review jobs; #9; the fair-vs-Pinnacle comparison for Option B; the rolling deep-dive pool; the visual map of the codebase; the full-codebase review (later).
 
 ## Current state
 
