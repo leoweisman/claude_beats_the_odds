@@ -294,6 +294,10 @@ def parse_pass_reviews(text: str, bet_types: list[str]) -> tuple[dict[str, dict]
         if bet_type not in bet_types:
             problems.append(f"a PASS_REVIEW block is for '{bet_type or 'no bet type'}', which wasn't one of the passes")
             continue
+        if fields["held_back_by"] not in HELD_BACK:     # kept to the listed reasons, so the lessons' counts add up
+            fields["held_back_detail"] = (f"({fields['held_back_by']}) " if fields["held_back_by"] else "") \
+                + fields["held_back_detail"]
+            fields["held_back_by"] = "other"
         if verdict not in PASS_VERDICTS or verdict == "unclear":
             problems.append(f"{bet_type}: VERDICT '{verdict or 'missing'}' is not one of the listed verdicts")
         if fields["confidence"] not in ("low", "medium", "high"):
@@ -392,7 +396,8 @@ def run_pass_review_job(config: dict, season: int, weeks: list[int], rerun: bool
     effort = config.get("analysis", {}).get("review_effort",
                                             config.get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT))
     version = pass_review_prompt_version()
-    reviewed = get_pass_reviews(season, db_path=db_path)
+    # a review that came back unclear is tried again on the next run (Nov 24, 2026)
+    reviewed = {k: r for k, r in get_pass_reviews(season, db_path=db_path).items() if r['verdict'] != 'unclear'}
     paths = get_pass_path(db_path)
 
     by_game: dict[tuple[int, str, str], list[PassBet]] = {}

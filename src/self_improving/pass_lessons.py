@@ -31,8 +31,8 @@ from src.grading import format_clv_pct
 from src.pass_outcomes import get_outcomes
 from src.pass_review import PASS_VERDICTS, get_pass_reviews, pass_reasons
 from src.pick_logger import get_picks
+from src.self_improving.lessons import PASS_SOURCE
 
-PASS_SOURCE = "pass"
 EV_RE = re.compile(r"([+\-−]?\d+(?:\.\d+)?)\s*%\s*\)?\s*EV|EV\s*([+\-−]?\d+(?:\.\d+)?)\s*%", re.I)
 VALUE_LEFT = ("market_came_to_lean", "missed_value", "missed_information", "late_news")
 CAUTION_RIGHT = ("sound_caution", "right_pass")
@@ -169,7 +169,9 @@ def select_pass_cards(cards: dict[str, dict], week: int, season: int, db_path: P
         chosen += _best(rows, ("missed_information", "missed_value"), 1, used)
         return chosen
     chosen = []
-    for w in sorted({r["week"] for r in rows} - has):
+    # Only weeks after the newest one that already has pass cards: an earlier week the first build didn't
+    # choose from stays without (before Nov 24, 2026 such weeks were filled in later, as Week 6 was)
+    for w in sorted(w for w in {r["week"] for r in rows} if w > max(has)):
         week_rows = [r for r in rows if r["week"] == w]
         chosen += _best(week_rows, VALUE_LEFT, 1, used)
         chosen += _best(week_rows, CAUTION_RIGHT, 1, used, near_miss_negative, key=most_negative)

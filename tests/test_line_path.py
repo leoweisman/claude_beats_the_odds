@@ -351,3 +351,75 @@ def test_rerun_boards_carry_only_our_books():
     text = json.dumps([games for _, _, games in boards])
     assert "pinnacle" not in text.lower() and "-133" not in text and "121" not in text
     assert "fanduel" in text and "draftkings" in text
+
+
+# ---------------------------------------------------------------------------
+# Nov 24, 2026 (API audit): alternates for every game live, Sunday/Monday 9 PM live, no double Thursday pull
+# ---------------------------------------------------------------------------
+
+def test_sunday_and_monday_9pm_are_scheduled_checkpoints_for_the_coming_week():
+    assert lp.live_label_for(et(11, 21, 5), CONFIG) == (7, "sun_9pm")        # Sunday Oct 11 -> Week 7 (Sat Oct 17)
+    assert lp.live_label_for(et(12, 22, 0), CONFIG) == (7, "mon_9pm")
+    assert lp.live_label_for(et(12, 22, 31), CONFIG) is None                  # more than 90 minutes late
+
+
+def test_both_alternate_markets_are_pulled_live_for_the_games_given(env):
+    env.pick()                                                     # Auburn +10.5; the board below has moved to 13.5
+    client = FakeClient(live=board(away_line=13.5))
+    lp.take_live_checkpoint(client, CONFIG, 7, 2026, "wed_9pm", [env.db], et(14, 21), env.dir,
+                            games={"evt_georgia_auburn", "evt_not_on_the_board"})
+    alt_calls = [c for c in client.calls if c[0] == "live-alt"]
+    assert ("live-alt", "evt_georgia_auburn", ["alternate_spreads"]) in alt_calls          # the pick's own need
+    assert ("live-alt", "evt_georgia_auburn", ["alternate_totals"]) in alt_calls           # the rest of the game
+    assert not any(c[1] == "evt_not_on_the_board" for c in alt_calls)
+    saved = lp.load_checkpoint(7, 2026, "wed_9pm", env.dir)
+    assert sorted(saved["alt_markets"]["evt_georgia_auburn"]) == ["alternate_spreads", "alternate_totals"]
+    # The results job then has nothing left to buy for that game at that checkpoint
+    later = FakeClient(historical=board(away_line=13.5))
+    report = lp.fill_week(later, CONFIG, 7, 2026, [env.db], now=et(18, 2), directory=env.dir)
+    assert not any(m.startswith("wed_9pm:") for m in report.messages), report.messages
+
+
+def test_a_game_already_kicked_off_gets_no_alternates(env):
+    client = FakeClient()
+    after = KICKOFF + timedelta(minutes=5)
+    lp.take_live_checkpoint(client, CONFIG, 7, 2026, "fri_9pm", [env.db], after, env.dir,
+                            games=lambda games: [g["id"] for g in games])
+    assert [c for c in client.calls if c[0] == "live-alt"] == []
+
+
+def test_a_checkpoint_taken_within_two_minutes_of_another_is_copied_not_pulled_again(env):
+    env.pick()
+    client = FakeClient()
+    lp.take_live_checkpoint(client, CONFIG, 7, 2026, "thu_pull", [env.db], et(15, 21, 0), env.dir)
+    calls = len(client.calls)
+    message = lp.take_live_checkpoint(client, CONFIG, 7, 2026, "thu_9pm", [env.db], et(15, 21, 1), env.dir)
+    assert "copied from thu_pull" in message and len(client.calls) == calls
+    copy = lp.load_checkpoint(7, 2026, "thu_9pm", env.dir)
+    assert copy["as_of"] == et(15, 21, 0) and copy["copied_from"] == "thu_pull"
+    lp.take_live_checkpoint(client, CONFIG, 7, 2026, "fri_9pm", [env.db], et(16, 21), env.dir)
+    assert len(client.calls) == calls + 1                                     # a day later: pulled as usual
+
+
+def test_rerun_boards_never_carry_pinnacle_from_the_alternates_either():
+    """Alternates are now pulled for every game at a re-run checkpoint; none may reach a re-run deep dive."""
+    import tempfile
+    directory = Path(tempfile.mkdtemp())
+    data = lp._new_checkpoint(7, 2026, "wed_9pm", et(14, 21), "live", board(), [])
+    data["alternates"]["evt_georgia_auburn"] = [game(book("pinnacle", "alternate_spreads", (-11.5, -177), (11.5, 155)))]
+    lp.save_checkpoint(data, directory)
+    boards = lp.our_books_boards(7, 2026, CONFIG, before=et(16, 10), db_paths=[], directory=directory)
+    text = json.dumps([games for _, _, games in boards])
+    assert "pinnacle" not in text.lower() and "-177" not in text and "155" not in text
+
+
+def test_predicted_scope_uses_saved_and_fresh_rankings_without_saving(monkeypatch, tmp_path):
+    from src import game_filter, rankings
+    saved = []
+    monkeypatch.setattr(game_filter, "load_rankings", lambda path=None: [{"name": HOME, "rank": 3}])
+    monkeypatch.setattr(rankings, "fetch_espn_rankings", lambda: (_ for _ in ()).throw(ValueError("offline")))
+    monkeypatch.setattr(rankings, "update_rankings", lambda *a, **k: saved.append(1))
+    games = board() + [game(game_id="evt_unranked")]
+    games[1]["home_team"], games[1]["away_team"] = "Kent State Golden Flashes", "Akron Zips"
+    scope = lp.predicted_scope(games, {**CONFIG, "analysis": {}}, 7, et(13, 23))
+    assert scope == {"evt_georgia_auburn"} and saved == []

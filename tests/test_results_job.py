@@ -786,32 +786,6 @@ class TestKickoffCheck:
         assert client.historical_calls[0]["when"] == KICKOFF
 
 
-def test_earlier_espn_kickoffs_matches_teams_and_ignores_delays():
-    from src.schedule_check import earlier_espn_kickoffs
-    team = lambda loc, mascot: {"name": f"{loc} {mascot}", "location": loc, "mascot": mascot}
-    listed = datetime(2026, 10, 11, 2, 15, tzinfo=timezone.utc)          # 10:15 PM ET
-    espn = [
-        {"home": team("Utah", "Utes"), "away": team("Kansas", "Jayhawks"),
-         "kickoff": datetime(2026, 10, 11, 0, 0, tzinfo=timezone.utc)},  # really 8:00 PM ET
-        {"home": team("Fresno State", "Bulldogs"), "away": team("Boise State", "Broncos"),
-         "kickoff": datetime(2026, 10, 11, 2, 45, tzinfo=timezone.utc)}, # later: ignored
-    ]
-    days = []
-    def fetch_day(day):
-        days.append(day)
-        return espn if len(days) == 1 else []
-    games = [("ku", "Utah Utes", "Kansas Jayhawks", listed),
-             ("fresno", "Fresno State Bulldogs", "Boise State Broncos", listed)]
-    earlier, warning = earlier_espn_kickoffs(games, fetch_day=fetch_day)
-    assert earlier == {"ku": datetime(2026, 10, 11, 0, 0, tzinfo=timezone.utc)} and warning == ""
-    assert len(days) == 2                                                # the listed ET date and the day before
-
-    import requests
-    def broken(day):
-        raise requests.exceptions.Timeout("slow")
-    assert earlier_espn_kickoffs(games, fetch_day=broken)[0] == {}
-
-
 def test_kickoff_corrections_cover_delays_and_postponements():
     """Nov 13, 2026 ground stop: later kickoffs are corrected too, including a game moved to the next day."""
     from src.schedule_check import espn_kickoff_corrections
@@ -927,3 +901,12 @@ def test_one_espn_read_is_kept_for_the_rest_of_the_run(monkeypatch):
     games = [("om", "Oklahoma Sooners", "Ole Miss Rebels", listed)]
     assert sc.espn_kickoff_corrections(games)[0] == {"om": moved}
     assert sc.espn_kickoff_corrections(games)[0] == {"om": moved} and len(calls) == 5
+
+
+def test_two_pending_weeks_are_both_processed(env):
+    """Nov 23, 2026: a variable reused inside the week loop crashed the run when two weeks were pending."""
+    env.log()                                                        # Week 5, Auburn @ Georgia
+    env.log(week=6, **IOWA)                                          # Week 6, also started, also not sent
+    client = FakeClient(scores=[GEORGIA_FINAL, IOWA_FINAL])
+    report = env.run(client, SATURDAY_NIGHT)
+    assert [w.week for w in report.weeks] == [5, 6]

@@ -1515,8 +1515,10 @@ def run_results_job(
         save_week_results(sport, week, season, picks, flags, results_dir)
 
         # A week is also treated as final once its last game is past the scores window
-        kickoffs = [p.commence_time for p in picks if p.commence_time is not None]
-        too_late = bool(kickoffs) and now - max(kickoffs) > SCORES_WINDOW
+        # (its own name: `kickoffs` holds the ESPN corrections the next week still needs; reusing the name
+        # crashed a run with two weeks pending, found Nov 23, 2026)
+        kickoff_times = [p.commence_time for p in picks if p.commence_time is not None]
+        too_late = bool(kickoff_times) and now - max(kickoff_times) > SCORES_WINDOW
         # "Complete" means graded AND closing lines and CLV % recorded; a
         # closing-odds failure waits for a later run rather than going out half-finished
         complete = week_report.all_graded and all(

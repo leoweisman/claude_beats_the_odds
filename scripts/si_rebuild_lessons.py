@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.weekly_job import load_env_file
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL, find_claude
 from src.config_loader import load_config
-from src.self_improving.lessons import rebuild_lessons, retire_cards
+from src.self_improving.lessons import rebuild_lessons, retire_card_ids, retire_cards
 from src.weekly_job import current_week
 
 logging.basicConfig(
@@ -54,10 +54,21 @@ def main() -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--retire-cards-week", type=int, default=None,
                         help="Only retire this week's cards (no rebuild); the next rebuild writes them again")
+    parser.add_argument("--retire-card", nargs="+", default=None, metavar="CARD_ID",
+                        help="Only retire these cards (pick or pass ids; no rebuild); needs --reason")
     parser.add_argument("--rebuild", action="store_true",
                         help="Rebuild the week's lessons again even with no new reviews (needs --reason)")
     parser.add_argument("--reason", default="", help="Required with --retire-cards-week and --rebuild")
     args = parser.parse_args()
+
+    if args.retire_card:
+        try:
+            ids = retire_card_ids(args.retire_card, args.reason)
+        except ValueError as e:
+            print(f"\nERROR: {e}")
+            return 1
+        print(f"\n  Retired {len(ids)} card(s) (kept in cards_retired.json): {', '.join(ids)}")
+        return 0
 
     if args.retire_cards_week is not None:
         try:

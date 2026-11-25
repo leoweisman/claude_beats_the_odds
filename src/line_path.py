@@ -8,8 +8,8 @@ our books plus Pinnacle, saved under data/odds_snapshots/line_path/.
 
   Checkpoint   When (Eastern)                     How
   sun_noon     Sunday 12:00 PM                    live, with the Sunday-lines job
-  sun_9pm      Sunday 9:00 PM                     bought afterwards (historical)
-  mon_9pm      Monday 9:00 PM                     bought afterwards (historical)
+  sun_9pm      Sunday 9:00 PM                     live (scheduled job; from Week 13, 2026)
+  mon_9pm      Monday 9:00 PM                     live (scheduled job; from Week 13, 2026)
   tue_pull     the moment of the Tuesday pull     live, just before each weekly run
   wed_9pm      Wednesday 9:00 PM                  live (scheduled job)
   thu_pull     the moment of the Thursday pull    live, only if something was deferred
@@ -22,9 +22,14 @@ our books plus Pinnacle, saved under data/odds_snapshots/line_path/.
 A live checkpoint that was missed (laptop asleep, a failed pull) is bought
 from the historical endpoint by the results job, at the checkpoint's time.
 Alternate lines are added for every game where some book (or Pinnacle) is
-on a different number from a pick, so each pick is priced at its own line:
-live (1 credit per market) when the picks are known at the time, otherwise
-bought afterwards (10 credits per market).
+on a different number from a bet (picks and the passes' stand-in bets), so
+each is priced at its own line. Live checkpoints also pull both alternate
+markets for every game that matters at the time (Nov 24, 2026, from the API
+audit; 1 credit per market live against 10 afterwards): the games either arm
+analyzed this week once the Tuesday runs have made them, and before that the
+games the scope rules predict (both arms' saved rankings plus ESPN's latest
+poll, read but never saved). Anything a live pull missed is still bought
+afterwards (10 credits per market) by the results job.
 
 For each pick and checkpoint before its kickoff, the same CLV % numbers the
 results job works out at the close are worked out against that moment's
@@ -53,7 +58,7 @@ import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import AnalyzedGame, Pick
@@ -233,11 +238,13 @@ def load_week_checkpoints(week: int, season: int, db_paths: Iterable[Path | None
 
 def live_label_for(now: datetime, config: dict) -> Optional[tuple[int, str]]:
     """
-    For the scheduled Wednesday/Thursday/Friday job: (week, checkpoint) when
-    `now` is within LIVE_WINDOW after that day's 9 PM checkpoint, else None.
+    For the scheduled 9 PM job (Sunday to Friday; Sunday and Monday from
+    Week 13, 2026): (week, checkpoint) when `now` is within LIVE_WINDOW after
+    that day's 9 PM checkpoint, else None. Sunday and Monday belong to the
+    coming Saturday's week.
     """
     local = now.astimezone(EASTERN)
-    label = {2: "wed_9pm", 3: "thu_9pm", 4: "fri_9pm"}.get(local.weekday())   # Monday = 0
+    label = {6: "sun_9pm", 0: "mon_9pm", 2: "wed_9pm", 3: "thu_9pm", 4: "fri_9pm"}.get(local.weekday())   # Monday = 0
     if label is None:
         return None
     week_zero = date.fromisoformat(str(config["season"]["week_0_start"]))
@@ -338,15 +345,93 @@ def _add_alternates(client, data: dict[str, Any], picks: list[Pick], books: list
     return pulled
 
 
+ALL_ALT_MARKETS = sorted(set(ALT_MARKET_KEYS.values()))       # alternate spreads and totals
+COPY_WINDOW = timedelta(minutes=2)       # a live checkpoint this close to another is copied, not pulled again
+
+
+def _add_game_alternates(client, data: dict[str, Any], game_ids: Iterable[str], books: list[str]) -> int:
+    """
+    Pull both alternate markets live for each of these games (games on the board that haven't kicked off),
+    skipping markets already pulled. Recorded in alt_markets even when nothing comes back, so they are never
+    bought twice; a failed game is left for the results job, as in _add_alternates. Returns markets pulled.
+    """
+    board = {g.get("id"): g for g in data["games"]}
+    pulled = 0
+    for game_id in sorted(set(game_ids)):
+        game = board.get(game_id)
+        kickoff = (datetime.fromisoformat(str(game["commence_time"]).replace("Z", "+00:00"))
+                   if game and game.get("commence_time") else None)
+        if game is None or game_id in data.get("alt_failures", {}) or (kickoff is not None and kickoff <= data["as_of"]):
+            continue
+        markets = [m for m in ALL_ALT_MARKETS if m not in data["alt_markets"].get(game_id, [])]
+        if not markets:
+            continue
+        try:
+            result = client.fetch_event_odds(SPORT, game_id, markets, bookmakers=books)
+        except OddsAPIError as e:
+            logger.warning("Alternate lines for game %s at %s not pulled (%s); a later fill buys them.",
+                           game_id, data.get("label", "checkpoint"), e)
+            data.setdefault("alt_failures", {})[game_id] = str(e)[:200]
+            continue
+        data["alt_markets"].setdefault(game_id, []).extend(markets)
+        pulled += len(markets)
+        if result:
+            data["alternates"].setdefault(game_id, []).append(result)
+    return pulled
+
+
+def analyzed_game_ids(week: int, season: int, db_paths: Iterable[Path | None] = (None,)) -> set[str]:
+    """Every game either arm analyzed this week (any run: Tuesday, follow-up, re-run)."""
+    return {g.game_id for db in db_paths for g in get_analyzed_games(SPORT, season, week, db)}
+
+
+def predicted_scope(games: list[dict[str, Any]], config: dict, week: int, now: datetime) -> set[str]:
+    """
+    The games the scope rules would put in this week's runs, before the runs have made them: ranked teams
+    from both arms' saved rankings plus ESPN's latest poll (read in memory, never saved; if ESPN can't be
+    read, the saved files alone). A game added later (a newly ranked team) is bought afterwards as before.
+    """
+    from src.arms import ARMS
+    from src.game_filter import filter_by_window, filter_games, load_rankings
+    from src.rankings import fetch_espn_rankings
+    rankings: list[Any] = []
+    for arm in ARMS.values():
+        path = None if arm.is_control else arm.data_dir / "rankings.json"
+        try:
+            rankings += load_rankings(path)
+        except (OSError, ValueError, KeyError) as e:
+            logger.warning("Rankings for %s not read for the predicted scope (%s)", arm.label, e)
+    try:
+        rankings += fetch_espn_rankings().get("teams", [])
+    except Exception as e:                      # the saved rankings are enough
+        logger.warning("ESPN rankings not read for the predicted scope (%s: %s)", type(e).__name__, e)
+    in_window = filter_by_window(games, SPORT, now=now)
+    return {g.get("id") for g in filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings)}
+
+
+def _recent_live_checkpoint(week: int, season: int, label: str, now: datetime, db_paths,
+                            directory: Path | None) -> Optional[dict[str, Any]]:
+    """Another of this week's live checkpoints taken within COPY_WINDOW of now (e.g. thu_pull at 9 PM), or None."""
+    for other, data in load_week_checkpoints(week, season, db_paths, directory).items():
+        if other != label and data.get("source") == "live" and abs(data["as_of"] - now) <= COPY_WINDOW:
+            return data
+    return None
+
+
 def take_live_checkpoint(client, config: dict, week: int, season: int, label: str,
                          db_paths: Iterable[Path | None] = (None,), now: datetime | None = None,
-                         directory: Path | None = None, extra: Iterable[Pick] = ()) -> str:
+                         directory: Path | None = None, extra: Iterable[Pick] = (),
+                         games: Iterable[str] | Callable[[list[dict[str, Any]]], Iterable[str]] = ()) -> str:
     """
     Take a checkpoint now: every game at our books plus Pinnacle (3 credits),
     and live alternate lines for the picks already logged that need them
     (1 credit per market). Does nothing if this checkpoint already exists.
     `extra`: more bets to pull alternates for (the passes' stand-in bets,
-    src/pass_outcomes.py).
+    src/pass_outcomes.py). `games`: game ids (or a function of the board
+    giving them) to pull both alternate markets for, whatever the bets.
+    If another live checkpoint of the week was taken within two minutes
+    (the Control's Thursday follow-up pull and the 9 PM job, both at 9 PM),
+    it is copied under this label rather than pulled again.
 
     Returns:
         A one-line message for the job's log.
@@ -354,13 +439,28 @@ def take_live_checkpoint(client, config: dict, week: int, season: int, label: st
     if load_checkpoint(week, season, label, directory) is not None:
         return f"Line-path checkpoint {label} (Week {week}) already taken; nothing pulled."
     now = now or datetime.now(timezone.utc)
+    db_paths = list(db_paths)
     books = closing_books(get_bookmakers(config))
-    games = client.fetch_odds(SPORT, bookmakers=books, save_snapshot=False)
-    data = _new_checkpoint(week, season, label, now, "live", games, books)
+    recent = _recent_live_checkpoint(week, season, label, now, db_paths, directory)
+    if recent is not None:
+        data = {**recent, "label": label, "copied_from": recent.get("label"),
+                "alternates": {k: list(v) for k, v in recent.get("alternates", {}).items()},
+                "alt_markets": {k: list(v) for k, v in recent.get("alt_markets", {}).items()}}
+        board = data["games"]
+    else:
+        board = client.fetch_odds(SPORT, bookmakers=books, save_snapshot=False)
+        data = _new_checkpoint(week, season, label, now, "live", board, books)
     markets = _add_alternates(client, data, week_picks(week, season, db_paths) + list(extra), books, live=True)
+    try:
+        wanted = games(board) if callable(games) else games
+        markets += _add_game_alternates(client, data, wanted, books)
+    except Exception as e:                      # the bets' own alternates are already in; the rest is bought later
+        logger.warning("Game-level alternate lines at %s not pulled (%s: %s)", label, type(e).__name__, e)
     path = save_checkpoint(data, directory)
     failed = len(data.get("alt_failures", {}))
-    return (f"Line-path checkpoint {label} (Week {week}) taken live: {len(games)} games"
+    copied = f" (copied from {data['copied_from']}, taken {abs(now - data['as_of']).seconds}s earlier)" \
+        if data.get("copied_from") else ""
+    return (f"Line-path checkpoint {label} (Week {week}) taken live{copied}: {len(board)} games"
             + (f", alternate lines for {markets} market(s)" if markets else "")
             + (f"; {failed} game(s)' alternate lines failed and will be bought by the results job" if failed else "")
             + f". Saved to {path.name}.")
@@ -705,28 +805,73 @@ def _as_pick(game: AnalyzedGame, bet_type: str, name: str, point: Optional[float
     )
 
 
-def _closing_games(game_id: str, closing_dir: Path) -> list[dict]:
-    """A game's saved closing odds (main snapshot with Pinnacle, plus any closing alternate lines)."""
-    found: list[tuple[str, dict]] = []
-    for path in closing_dir.glob(f"{SPORT}_closing_*.json"):
+def recorded_close(game_id: str, closing_dir: Path, snapshot_time: Optional[datetime] = None,
+                   kickoff: Optional[datetime] = None
+                   ) -> tuple[Optional[dict], Optional[datetime], list[dict], set[str]]:
+    """
+    A game's close: the game from one saved closing pull (with Pinnacle), the kickoff moment that pull was
+    asked for, the alternate lines saved for the same moment, and the alternate markets they cover. Chosen,
+    in order, by:
+      1. `snapshot_time`, the close the results job recorded for the game (closing_snapshot_time);
+      2. `kickoff`, the real kickoff when ESPN corrected it;
+      3. the game's only closing pull, if it has just one.
+    A game with several pulls and nothing to choose between them (a delayed game: a stale pull at the old
+    listed time and the real one) gets nothing rather than a guess. One place for this choice (Nov 24, 2026,
+    from the code review): the benchmark, and the pass measurements when ESPN couldn't be read, used to take
+    the earliest pull, which for a delayed game is the stale one.
+    """
+    found = []        # (stamp, requested moment, snapshot time, game)
+    for path in sorted(closing_dir.glob(f"{SPORT}_closing_*.json")):
         try:
             saved = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
         if BENCHMARK_BOOK not in saved.get("bookmakers_requested", []):
             continue
-        for g in saved.get("games", []):
-            if g.get("id") == game_id:
-                found.append((path.name, g))
-    games = [min(found)[1]] if found else []          # earliest kickoff stamp (an ESPN-corrected one, if any)
-    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_*.json")):
+        game = next((g for g in saved.get("games", []) if g.get("id") == game_id), None)
+        if game is None:
+            continue
+        parse = lambda v: datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+        found.append((path.name[len(f"{SPORT}_closing_"):][:13], parse(saved.get("requested") or saved.get("timestamp")),
+                      parse(saved.get("timestamp")), game))
+    choice = None
+    if snapshot_time is not None:
+        choice = next((f for f in found if f[2] == snapshot_time), None)
+    if choice is None and kickoff is not None:
+        stamp = kickoff.astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
+        choice = next((f for f in found if f[0] == stamp), None)
+        if choice is None:
+            return None, None, [], set()              # not bought yet at the real kickoff
+    if choice is None and snapshot_time is None and len({f[0] for f in found}) == 1:
+        choice = found[0]
+    if choice is None:
+        return None, None, [], set()
+    stamp, moment, _, main = choice
+    alternates, markets = [], set()
+    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_{stamp}_*.json")):
         try:
-            game = json.loads(path.read_text()).get("game")
+            saved = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if game:
-            games.append(game)
-    return games
+        markets |= set(saved.get("markets", []))
+        if saved.get("game"):
+            alternates.append(saved["game"])
+    return main, moment, alternates, markets
+
+
+def closing_snapshot_times(week: int, season: int, db_path: Path | None = None) -> dict[str, datetime]:
+    """The close the results job recorded for each of a week's analyzed games (any run's record)."""
+    times = {}
+    for g in get_analyzed_games(SPORT, season, week, db_path):
+        if g.closing_snapshot_time is not None:
+            times.setdefault(g.game_id, g.closing_snapshot_time)
+    return times
+
+
+def _closing_games(game_id: str, closing_dir: Path, snapshot_time: Optional[datetime]) -> list[dict]:
+    """A game's close (main snapshot with Pinnacle, plus the closing alternates taken with it; see recorded_close)."""
+    main, _, alternates, _ = recorded_close(game_id, closing_dir, snapshot_time)
+    return [main, *alternates] if main is not None else []
 
 
 def screen_bets(week: int, season: int, config: dict, db_path: Path | None = None,
@@ -775,7 +920,7 @@ def screen_bets(week: int, season: int, config: dict, db_path: Path | None = Non
                 pick = _as_pick(record, bet_type, o["name"], o.get("point"), best[1], best[2])
                 bet = ScreenBet(record.game_id, f"{record.away_team} @ {record.home_team}", bet_type,
                                 pick.selection, pick.line, best[1], best[2], round(best[0], 4))
-                closing = _closing_games(record.game_id, closing_dir)
+                closing = _closing_games(record.game_id, closing_dir, record.closing_snapshot_time)
                 if closing:
                     bet.clv_pct_consensus = find_closing_prices(pick, closing, books).clv_pct_consensus
                     bet.clv_pct_pinnacle = find_benchmark_price(pick, closing).clv_pct
@@ -895,8 +1040,19 @@ def checkpoint_before_run(client, config: dict, week: int, season: int, label: s
         due = checkpoint_time("sun_noon", week, season, config)
         if not due <= now <= due + LIVE_WINDOW:
             return "Line-path Sunday-noon checkpoint not taken live (too late); the results job will buy it."
+    dbs = arm_db_paths()
+    if label in ("sun_noon", "tue_pull"):        # before the runs: the games the scope rules predict
+        games = lambda board: predicted_scope(board, config, week, now)
+    else:                                         # follow-ups and re-runs: every game either arm analyzed
+        games = analyzed_game_ids(week, season, dbs)
     try:
-        return take_live_checkpoint(client, config, week, season, label, arm_db_paths(), now)
+        from src.pass_outcomes import all_stand_ins   # (imported here: pass_outcomes imports this module)
+        extra = all_stand_ins(week, season, config, dbs) if label not in ("sun_noon", "tue_pull") else []
+    except Exception as e:
+        logger.warning("Pass stand-ins not added to checkpoint %s (%s)", label, e)
+        extra = []
+    try:
+        return take_live_checkpoint(client, config, week, season, label, dbs, now, extra=extra, games=games)
     except Exception as e:
         logger.warning("Line-path checkpoint %s not taken: %s", label, e)
         return f"Line-path checkpoint {label} not taken ({type(e).__name__}); the results job will buy it."

@@ -39,6 +39,7 @@ RERUNS_FROM_WEEK = {2026: 10}
 
 QUARTERS = (0, 15, 30, 45)
 LATEST_BEFORE_KICKOFF = timedelta(minutes=90)
+RERUN_GRACE = timedelta(minutes=5)            # start-up allowance at the latest slot (see too_late)
 FALLBACK_WEEKDAY, FALLBACK_TIME = 3, time(21, 0)       # Thursday 9:00 PM ET (Monday = 0)
 MAX_ATTEMPTS = 2                                       # the first re-run may move once; the second decides
 MAX_FAILURES = 2                                       # a re-run that fails twice is left undecided (a pass)
@@ -92,6 +93,16 @@ def latest_rerun(kickoff: datetime) -> datetime:
     """The latest time a re-run may be chosen for: 90 minutes before kickoff, rounded down to the quarter hour."""
     latest = (kickoff - LATEST_BEFORE_KICKOFF).astimezone(EASTERN)
     return latest.replace(minute=latest.minute - latest.minute % 15, second=0, microsecond=0)
+
+
+def too_late(now: datetime, kickoff: datetime) -> bool:
+    """
+    Whether a re-run for a game kicking off at `kickoff` can no longer run at `now`: more than 90 minutes
+    before kickoff has passed, allowing RERUN_GRACE for the job's start-up. launchd starts the job a few
+    seconds after the quarter, so a re-run due at the latest allowed slot (kickoff minus 90 minutes,
+    rounded down) used to be marked missed every time (found Nov 23, 2026).
+    """
+    return now > kickoff - LATEST_BEFORE_KICKOFF + RERUN_GRACE
 
 
 def fallback_time(now: datetime, kickoff: datetime) -> Optional[datetime]:
@@ -332,7 +343,7 @@ def claim_due(root: Path, now: datetime) -> tuple[list[dict], list[dict]]:
                 if datetime.fromisoformat(item["rerun_at"]) > now:
                     continue
                 kickoff = datetime.fromisoformat(item["kickoff"]) if item.get("kickoff") else None
-                if kickoff is not None and now > kickoff - LATEST_BEFORE_KICKOFF:
+                if kickoff is not None and too_late(now, kickoff):
                     item.update(status="missed", result="pass", finished_at=now.isoformat(),
                                 result_note=f"Nothing had run by 90 minutes before kickoff (the re-run was due "
                                             f"{item['rerun_at_text']}; the laptop was probably asleep), so it is a pass.")
@@ -362,15 +373,28 @@ def release_failed(root: Path, item: dict, error: str, now: datetime) -> bool:
     """
     A re-run failed: put the item back on the schedule to try at the next
     quarter hour, or, after MAX_FAILURES, leave it undecided. Returns True if
-    it will be tried again.
+    it will be tried again. An item the batch had already decided (done or
+    moved) before the error is left alone, so it can't be decided twice or
+    logged twice (found Nov 23, 2026).
     """
-    failures = int(item.get("failures", 0)) + 1
-    if failures >= MAX_FAILURES:
-        finish(root, item, status="failed", failures=failures, result="pass", finished_at=now.isoformat(),
-               result_note=f"The re-run failed {failures} times ({error}), so no decision was made: a pass.")
-        return False
-    finish(root, item, status="scheduled", failures=failures, last_error=error)
-    return True
+    path = schedule_file(root, item["week"], item["season"])
+    with _locked(root):
+        items = _read(path)
+        current = next((i for i in items if i["id"] == item["id"]), None)
+        if current is None or current["status"] != "running":
+            if current is not None:
+                item.update(current)
+            return False
+        failures = int(current.get("failures", 0)) + 1
+        if failures >= MAX_FAILURES:
+            updates = dict(status="failed", failures=failures, result="pass", finished_at=now.isoformat(),
+                           result_note=f"The re-run failed {failures} times ({error}), so no decision was made: a pass.")
+        else:
+            updates = dict(status="scheduled", failures=failures, last_error=error)
+        current.update(updates)
+        item.update(updates)
+        _write(path, items, item["week"], item["season"])
+    return updates["status"] == "scheduled"
 
 
 def pending_lines(root: Path, week: int, season: int) -> list[str]:

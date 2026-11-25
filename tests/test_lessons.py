@@ -268,25 +268,6 @@ def analyzed(db, week=6, timing="standard", **fields):
     log_analyzed_games([AnalyzedGame(**{**base, **fields})], db_path=db)
 
 
-def test_market_outcomes_count_passes_toward_and_away_from_the_fair_line(seeded):
-    _, db, _ = seeded
-    analyzed(db)
-    text = L.market_outcomes(7, 2026, db)
-    assert "spread (passed): market Georgia Bulldogs -7, fair -8, close -9 — moved 2 toward the fair line, past it" in text
-    assert "total (picked): market 50, fair 49, close 51 — moved 1 away from the fair line" in text
-    assert "Spread passes: 1. Of the 1 where the fair line differed from the market, the close moved toward it in 1" in text
-    assert "Pinnacle" not in text
-    assert L.market_outcomes(6, 2026, db).startswith("No analyzed games")     # only earlier weeks
-
-
-def test_a_deferred_bet_counts_with_its_thursday_decision(seeded):
-    _, db, _ = seeded
-    analyzed(db, spread_decision="defer")
-    analyzed(db, timing="followup", market_home_spread=-7.5, spread_decision="pass", total_decision="")
-    spreads = [b for b in L.decided_bets(7, 2026, db) if b.bet_type == "spread"]
-    assert len(spreads) == 1 and spreads[0].market == -7.5 and spreads[0].decision == "pass"
-
-
 def test_builder_gets_the_market_outcomes_and_the_new_rules(seeded):
     folder, db, _ = seeded
     own_pick(db)

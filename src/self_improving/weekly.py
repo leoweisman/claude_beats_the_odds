@@ -56,7 +56,6 @@ from src.self_improving.prompts import (
 )
 from src.self_improving.reruns import (
     MAX_ATTEMPTS,
-    LATEST_BEFORE_KICKOFF,
     finish,
     format_et,
     latest_rerun,
@@ -64,6 +63,7 @@ from src.self_improving.reruns import (
     release_failed,
     rerun_lines,
     schedule_deferrals,
+    too_late,
     uses_reruns,
 )
 from src.self_improving.records import (
@@ -724,7 +724,7 @@ def run_si_rerun_batch(
     for game_id, group in by_game.items():
         game = odds_games.get(game_id)
         kickoff = kickoff_time(game) if game else None
-        if game is None or (kickoff is not None and now > kickoff - LATEST_BEFORE_KICKOFF):
+        if game is None or (kickoff is not None and too_late(now, kickoff)):
             why = ("is no longer in the odds data" if game is None
                    else f"kicks off {format_et(kickoff)}, less than 90 minutes from now")
             for item in group:

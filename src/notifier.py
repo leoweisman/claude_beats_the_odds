@@ -73,11 +73,21 @@ def send_email(subject: str, text_body: str, html_body: str | None, config: dict
         msg.attach(MIMEText(html_body, "html"))
 
     for attempt in range(len(RETRY_WAITS) + 1):
+        delivered = False
         try:
-            with smtplib.SMTP(email_config["smtp_server"], email_config["smtp_port"], timeout=60) as server:
+            server = smtplib.SMTP(email_config["smtp_server"], email_config["smtp_port"], timeout=60)
+            try:
                 server.starttls()
                 server.login(sender, email_config["sender_password"])
                 server.sendmail(sender, recipients, msg.as_string())
+                delivered = True                  # accepted: never sent again, whatever happens next
+            finally:
+                try:
+                    server.quit()
+                except (smtplib.SMTPException, OSError) as e:
+                    if delivered:                 # e.g. a 421 to QUIT after the message went through
+                        logger.warning("Email sent, but closing the connection failed (%s)", e)
+                    server.close()
             logger.info("Email sent to %s", ", ".join(recipients))
             return True
         except smtplib.SMTPAuthenticationError:
@@ -88,6 +98,9 @@ def send_email(subject: str, text_body: str, html_body: str | None, config: dict
             )
             raise
         except (smtplib.SMTPException, OSError) as e:
+            if delivered:
+                logger.info("Email sent to %s", ", ".join(recipients))
+                return True
             if not _temporary(e) or attempt == len(RETRY_WAITS):
                 logger.error("Failed to send email: %s", e)
                 raise
@@ -98,11 +111,19 @@ def send_email(subject: str, text_body: str, html_body: str | None, config: dict
 
 
 def _temporary(error: Exception) -> bool:
-    """Worth trying again: a 4xx SMTP reply, a dropped connection, or a network error."""
+    """
+    Worth trying again: a 4xx SMTP reply, a dropped connection, or a network error. Other SMTP errors without
+    a code (a refused recipient, an unsupported command) are permanent. smtplib's errors are a kind of OSError,
+    so they are checked first.
+    """
     code = getattr(error, "smtp_code", None)
     if isinstance(code, int):
         return 400 <= code < 500
-    return isinstance(error, (smtplib.SMTPServerDisconnected, OSError))
+    if isinstance(error, (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError)):
+        return True
+    if isinstance(error, smtplib.SMTPException):
+        return False
+    return isinstance(error, OSError)            # no network, timeouts, refused connections
 
 
 def send_picks_email(
