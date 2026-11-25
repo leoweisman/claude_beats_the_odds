@@ -805,28 +805,73 @@ def _as_pick(game: AnalyzedGame, bet_type: str, name: str, point: Optional[float
     )
 
 
-def _closing_games(game_id: str, closing_dir: Path) -> list[dict]:
-    """A game's saved closing odds (main snapshot with Pinnacle, plus any closing alternate lines)."""
-    found: list[tuple[str, dict]] = []
-    for path in closing_dir.glob(f"{SPORT}_closing_*.json"):
+def recorded_close(game_id: str, closing_dir: Path, snapshot_time: Optional[datetime] = None,
+                   kickoff: Optional[datetime] = None
+                   ) -> tuple[Optional[dict], Optional[datetime], list[dict], set[str]]:
+    """
+    A game's close: the game from one saved closing pull (with Pinnacle), the kickoff moment that pull was
+    asked for, the alternate lines saved for the same moment, and the alternate markets they cover. Chosen,
+    in order, by:
+      1. `snapshot_time`, the close the results job recorded for the game (closing_snapshot_time);
+      2. `kickoff`, the real kickoff when ESPN corrected it;
+      3. the game's only closing pull, if it has just one.
+    A game with several pulls and nothing to choose between them (a delayed game: a stale pull at the old
+    listed time and the real one) gets nothing rather than a guess. One place for this choice (Nov 24, 2026,
+    from the code review): the benchmark, and the pass measurements when ESPN couldn't be read, used to take
+    the earliest pull, which for a delayed game is the stale one.
+    """
+    found = []        # (stamp, requested moment, snapshot time, game)
+    for path in sorted(closing_dir.glob(f"{SPORT}_closing_*.json")):
         try:
             saved = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
         if BENCHMARK_BOOK not in saved.get("bookmakers_requested", []):
             continue
-        for g in saved.get("games", []):
-            if g.get("id") == game_id:
-                found.append((path.name, g))
-    games = [min(found)[1]] if found else []          # earliest kickoff stamp (an ESPN-corrected one, if any)
-    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_*.json")):
+        game = next((g for g in saved.get("games", []) if g.get("id") == game_id), None)
+        if game is None:
+            continue
+        parse = lambda v: datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+        found.append((path.name[len(f"{SPORT}_closing_"):][:13], parse(saved.get("requested") or saved.get("timestamp")),
+                      parse(saved.get("timestamp")), game))
+    choice = None
+    if snapshot_time is not None:
+        choice = next((f for f in found if f[2] == snapshot_time), None)
+    if choice is None and kickoff is not None:
+        stamp = kickoff.astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
+        choice = next((f for f in found if f[0] == stamp), None)
+        if choice is None:
+            return None, None, [], set()              # not bought yet at the real kickoff
+    if choice is None and snapshot_time is None and len({f[0] for f in found}) == 1:
+        choice = found[0]
+    if choice is None:
+        return None, None, [], set()
+    stamp, moment, _, main = choice
+    alternates, markets = [], set()
+    for path in sorted(closing_dir.glob(f"{SPORT}_closing-alt_{game_id}_{stamp}_*.json")):
         try:
-            game = json.loads(path.read_text()).get("game")
+            saved = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if game:
-            games.append(game)
-    return games
+        markets |= set(saved.get("markets", []))
+        if saved.get("game"):
+            alternates.append(saved["game"])
+    return main, moment, alternates, markets
+
+
+def closing_snapshot_times(week: int, season: int, db_path: Path | None = None) -> dict[str, datetime]:
+    """The close the results job recorded for each of a week's analyzed games (any run's record)."""
+    times = {}
+    for g in get_analyzed_games(SPORT, season, week, db_path):
+        if g.closing_snapshot_time is not None:
+            times.setdefault(g.game_id, g.closing_snapshot_time)
+    return times
+
+
+def _closing_games(game_id: str, closing_dir: Path, snapshot_time: Optional[datetime]) -> list[dict]:
+    """A game's close (main snapshot with Pinnacle, plus the closing alternates taken with it; see recorded_close)."""
+    main, _, alternates, _ = recorded_close(game_id, closing_dir, snapshot_time)
+    return [main, *alternates] if main is not None else []
 
 
 def screen_bets(week: int, season: int, config: dict, db_path: Path | None = None,
@@ -875,7 +920,7 @@ def screen_bets(week: int, season: int, config: dict, db_path: Path | None = Non
                 pick = _as_pick(record, bet_type, o["name"], o.get("point"), best[1], best[2])
                 bet = ScreenBet(record.game_id, f"{record.away_team} @ {record.home_team}", bet_type,
                                 pick.selection, pick.line, best[1], best[2], round(best[0], 4))
-                closing = _closing_games(record.game_id, closing_dir)
+                closing = _closing_games(record.game_id, closing_dir, record.closing_snapshot_time)
                 if closing:
                     bet.clv_pct_consensus = find_closing_prices(pick, closing, books).clv_pct_consensus
                     bet.clv_pct_pinnacle = find_benchmark_price(pick, closing).clv_pct

@@ -594,12 +594,14 @@ def estimate_passes(week: int, season: int, config: dict, db_path: Path | None =
         if b is not None and b.pick is not None:
             games[o["game_id"]] = (o["game_id"], b.record.home_team, b.record.away_team, b.record.commence_time)
     kickoffs = po.espn_kickoff_corrections(list(games.values()))[0] if games else {}   # the real kickoffs
+    recorded = po.closing_snapshot_times(week, season, db_path)       # the closes the results job recorded
     new = []
     for o in rows:
         bet = bets.get(o["pass_id"])
         if bet is None or bet.pick is None:
             continue
-        main, moment, extra = po._main_close(o["game_id"], closing_dir or CLOSING_SNAPSHOTS_DIR, kickoffs.get(o["game_id"]))
+        main, moment, extra = po._main_close(o["game_id"], closing_dir or CLOSING_SNAPSHOTS_DIR,
+                                             kickoffs.get(o["game_id"]), recorded.get(o["game_id"]))
         if main is None:
             continue
         old = stored.get(o["pass_id"])

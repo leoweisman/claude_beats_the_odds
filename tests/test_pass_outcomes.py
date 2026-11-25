@@ -213,3 +213,18 @@ def test_a_tie_on_the_main_number_takes_the_one_better_for_the_side():
     books = ["fanduel", "draftkings", "betmgm", "fanatics"]
     assert po._main_number(g, "totals", "Over", books, "Over") == 49.5
     assert po._main_number(g, "totals", "Under", books, "Under") == 50.5
+
+
+def test_a_delayed_game_uses_its_recorded_close_never_the_stale_one(env, tmp_path):
+    """Nov 24, 2026 (code review): with two closing pulls and no ESPN, the earliest (stale) one used to be taken."""
+    stale, real = board(home_spread=-10.5), board(home_spread=-13.5)
+    for stamp, games, ts in (("20261017_1930", stale, "2026-10-17T19:25:36Z"), ("20261017_2300", real, "2026-10-17T22:55:36Z")):
+        (env.closing / f"ncaaf_closing_{stamp}_x.json").write_text(json.dumps(
+            {"requested": f"2026-10-17T{stamp[9:11]}:{stamp[11:]}:00Z", "timestamp": ts,
+             "bookmakers_requested": ["fanduel", "novig", "pinnacle"], "games": games}))
+    recorded = datetime(2026, 10, 17, 22, 55, 36, tzinfo=timezone.utc)
+    main, moment, _ = po._main_close("g1", env.closing, snapshot_time=recorded)
+    assert main["bookmakers"][0]["markets"][0]["outcomes"][0]["point"] == -13.5
+    assert moment == datetime(2026, 10, 17, 23, 0, tzinfo=timezone.utc)
+    assert po._main_close("g1", env.closing) == (None, None, [])            # two pulls, nothing to choose by
+    assert lp._closing_games("g1", env.closing, recorded)[0]["bookmakers"][0]["markets"][0]["outcomes"][0]["point"] == -13.5
