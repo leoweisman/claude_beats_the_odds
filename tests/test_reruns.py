@@ -128,3 +128,14 @@ def test_rerun_lines_are_read_from_deferral_blocks():
             "**RERUN_AT:** Thursday Nov 5, 8:15 PM ET\nPICK_IF: Under\n---\nGAME: A at B\nBET_TYPE: spread\n"
             "DEFER: wind\nPICK_IF: x\n---\nGAME: A at B\nBET_TYPE: moneyline\nPASS: no value\n---\n")
     assert rr.rerun_lines(text) == {"total": "Thursday Nov 5, 8:15 PM ET", "spread": ""}
+
+
+def test_an_error_after_an_item_was_decided_leaves_it_decided(tmp_path):
+    """Nov 23, 2026: a late error in the batch used to put already-decided items back on the schedule."""
+    rr.schedule_deferrals([_deferral("total"), _deferral("spread")], {"g1": KICKOFF}, {}, TUESDAY, 10, 2026, tmp_path)
+    due, _ = rr.claim_due(tmp_path, et(5, 21))
+    rr.finish(tmp_path, due[0], status="done", result="pass")              # decided before the error
+    again = [rr.release_failed(tmp_path, item, "late error", et(5, 21, 10)) for item in due]
+    assert again == [False, True]
+    statuses = {i["bet_type"]: i["status"] for i in rr.load_schedule(tmp_path, 10, 2026)}
+    assert statuses == {due[0]["bet_type"]: "done", due[1]["bet_type"]: "scheduled"}
