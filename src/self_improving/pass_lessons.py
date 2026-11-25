@@ -169,7 +169,9 @@ def select_pass_cards(cards: dict[str, dict], week: int, season: int, db_path: P
         chosen += _best(rows, ("missed_information", "missed_value"), 1, used)
         return chosen
     chosen = []
-    for w in sorted({r["week"] for r in rows} - has):
+    # Only weeks after the newest one that already has pass cards: an earlier week the first build didn't
+    # choose from stays without (before Nov 24, 2026 such weeks were filled in later, as Week 6 was)
+    for w in sorted(w for w in {r["week"] for r in rows} if w > max(has)):
         week_rows = [r for r in rows if r["week"] == w]
         chosen += _best(week_rows, VALUE_LEFT, 1, used)
         chosen += _best(week_rows, CAUTION_RIGHT, 1, used, near_miss_negative, key=most_negative)

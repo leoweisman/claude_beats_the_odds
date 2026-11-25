@@ -106,12 +106,25 @@ def retire_cards(week: int, reason: str, directory: Path | None = None) -> list[
     cards_retired.json with the time and reason, never deleted. Seed cards
     are refused. Returns the retired pick ids.
     """
+    cards = load_cards(directory)
+    return retire_card_ids([i for i, c in cards.items() if c.get("week") == week], reason, directory,
+                           what=f"Week {week}")
+
+
+def retire_card_ids(ids: list[str], reason: str, directory: Path | None = None, what: str = "These") -> list[str]:
+    """
+    Take named cards (pick or pass) out of use, moved to cards_retired.json with the time and reason, never
+    deleted (the operator's OK only; e.g. the two unintended Week 6 pass cards, Nov 24, 2026). Seed cards are
+    refused. Returns the retired ids.
+    """
     if not reason.strip():
         raise ValueError("A reason is required to retire cards.")
     cards = load_cards(directory)
-    ids = [i for i, c in cards.items() if c.get("week") == week]
+    missing = [i for i in ids if i not in cards]
+    if missing:
+        raise ValueError(f"No such card(s): {', '.join(missing)}")
     if any(cards[i].get("source") == SEED_SOURCE for i in ids):
-        raise ValueError(f"Week {week} holds the operator-approved seed cards, which are never retired.")
+        raise ValueError(f"{what} cards include the operator-approved seed cards, which are never retired.")
     if not ids:
         return []
     path = (directory or SI_LESSONS_DIR) / "cards_retired.json"
@@ -459,6 +472,10 @@ def rebuild_lessons(
     own_ids = [pid for pid in sorted(reviews, key=lambda i: (reviews[i].week, i)) if pid in picks]
     new_ids = [pid for pid in own_ids if pid not in cards]
     card_ids = [i for i in previous.card_ids if i in cards] + [i for i in own_ids if i in cards and i not in previous.card_ids]
+    # Every pass card made so far stays in use too, as pick cards do (before Nov 24, 2026 a rebuild that replaced
+    # a build which had made pass cards dropped them for good)
+    card_ids += sorted((i for i, c in cards.items() if c.get("source") == PASS_SOURCE and c.get("week", 0) < week
+                        and i not in card_ids), key=lambda i: (cards[i].get("week", 0), i))
     previous_numbered = re.sub(r"^These come from reviews.*?\n\n", "", previous.lessons, count=1, flags=re.DOTALL)
     source_of = lambda i: {SEED_SOURCE: SEED_SOURCE, PASS_SOURCE: PASS_SOURCE}.get(cards.get(i, {}).get("source"), OWN_SOURCE)
     sources = [f"{source_of(i)}:{i}" for i in card_ids]

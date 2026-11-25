@@ -1,5 +1,6 @@
 """Tests for passes in the lessons: the value-based pass section and the pass cards. Claude is faked."""
 
+import json
 from unittest.mock import patch
 
 from src import pass_outcomes as po
@@ -80,3 +81,35 @@ def test_rebuild_writes_pass_cards_and_counts_them(seeded):
     week7 = L.load_lessons(7, 2026, folder)
     assert len(week7.card_ids) == total and "8 of your own earlier passes" in week7.lessons
     assert sum(1 for c in L.load_cards(folder).values() if c["source"] == pl.PASS_SOURCE) == 8
+
+
+def test_pass_cards_carry_over_and_skipped_weeks_are_not_filled_in_later(seeded):
+    """Nov 24, 2026: a rebuild dropped pass cards for good, and a week the first build skipped got cards later."""
+    folder, db, _ = seeded
+    passes(db, week=6)
+    passes(db, week=7)
+    cards = {"pass:old:w7": {"week": 7, "source": pl.PASS_SOURCE, "card": "x"}}      # pass cards exist from Week 7
+    chosen_weeks = {r["week"] for r in pl.select_pass_cards(cards, 9, 2026, db, db.parent / "picks")}
+    assert 6 not in chosen_weeks                                                     # Week 6 stays without
+    # A pass card that's in cards.json but not in last week's list is carried into the next build
+    own_pick(db)
+    L.save_cards({**L.load_cards(folder), "pass:kept:w6": {"week": 6, "source": pl.PASS_SOURCE, "card": "### kept"}},
+                 folder)
+    with patch("src.self_improving.lessons.select_pass_cards", return_value=[], create=True), \
+            patch("src.self_improving.pass_lessons.select_pass_cards", return_value=[]):
+        answer = builder_answer(["own-1"], len(L.load_cards(folder)))
+        with patch("src.self_improving.lessons.run_claude", return_value=ClaudeRun(ok=True, text=answer)) as claude:
+            L.rebuild_lessons(7, 2026, db_path=db, directory=folder, save_dir=folder / "s")
+    assert "### kept" in claude.call_args.args[0] and "pass:kept:w6" in L.load_lessons(7, 2026, folder).card_ids
+
+
+def test_named_cards_can_be_retired_with_a_reason(seeded):
+    folder, _, _ = seeded
+    L.save_cards({**L.load_cards(folder), "pass:orphan": {"week": 6, "source": pl.PASS_SOURCE, "card": "x"}}, folder)
+    import pytest
+    with pytest.raises(ValueError):
+        L.retire_card_ids(["pass:orphan"], "", folder)
+    assert L.retire_card_ids(["pass:orphan"], "unintended extra", folder) == ["pass:orphan"]
+    assert "pass:orphan" not in L.load_cards(folder)
+    retired = json.loads((folder / "cards_retired.json").read_text())
+    assert retired[-1]["pick_id"] == "pass:orphan" and retired[-1]["reason"] == "unintended extra"
