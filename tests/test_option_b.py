@@ -65,6 +65,8 @@ def test_the_section_warns_against_over_indexing_and_never_calls_it_fair():
     assert "not a fair price and not the closing price" in text
     assert "never copy Pinnacle's chance into them" in text
     assert "Pinnacle disagreeing with you is not by itself a reason to pass" in text
+    assert "Treat it as part of the market" in text and "Don't adjust for it a second time" in text
+    assert "say how your fair line compares" not in text      # worked out afterwards, never asked of the analyst
 
 
 def test_the_arm_has_its_own_folder_and_only_it_gets_pinnacle():

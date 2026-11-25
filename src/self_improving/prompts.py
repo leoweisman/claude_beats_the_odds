@@ -380,8 +380,9 @@ care:
 - It is Pinnacle's price now, not a fair price and not the closing price. Lines move between
   now and kickoff, and a price that looks good against Pinnacle now can move away from you.
 - It is one strong estimate of this game, like the market consensus in the odds table, not
-  the answer. Your own estimate, built from specific evidence, still decides the bet, and you
-  still blend it toward the market once, as step 4 says.
+  the answer. Treat it as part of the market: read it alongside the New York lines in step 1,
+  and let it inform your one blend toward the market in step 4. Don't adjust for it a second
+  time. Your own estimate, built from specific evidence, still decides the bet.
 - A New York price that beats Pinnacle's vig-adjusted chance is a price difference, not an
   edge. Never bet a side for that reason alone: Pinnacle can be the one that is behind, and a
   New York book can be ahead of it. Your EST_WIN_PROB and EV come from your own estimate at
@@ -389,8 +390,6 @@ care:
 - Equally, Pinnacle disagreeing with you is not by itself a reason to pass. Treat it as a
   reason to look for what you might be missing (news, a lineup change, a weather update)
   before you size the bet, and lower your estimate only for a reason you can name.
-- In your reading of the market (step 1), say how your fair line compares with Pinnacle's
-  vig-adjusted line, and whether that comparison changed your estimate and why.
 
 """
 
