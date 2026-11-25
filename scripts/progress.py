@@ -20,10 +20,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.arms import CONTROL, SELF_IMPROVING
+from src.arms import CONTROL, OPTION_B, SELF_IMPROVING
 
 LOGS = Path(__file__).parent.parent / "logs"
-ARM_LOGS = {CONTROL.key: LOGS / "weekly_job.log", SELF_IMPROVING.key: LOGS / "self_improving_weekly_job.log"}
+ARM_LOGS = {CONTROL.key: LOGS / "weekly_job.log", SELF_IMPROVING.key: LOGS / "self_improving_weekly_job.log",
+            OPTION_B.key: LOGS / "option_b_weekly_job.log"}
 RUN_GAP = timedelta(hours=2)            # deep dives this far apart belong to different runs
 STAMP = re.compile(r"^(\d{8}_\d{6})_(.+)_prompt\.md$")
 SCOPE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d).*Filtered \d+ → (\d+) in-scope games")
@@ -119,9 +120,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="How far along a weekly deep-dive run is.")
     parser.add_argument("--watch", action="store_true", help="Refresh every 15 seconds (Ctrl-C to stop)")
     parser.add_argument("--log", type=Path, help="The run's log, if it was started by hand")
-    parser.add_argument("--arm", choices=["control", "self_improving", "both"], default="both")
+    parser.add_argument("--arm", choices=["control", "self_improving", "option_b", "all"], default="all")
     args = parser.parse_args()
-    arms = [a for a in (SELF_IMPROVING, CONTROL) if args.arm in ("both", a.key)]
+    arms = [a for a in (SELF_IMPROVING, OPTION_B, CONTROL) if args.arm in ("all", a.key) and a.deep_dives_dir.exists()]
     while True:
         out = [line for arm in arms for line in report(arm, args.log) + [""]]
         if args.watch:
