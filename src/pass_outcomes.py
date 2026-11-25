@@ -155,7 +155,13 @@ def _main_number(game: dict, market: str, name: str, books: list[str], side: str
         return None
     counts = Counter(points)
     top = max(counts.values())
-    return max((p for p, c in counts.items() if c == top), key=lambda p: -p if side == "Under" else p)
+    # Better for the side: a higher total for an Under, a lower one for an Over, a higher spread for any team
+    # (totals were the wrong way round before Nov 24, 2026)
+    if market == "totals":
+        better = (lambda p: p) if side == "Under" else (lambda p: -p)
+    else:
+        better = lambda p: p
+    return max((p for p, c in counts.items() if c == top), key=better)
 
 
 @dataclass

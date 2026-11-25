@@ -201,3 +201,15 @@ def test_a_delayed_game_is_measured_at_its_real_kickoff(env, monkeypatch):
                                            po.pass_bets(7, 2026, env.config, env.db, env.dir)[1].pick,
                                            [po._main_close("g1", env.closing)[0]]).clv_pct
     assert spread["clv_pct_pinnacle"] != listed_value                               # measured at 23:00, not 19:30
+
+
+def test_a_tie_on_the_main_number_takes_the_one_better_for_the_side():
+    """Nov 24, 2026: totals ties picked the worse number for both Over and Under."""
+    def total_book(key, point):
+        return {"key": key, "markets": [{"key": "totals", "outcomes": [
+            {"name": "Over", "point": point, "price": -110}, {"name": "Under", "point": point, "price": -110}]}]}
+    g = {"bookmakers": [total_book("fanduel", 49.5), total_book("draftkings", 49.5),
+                        total_book("betmgm", 50.5), total_book("fanatics", 50.5)]}
+    books = ["fanduel", "draftkings", "betmgm", "fanatics"]
+    assert po._main_number(g, "totals", "Over", books, "Over") == 49.5
+    assert po._main_number(g, "totals", "Under", books, "Under") == 50.5
