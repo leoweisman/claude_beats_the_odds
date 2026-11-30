@@ -34,7 +34,7 @@ from src.data_models import AnalyzedGame, Pick
 from src.deep_dive import DeepDiveResult, format_kickoff, game_label, kickoff_time, run_deep_dive
 from src.followup_job import followup_note
 from src.game_context import build_analyzed_game, fair_line_text, load_rankings_file
-from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings
+from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings, special_scope
 from src.game_log import get_analyzed_games, log_analyzed_games
 from src.odds_client import OddsClient
 from src.odds_formatter import format_odds_table
@@ -348,10 +348,15 @@ def run_si_weekly_job(
         raise WeeklyJobError(f"The odds pull failed: {e}")
     snapshot_time = clock()
     in_window = filter_by_window(all_games, SPORT, now=now)
-    in_scope = sorted(filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings),
+    espn = load_espn_games(now)
+    always_in = special_scope(in_window, espn[0])
+    in_scope = sorted(filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings,
+                                   always_in=always_in),
                       key=lambda g: g.get("commence_time", ""))
     report.games_in_scope = len(in_scope)
-    espn = load_espn_games(now)
+    if always_in:
+        report.notes.append("In scope whatever the rankings: " + "; ".join(
+            f"{g['away_team']} vs {g['home_team']} ({always_in[g['id']]})" for g in in_scope if g.get("id") in always_in) + ".")
     statuses, schedule_warning = run_schedule_check(rankings, all_games, now, espn=espn)
     schedule = ("Ranked teams this week", schedule_section(statuses, schedule_warning))
     if not in_scope:
