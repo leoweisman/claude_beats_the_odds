@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Wed Nov 25, 2026 (1:25 AM ET).*
+*Last updated: Tue Dec 1, 2026 (11:10 AM ET).*
 
 ## This week (Week 13), as of Wed Nov 25, 1:25 AM
 
@@ -11,6 +11,8 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **Week 13 runs (Wed 12:10–1:17 AM, by hand with `--note`; Control paused this week):** Self-Improving 21 games, 7 picks (1.75u), 2 deferrals (Arizona State game, re-run Thu 9 AM). Option B 21 games, 9 picks (2.25u, all Novig), 2 deferrals (USC–UCLA spread Wed 8:30 PM; Baylor–Houston spread Fri 11 PM). Three picks are identical in both arms. EV vs Pinnacle at the pick: Self-Improving −0.5%, Option B +0.5% (the close decides).
 - **Week 13 results (graded Sun Nov 29):** Self-Improving 1-6, CLV +4.4% book / +8.3% median / Pinnacle +3.2% (7 of 7); Option B 2-8, −1.2% / +4.0% / −1.6% (10 of 10). Both Option B deferrals ran after the schedules were installed Fri 6:20 PM (USC–UCLA moved once, then UCLA +4.5 at Sat 2:01 PM; Baylor–Houston passed); SI's Arizona State re-runs passed. The gap is mostly four bets: SI's Utah Under (+11.0%) and UCLA +6.5 (+19.8%), which Option B passed / deferred, and Option B's Miami and Houston Unders (−5.1%, −9.1%), where it leaned on Pinnacle against exchange-led moves that went on to the close. Texas −11.5 review (variance at −9.6% Pinnacle): the operator and I read it as poor_number; no change made.
 - **Schedules reinstalled Fri Nov 27, 6:20 PM** (16 jobs, incl. Option B re-runs and results).
+- **Dec 1 (the operator's OK):** Week 13 Self-Improving pass reviews run by hand (56 passes, 22 games: 32 right_pass, 9 market_came_to_lean, 9 sound_caution, 6 late_news; none unclear); Week 14 lessons rebuilt with them, `lessons-51fc4d0a` → `lessons-fc7cb654` (82 cards, 2 new pass cards; the Monday build kept in `lessons/superseded/`). Merged: conference championship games and Army–Navy in scope whatever the rankings (`special_scope`); Week 14 scope is the 10 championship games, Army–Navy falls in Week 15.
+- **Postseason decisions (Nov 29–Dec 1):** all bowls in scope, labelled by category (to build); bowl/CFP runs on a fixed lead before kickoff, option B (to design; changes the Control's deferral wording, the operator's choice); whether bowl reviews feed the Self-Improving lessons is on hold (the operator will elaborate). Option B test continues for championship week, revisit after. Exchange-lead study saved in `data/research/2026-11-29_exchange_lead/`.
 - **Still to do:** schedule pass reviews in the Sun/Mon review jobs; #9; the fair-vs-Pinnacle comparison for Option B; the rolling deep-dive pool; the visual map of the codebase; the full-codebase review (later).
 
 ## Current state
