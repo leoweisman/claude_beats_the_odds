@@ -406,7 +406,11 @@ def predicted_scope(games: list[dict[str, Any]], config: dict, week: int, now: d
     except Exception as e:                      # the saved rankings are enough
         logger.warning("ESPN rankings not read for the predicted scope (%s: %s)", type(e).__name__, e)
     in_window = filter_by_window(games, SPORT, now=now)
-    return {g.get("id") for g in filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings)}
+    from src.game_filter import special_scope
+    from src.schedule_check import load_espn_games
+    always_in = special_scope(in_window, load_espn_games(now)[0])
+    return {g.get("id") for g in filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings,
+                                              always_in=always_in)}
 
 
 def _recent_live_checkpoint(week: int, season: int, label: str, now: datetime, db_paths,

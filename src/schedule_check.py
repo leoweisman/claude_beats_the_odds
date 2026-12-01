@@ -140,6 +140,9 @@ def fetch_espn_day(day) -> list[dict[str, Any]]:
                 "kickoff": kickoff,
                 "neutral_site": competition.get("neutralSite"),
                 "conference_game": competition.get("conferenceCompetition"),
+                # e.g. ["SEC Championship"] and "Conference Championship" / "Bowl Game" / "STD"
+                "notes": [n.get("headline", "") for n in competition.get("notes", []) if n.get("headline")],
+                "game_type": (competition.get("type") or {}).get("abbreviation", ""),
             })
     return games
 

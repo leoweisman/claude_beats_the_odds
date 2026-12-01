@@ -52,7 +52,7 @@ from src.game_context import (
     deep_dive_prompt_version,
     load_rankings_file,
 )
-from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings
+from src.game_filter import EASTERN, filter_by_window, filter_games, find_rank, load_rankings, special_scope
 from src.game_log import log_analyzed_games
 from src.odds_client import OddsClient
 from src.odds_formatter import format_odds_table
@@ -306,13 +306,18 @@ def run_weekly_job(
     snapshot_time = clock()
 
     in_window = filter_by_window(all_games, SPORT, now=now)
-    in_scope = filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings)
+    # ESPN's schedule is read once: for the scope (conference championships), the schedule check and
+    # each game's conferences
+    espn = load_espn_games(now)
+    always_in = special_scope(in_window, espn[0])
+    in_scope = filter_games(in_window, sport=SPORT, week=week, config=config, rankings=rankings, always_in=always_in)
     in_scope = sorted(in_scope, key=lambda g: g.get("commence_time", ""))
     report.games_in_scope = len(in_scope)
+    if always_in:
+        report.notes.append("In scope whatever the rankings: " + "; ".join(
+            f"{g['away_team']} vs {g['home_team']} ({always_in[g['id']]})" for g in in_scope if g.get("id") in always_in) + ".")
 
     # 3. Schedule check for every ranked team
-    # ESPN's schedule is read once: for the schedule check and for each game's conferences
-    espn = load_espn_games(now)
     statuses, schedule_warning = run_schedule_check(rankings, all_games, now, espn=espn)
     if espn[0] is None:
         report.notes.append("ESPN's schedule could not be read, so conference and neutral-site details are blank this week.")

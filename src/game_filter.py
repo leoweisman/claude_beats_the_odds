@@ -161,6 +161,45 @@ def _entry_matches(entry: Any, team_name: str) -> bool:
     return bool(location and mascot) and full.startswith(location + " ") and full.endswith(" " + mascot)
 
 
+# Games in scope whatever the rankings (the operator's choice, Nov 29, 2026)
+ALWAYS_IN_TEAMS = [({"Army"}, {"Navy"}, "Army–Navy")]
+
+
+def special_scope(games: list[dict[str, Any]], espn_games: Optional[list[dict[str, Any]]]) -> dict[str, str]:
+    """
+    Games in scope whatever the rankings, by The-Odds-API game id, with the reason: every conference
+    championship game (ESPN's note says "... Championship", or its game type is "Conference Championship"),
+    and Army–Navy. Matched to ESPN's schedule by both teams (either way round, since many are at neutral
+    sites) and a kickoff within a day. No ESPN schedule means only the team rule (Army–Navy) can apply.
+    """
+    out: dict[str, str] = {}
+    for g in games:
+        home, away = g.get("home_team", ""), g.get("away_team", "")
+        for a, b, reason in ALWAYS_IN_TEAMS:
+            is_a = lambda name, side: any(name == x or name.startswith(x + " ") for x in side)
+            if (is_a(home, a) and is_a(away, b)) or (is_a(home, b) and is_a(away, a)):
+                out[g.get("id")] = reason
+        if g.get("id") in out or not espn_games:
+            continue
+        try:
+            kickoff = datetime.fromisoformat(str(g.get("commence_time", "")).replace("Z", "+00:00"))
+            if kickoff.tzinfo is None:
+                kickoff = kickoff.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        for e in espn_games:
+            same = ((team_matches(e["home"], home) and team_matches(e["away"], away))
+                    or (team_matches(e["home"], away) and team_matches(e["away"], home)))
+            if not same or not isinstance(e.get("kickoff"), datetime) or abs(e["kickoff"] - kickoff) > timedelta(days=1):
+                continue
+            notes = [n for n in e.get("notes", []) if "championship" in n.lower()
+                     and "national" not in n.lower() and "bowl" not in n.lower()]
+            if notes or "conference championship" in str(e.get("game_type", "")).lower():
+                out[g.get("id")] = notes[0] if notes else "Conference championship"
+                break
+    return out
+
+
 def team_matches(entry: Any, team_name: str) -> bool:
     """Does a rankings entry refer to this The-Odds-API team name? (Public wrapper.)"""
     return _entry_matches(entry, team_name)
@@ -263,6 +302,7 @@ def filter_games(
     manual_overrides: list[str] | None = None,
     rankings: list[Any] | None = None,
     early_pull: bool = False,
+    always_in: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Filter games to determine which are in scope for analysis.
@@ -284,6 +324,8 @@ def filter_games(
         rankings: Ranked team entries. If None, loads from file.
         early_pull: If True, apply the early-season rule whatever the week
             (still only if the rule is switched on in config).
+        always_in: Game ids in scope whatever the rankings, with the reason
+            (special_scope(): conference championships and Army–Navy).
 
     Returns:
         Filtered list of games that are in scope.
@@ -316,6 +358,12 @@ def filter_games(
             for team in (home, away)
         ):
             logger.debug("Manual override: %s vs %s", away, home)
+            in_scope.append(game)
+            continue
+
+        # Priority 1b: conference championships and Army–Navy, ranked or not
+        if always_in and game.get("id") in always_in:
+            logger.info("In scope (%s): %s vs %s", always_in[game.get("id")], away, home)
             in_scope.append(game)
             continue
 
