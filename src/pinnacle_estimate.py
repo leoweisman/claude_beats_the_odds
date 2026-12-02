@@ -532,6 +532,20 @@ def _store(estimates: list[Estimate], db_path: Path | None) -> None:
                          f"VALUES ({', '.join('?' * len(row))})", list(row.values()))
 
 
+def forget_estimates(item_ids: Iterable[str], db_path: Path | None = None) -> int:
+    """
+    Remove the stored estimates for these items, so the next fill works them out again. For a pass whose
+    stand-in bet changed (its side now comes from the deep dive's stated lean, Dec 2, 2026): the stored
+    estimate was for the old bet, and estimate_passes would otherwise keep it (same closing pull).
+    """
+    ids = list(item_ids)
+    if not ids or not Path(db_path or DB_PATH).exists():
+        return 0
+    with _connect(db_path) as conn:
+        return conn.execute(f"DELETE FROM pinnacle_estimates WHERE item_id IN ({', '.join('?' * len(ids))})",
+                            ids).rowcount
+
+
 def _needs_estimate(pick: Pick) -> bool:
     return (pick.pinnacle_checked_at is not None and pick.clv_pct_pinnacle is None
             and pick.bet_type in ("spread", "total") and pick.closing_snapshot_time is not None)

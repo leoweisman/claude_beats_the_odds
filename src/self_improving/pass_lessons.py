@@ -181,7 +181,8 @@ def select_pass_cards(cards: dict[str, dict], week: int, season: int, db_path: P
 def pass_material(row: dict, game: str) -> str:
     """What the builder gets for one pass to make a card of."""
     r = row["review"]
-    lean = (f"leaned {row['side']} by {row['lean_size']:g}; a bet on it at {row['book']} {row['odds']:+d} closed at "
+    by = f"by {row['lean_size']:g}" if row.get("lean_size") is not None else "(its stated lean)"
+    lean = (f"leaned {row['side']} {by}; a bet on it at {row['book']} {row['odds']:+d} closed at "
             f"{format_clv_pct(row.get('clv_pct_pinnacle'))} (Pinnacle fair)" if row["lean"] == "lean" and row.get("odds") is not None
             else "its fair line matched the market (no lean)")
     return "\n".join([
