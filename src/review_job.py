@@ -45,7 +45,8 @@ from src.game_context import fair_line_text, game_heading, market_consensus
 from src.game_facts import find_cfbd_game, game_summary, result_surprise
 from src.game_log import get_analyzed_games
 from src.grading import format_clv_pct
-from src.line_path import PathRow, checkpoint_name, checkpoint_order, get_path, load_week_checkpoints, pick_moment
+from src.line_path import (PathRow, checkpoint_name, checkpoint_order, get_path, is_rerun_label,
+                           load_week_checkpoints, pick_moment)
 from src.pick_logger import get_picks
 from src.review_log import REVIEWS_DIR, VERDICTS, get_reviews, parse_review, save_review
 
@@ -245,12 +246,15 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
         "|---|---|---|---|---|---|---|---|",
     ]
     moment = pick_moment(pick)
-    shown = 0
+    shown, others = 0, False
     for label, data in sorted(((k, v) for k, v in checkpoints.items() if v is not None),
                               key=lambda kv: checkpoint_order(kv[0], kv[1]["as_of"])):
         name = checkpoint_name(label)
         if pick.commence_time is None or data["as_of"] >= pick.commence_time:
             continue
+        if is_rerun_label(label) and label != pick.pull_timing:
+            # Taken for another game's (or another arm's) re-run: only a timed checkpoint for this bet (Dec 2, 2026)
+            name, others = "Checkpoint" + name[len("Re-run"):], True
         games = {g.get("id"): g for g in data.get("games", [])}
         row = rows.get(label)
         flag = " (pick made)" if label == moment else ""
@@ -275,6 +279,9 @@ def line_path_text(pick: Pick, config: dict, rows: dict[str, PathRow],
     lines.append(f"| Close | {_et(pick.commence_time)} | {close_line} | — "
                  f"| {format_clv_pct(pick.clv_pct_same_book)} | — | {format_clv_pct(pick.clv_pct_consensus)} "
                  f"| {_ev(pick.clv_pct_pinnacle)} |")
+    if others:
+        lines += ["", "A row named 'Checkpoint' with a time is an extra pull taken for another game's or another "
+                  "test arm's re-run. Nothing was decided on this bet then; it is only one more look at the market."]
     lines += ["", "CLV % at each checkpoint is the bet's price against that moment's price at the same line, "
               "worked out like the closing CLV above. After the pick, positive = the market had moved toward "
               "the bet since it was made. Before the pick, positive = the bet's side cost more then than when "

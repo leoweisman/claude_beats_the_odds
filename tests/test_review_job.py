@@ -212,3 +212,28 @@ def test_reviewer_and_lessons_builder_are_told_the_analyst_never_sees_pinnacle()
     assert "never a check against Pinnacle or another price it wasn't shown" in review
     builder = " ".join(BUILDER_PROMPT.split())
     assert "The analyst never sees Pinnacle (it isn't available in New York)" in builder
+
+
+def test_variance_means_sound_at_the_close():
+    """The operator's choice, Dec 2, 2026: a bet that closed clearly below break-even isn't variance."""
+    from src.analysis_prompts import CFB_REVIEW
+    text = " ".join(CFB_REVIEW.split())
+    assert '"Sound" in **variance** and **bad_beat** means sound at the close' in text
+    assert "worse than about −1%" in text
+
+
+def test_other_games_re_run_checkpoints_are_plain_checkpoints():
+    from datetime import datetime, timezone
+    from src.data_models import Pick
+    from src.review_job import line_path_text
+    kick = datetime(2026, 11, 28, 20, 30, tzinfo=timezone.utc)
+    pick = Pick(sport="ncaaf", week=13, season=2026, game_id="g1", home_team="Georgia Bulldogs",
+                away_team="Georgia Tech Yellow Jackets", commence_time=kick, bet_type="spread",
+                selection="Georgia Bulldogs -35.5", line=-35.5, odds=-102, bookmaker="novig", unit_size=0.25, reasoning="x",
+                confidence="low", pull_timing="standard")
+    game = {"id": "g1", "home_team": "Georgia Bulldogs", "away_team": "Georgia Tech Yellow Jackets", "bookmakers": []}
+    cps = {"tue_pull": {"as_of": datetime(2026, 11, 25, 5, tzinfo=timezone.utc), "games": [game]},
+           "rerun_20261128T1401": {"as_of": datetime(2026, 11, 28, 19, 1, tzinfo=timezone.utc), "games": [game]}}
+    text = line_path_text(pick, {"odds_api": {"bookmakers": ["novig"]}}, {}, cps)
+    assert "Checkpoint Sat 2:01p" in text and "Re-run" not in text.split("A row named")[0]
+    assert "Nothing was decided on this bet then" in text

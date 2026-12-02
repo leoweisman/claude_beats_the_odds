@@ -609,6 +609,14 @@ over-trusted a rating or misread a matchup).
 - **poor_number**: the read on the game was reasonable but the price or number gave little or \
 no edge — usually shown by a Pinnacle fair number at or below 0 (or negative median CLV where \
 Pinnacle is NM).
+
+"Sound" in **variance** and **bad_beat** means sound at the close. A bet that closed clearly below \
+break-even against Pinnacle's fair price (worse than about −1%; where Pinnacle is NM, a clearly \
+negative median CLV) is not variance or a bad beat, however good it looked when it was made: an edge \
+at the pick that the market then took away doesn't make the bet sound. Choose **poor_number** if no \
+news explains the move, **news_after_pick** if news after the pick does, or **missed_information** \
+or **misjudged** if the analysis could have seen it or misread what it had. The EV at the pick still \
+belongs in what you say about timing.
 """
 
 # Added when a review's first answer broke one of the block rules

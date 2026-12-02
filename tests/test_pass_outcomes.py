@@ -228,3 +228,51 @@ def test_a_delayed_game_uses_its_recorded_close_never_the_stale_one(env, tmp_pat
     assert moment == datetime(2026, 10, 17, 23, 0, tzinfo=timezone.utc)
     assert po._main_close("g1", env.closing) == (None, None, [])            # two pulls, nothing to choose by
     assert lp._closing_games("g1", env.closing, recorded)[0]["bookmakers"][0]["markets"][0]["outcomes"][0]["point"] == -13.5
+
+
+# --- The stand-in takes the side of the deep dive's stated lean (the operator's choice, Dec 2, 2026) ---
+
+def write_up(env, blocks):
+    folder = env.dives / "ncaaf_week_7_2026"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{TUESDAY:%Y%m%d_%H%M%S}_auburn_tigers_at_georgia_bulldogs.md").write_text(
+        "".join(f"---\nGAME: {AWAY} at {HOME}\nBET_TYPE: {bt}\nPASS: no edge.\nLEAN: {lean}\n"
+                f"LEAN_PRICE: Novig -104\n" for bt, lean in blocks) + "---\n")
+
+
+def test_stated_side_reads_full_and_short_names():
+    r = record()
+    assert po.stated_side(r, "moneyline", {"lean": f"{AWAY} ML"}) == AWAY
+    assert po.stated_side(r, "spread", {"lean": "Auburn +10.5"}) == AWAY
+    assert po.stated_side(r, "spread", {"lean": "Georgia Bulldogs -10.5"}) == HOME
+    assert po.stated_side(r, "total", {"lean": "Under 50.5"}) == "Under"
+    assert po.stated_side(r, "total", {"lean": "none"}) is None
+    assert po.stated_side(r, "spread", {}) is None
+
+
+def test_the_stated_lean_decides_the_side(env):
+    # Fair line: spread leans Georgia, total matches the market, moneyline leans Georgia
+    log_analyzed_games([record()], env.db)
+    env.checkpoint()
+    write_up(env, [("spread", f"{AWAY} +10.5"), ("total", "Under 50.5"), ("moneyline", "none")])
+    bets = {b.bet_type: b for b in po.pass_bets(7, 2026, env.config, env.db, env.dir, env.dives)}
+    assert bets["spread"].side == AWAY and bets["spread"].pick.selection == f"{AWAY} +10.5"
+    assert bets["spread"].lean_size is None and "favored the other side" in bets["spread"].note
+    assert bets["total"].lean == "lean" and bets["total"].pick.selection == "Under 50.5"
+    assert "matched the market" in bets["total"].note
+    assert bets["moneyline"].side == HOME and bets["moneyline"].lean_size is not None   # "none": the fair-line side
+
+
+def test_the_arms_own_deep_dives_are_found_from_its_database(env):
+    log_analyzed_games([record()], env.db)
+    env.checkpoint()
+    write_up(env, [("spread", f"{AWAY} +10.5")])
+    bets = {b.bet_type: b for b in po.pass_bets(7, 2026, env.config, env.db, env.dir)}   # no deep_dives_dir given
+    assert bets["spread"].side == AWAY                    # the line path and pass path price the same stand-in
+
+
+def test_without_a_stated_lean_nothing_changes(env):
+    log_analyzed_games([record()], env.db)
+    env.checkpoint()
+    bets = {b.bet_type: b for b in po.pass_bets(7, 2026, env.config, env.db, env.dir)}
+    assert bets["spread"].side == HOME and bets["spread"].lean_size == 0.5 and bets["spread"].note == ""

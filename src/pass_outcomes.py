@@ -18,6 +18,17 @@ A pass whose fair line matched the market has no lean and no stand-in; it is
 kept as a row with lean "none". Moneyline leans compare the fair win chance
 with our books' no-vig moneyline.
 
+The side comes from the deep dive's own stated LEAN whenever it names one (the
+operator's choice, Dec 2, 2026): before then the stand-in always took the side
+the fair line favored at the market's main number, which on about 1 pass in 10
+(mostly moneylines and Novig-only edges) was the opposite of the side the
+analysis said it leaned. The fair-line side is the fallback when there is no
+stated lean (the Control, weeks before Week 10, a stated "none"). A side taken
+from the stated lean has no lean size when the fair line favored the other side
+or matched the market; the row's note says so. The number and price are chosen
+the same way either way: our books' most common main number on that side, at
+the best price.
+
 From Week 10, 2026 the Self-Improving deep dives also state their own lean on
 every pass (LEAN, LEAN_PRICE, LEAN_WIN_PROB, HELD_BACK_BY, prompt
 si-deep-dive-05938496); those are read from the saved write-up and stored
@@ -35,7 +46,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from src.config_loader import get_bookmakers
+from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import AnalyzedGame, Pick
 from src.game_log import get_analyzed_games
 from src.grading import (ALT_MARKET_KEYS, GradingError, american_to_decimal, american_to_probability,
@@ -46,6 +57,7 @@ from src.odds_client import CLOSING_SNAPSHOTS_DIR
 from src.results_job import closing_books
 from src.schedule_check import espn_kickoff_corrections
 from src.results_scorer import calculate_pnl
+from src.team_names import match_strength
 
 logger = logging.getLogger(__name__)
 
@@ -180,30 +192,68 @@ class PassBet:
     stated: dict[str, str] = field(default_factory=dict)
 
 
+def stated_side(record: AnalyzedGame, bet_type: str, stated: dict[str, str]) -> Optional[str]:
+    """
+    The side the deep dive's stated LEAN names: a team name (as in the game record), "Over" or "Under".
+    None for "none", a missing LEAN, or text that doesn't name exactly one side.
+    """
+    text = (stated or {}).get("lean", "").strip().strip("*").strip()
+    if not text or text.lower().startswith("none"):
+        return None
+    if bet_type == "total":
+        low = text.lower()
+        return "Over" if low.startswith("over") else "Under" if low.startswith("under") else None
+    teams = [record.home_team, record.away_team]
+    full = [t for t in teams if text.lower().startswith(t.lower())]
+    if len(full) == 1:
+        return full[0]
+    # A shorter name ("Nebraska +4.5", "Nebraska ML"): drop the line or ML and match the name
+    name = re.sub(r"\s+(?:ML|moneyline|[+-]?\d+(?:\.\d+)?|pk|pick'?em)\s*$", "", text, flags=re.IGNORECASE).strip()
+    hits = [t for t in teams if match_strength(name, t) >= 2]
+    return hits[0] if len(hits) == 1 else None
+
+
+def default_deep_dives_dir(db_path: Path | None) -> Path:
+    """An arm's deep-dive folder from its database path (every arm keeps both in its data folder)."""
+    return (db_path.parent if db_path is not None else PROJECT_ROOT / "data") / "deep_dives"
+
+
 def pass_id_for(record: AnalyzedGame, bet_type: str) -> str:
     return f"pass:{record.game_id}:{bet_type}:{record.pull_timing}"
 
 
 def pass_bets(week: int, season: int, config: dict, db_path: Path | None = None,
               directory: Path | None = None, deep_dives_dir: Path | None = None) -> list[PassBet]:
-    """Every pass of a week with its lean and stand-in bet (needs the decision's saved checkpoint)."""
+    """
+    Every pass of a week with its lean and stand-in bet (needs the decision's saved checkpoint). The deep
+    dives' stated leans are read from `deep_dives_dir` (default: the arm's own folder, found from db_path),
+    so every caller prices the same stand-in.
+    """
     books = _our_books(config)
+    deep_dives_dir = deep_dives_dir or default_deep_dives_dir(db_path)
     checkpoints: dict[str, Optional[dict]] = {}
     out = []
     for record, bet_type, deferred in decided_passes(week, season, db_path):
         bet = PassBet(pass_id_for(record, bet_type), record, bet_type, deferred, "missing")
-        if deep_dives_dir is not None:
-            bet.stated = stated_lean(record, bet_type, deep_dives_dir)
+        bet.stated = stated_lean(record, bet_type, deep_dives_dir)
         lean = lean_of(record, bet_type)
-        if lean is None:
+        named = stated_side(record, bet_type, bet.stated)
+        if named is not None and (not isinstance(lean, tuple) or lean[0] != named):
+            # The deep dive's own lean decides the side (the fair line favored the other side or matched the market)
+            bet.lean, bet.side, bet.lean_size = "lean", named, None
+            why = ("its fair line favored the other side" if isinstance(lean, tuple)
+                   else "its fair line matched the market" if lean == "none" else "no fair line on record")
+            bet.note = f"side from the deep dive's stated lean ({why})"
+        elif lean is None:
             out.append(bet)
             continue
-        if lean == "none":
+        elif lean == "none":
             bet.lean = "none"
             out.append(bet)
             continue
-        bet.lean, (bet.side, size) = "lean", lean
-        bet.lean_size = round(size, 2)
+        else:
+            bet.lean, (bet.side, size) = "lean", lean
+            bet.lean_size = round(size, 2)
         label = decision_label(record)
         if label not in checkpoints:
             checkpoints[label] = load_checkpoint(week, season, label, directory)
@@ -217,7 +267,7 @@ def pass_bets(week: int, season: int, config: dict, db_path: Path | None = None,
         point = None if bet_type == "moneyline" else _main_number(game, market, bet.side, books, bet.side)
         offer = None if (bet_type != "moneyline" and point is None) else _best_offer(game, market, bet.side, point, books)
         if offer is None:
-            bet.note = "no New York price on the lean side at the decision"
+            bet.note = "; ".join(filter(None, [bet.note, "no New York price on the lean side at the decision"]))
             out.append(bet)
             continue
         stand_in = _as_pick(record, bet_type, bet.side, point, offer[0], offer[1])

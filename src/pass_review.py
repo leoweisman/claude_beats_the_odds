@@ -219,7 +219,8 @@ def pass_section(bet: PassBet, outcome: Optional[dict], reason: str, path_text: 
         lines.append(f"It leaned {bet.side}, but no stand-in bet could be priced ({bet.note or 'no price'}).")
         return "\n".join(lines)
     unit = "points" if bet.bet_type != "moneyline" else "percentage points of win chance"
-    lines.append(f"It leaned {bet.side} by {bet.lean_size:g} {unit}. Stand-in bet: {bet.pick.selection} at "
+    by = f"by {bet.lean_size:g} {unit}" if bet.lean_size is not None else f"(its stated lean; {bet.note.split('(')[-1].rstrip(')')})"
+    lines.append(f"It leaned {bet.side} {by}. Stand-in bet: {bet.pick.selection} at "
                  f"{bet.pick.bookmaker} {bet.pick.odds:+d} (the best New York price at the decision).")
     if outcome:
         result = (outcome.get("result") or "not graded")
@@ -510,7 +511,8 @@ def write_pass_week_file(season: int, week: int, db_path: Path | None = None, re
                                                       sorted(counts.items(), key=lambda x: -x[1])), ""]
     for pid, r in sorted(reviews.items(), key=lambda kv: kv[0]):
         o = outcomes.get(pid, {})
-        lean = (f"leaned {o.get('side')} ({o.get('lean_size'):g}); stand-in {o.get('book')} {o.get('odds'):+d}; value "
+        size = f"{o['lean_size']:g}" if o.get("lean_size") is not None else "stated lean"
+        lean = (f"leaned {o.get('side')} ({size}); stand-in {o.get('book')} {o.get('odds'):+d}; value "
                 f"at decision {format_clv_pct(o.get('ev_at_decision'))}, at close {format_clv_pct(o.get('clv_pct_pinnacle'))}"
                 if o.get("lean") == "lean" and o.get("odds") is not None else "no lean")
         lines += [f"## {names.get(r['game_id'], r['game_id'])} — {r['bet_type']} ({lean})", "",
