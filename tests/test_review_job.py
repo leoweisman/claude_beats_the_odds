@@ -220,6 +220,7 @@ def test_variance_means_sound_at_the_close():
     text = " ".join(CFB_REVIEW.split())
     assert '"Sound" in **variance** and **bad_beat** means sound at the close' in text
     assert "worse than about −1%" in text
+    assert "Nor is it a **lucky_break** if it won" in text and "The −1% is a guide, not a cutoff" in text
 
 
 def test_other_games_re_run_checkpoints_are_plain_checkpoints():
