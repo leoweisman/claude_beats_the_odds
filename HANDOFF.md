@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Wed Dec 2, 2026 (2:10 PM ET).*
+*Last updated: Wed Dec 2, 2026 (6:55 PM ET).*
 
 ## This week (Week 13), as of Wed Nov 25, 1:25 AM
 
@@ -14,6 +14,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **Dec 1 (the operator's OK):** Week 13 Self-Improving pass reviews run by hand (56 passes, 22 games: 32 right_pass, 9 market_came_to_lean, 9 sound_caution, 6 late_news; none unclear); Week 14 lessons rebuilt with them, `lessons-51fc4d0a` → `lessons-fc7cb654` (82 cards, 2 new pass cards; the Monday build kept in `lessons/superseded/`). Merged: conference championship games and Army–Navy in scope whatever the rankings (`special_scope`); Week 14 scope is the 10 championship games, Army–Navy falls in Week 15.
 - **Postseason decisions (Nov 29–Dec 1):** all bowls in scope, labelled by category (to build); bowl/CFP runs on a fixed lead before kickoff, option B (to design; changes the Control's deferral wording, the operator's choice); whether bowl reviews feed the Self-Improving lessons is on hold (the operator will elaborate). Option B test continues for championship week, revisit after. Exchange-lead study saved in `data/research/2026-11-29_exchange_lead/`.
 - **Dec 2 (the operator's OK):** the Tue 11 PM runs started at 11:03 PM, then stalled while the laptop slept; stopped at 6:32 AM with nothing logged (Week 14 to be launched by hand Wed). Merged `46bad17`: review prompt `cfb-review-92a1137d` (variance/bad_beat mean sound at the close; worse than about −1% vs Pinnacle fair is never variance, bad_beat or lucky_break; the −1% a guide), pass stand-ins take the side of the stated lean, other games' re-run checkpoints shown as plain checkpoints in reviews. Self-Improving Weeks 10–13 passes re-measured (39 changed: 22 flipped side, 15 newly measured, 2 tie-fix; ~340 credits): the flipped passes were −0.1% vs Pinnacle fair on the fair-line side, −1.6% on the analyst's stated side. Not re-measured: Option B (3 flips, 6 new) and the Control's 3 tie-fix rows. The Week 10–13 pass reviews and the Week 14 lessons (`lessons-fc7cb654`) were made with the old stand-ins.
+- **Dec 2, evening (the operator's OK):** Week 14 lessons rebuilt in a test copy with the re-measured pass figures and promoted: `lessons-2076e9ac` (same 82 cards; corrected pass figures, plus an over/under split for passes in lesson 7); `fc7cb654` and `51fc4d0a` in `lessons/superseded/`. The stale Tue 11:03 PM checkpoint moved to `data/archive/2026-12-02_week14_stale_tue_pull/`. Week 14 runs started by hand at 6:47 PM Wed (Self-Improving, Control, Option B; one fresh `tue_pull`; 10 championship games each, 6 of them added by the new scope rule).
 - **Still to do:** schedule pass reviews in the Sun/Mon review jobs; #9; the fair-vs-Pinnacle comparison for Option B; the rolling deep-dive pool; the visual map of the codebase; the full-codebase review (later).
 
 ## Current state
