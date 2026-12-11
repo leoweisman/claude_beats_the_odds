@@ -2,7 +2,7 @@
 
 Loaded into every session through `CLAUDE.md`. Holds only what changes week to week; standing rules live in `CLAUDE.md`. Rewritten as work happens (see "Session handoff" in `CLAUDE.md`); earlier versions are in git history (the Nov 3–11 notes on the pass reviews, stage 1 numbers, the Week 10 outage catch-up and the Week 11 rebuild are in the version before `docs: handoff — ground-stop closes`).
 
-*Last updated: Sun Dec 6, 2026.*
+*Last updated: Thu Dec 10, 2026 (11:20 PM ET).*
 
 ## This week (Week 13), as of Wed Nov 25, 1:25 AM
 
@@ -17,6 +17,7 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 - **Dec 2, evening (the operator's OK):** Week 14 lessons rebuilt in a test copy with the re-measured pass figures and promoted: `lessons-2076e9ac` (same 82 cards; corrected pass figures, plus an over/under split for passes in lesson 7); `fc7cb654` and `51fc4d0a` in `lessons/superseded/`. The stale Tue 11:03 PM checkpoint moved to `data/archive/2026-12-02_week14_stale_tue_pull/`. Week 14 runs started by hand at 6:47 PM Wed (Self-Improving, Control, Option B; one fresh `tue_pull`; 10 championship games each, 6 of them added by the new scope rule).
 - **Week 14 runs done (7:07–7:21 PM Wed, no failures):** Self-Improving 4 picks (1.25u, no deferrals); Option B 4 picks (1u, no deferrals); Control 8 picks (3.5u) and 3 deferrals to its Thu 9 PM follow-up (San Diego State–Boise State spread; North Texas–UTSA spread and total). Every totals pick in all three arms is an under again. EV vs Pinnacle at the pick: Self-Improving +0.4%, Option B +1.7%, Control −0.6%.
 - **Totals research (Dec 3–6), saved in `data/research/2026-12-06_totals_lean_study/`:** the Self-Improving blended fair total predicts the close (+0.60 pts per point of lean, p = 0.008; an over bet gains about +3.1% closing value per point); its own number and the plain pack totals don't; the Control's fair total shows nothing. Own totals for Weeks 6–9 recovered from the write-ups. **Pending the operator's OK:** stated-lean stand-ins should take the stated line (and book/price), not just the side (Illinois–UCLA and Boston College–Miami were measured on bets the analyst rejected).
+- **Dec 8–10 (the operator's choices):** the Control is paused indefinitely (its 11 PM weekly job unloaded; `install_schedules.py --install` would turn it back on). Week 14 Self-Improving pass reviews run by hand (26: 12 market_came_to_lean, 11 right_pass); Week 15 lessons rebuilt in a test copy and promoted: `lessons-0db85c90`, 88 cards (+2 Week 14 pass cards), 45k characters (`4015b9c1` in `lessons/superseded/`). Week 15 (Army–Navy only) run by hand Thu Dec 10, 11:15 PM: Self-Improving and Option B.
 - **Still to do:** schedule pass reviews in the Sun/Mon review jobs; #9; the fair-vs-Pinnacle comparison for Option B; the rolling deep-dive pool; the visual map of the codebase; the full-codebase review (later).
 
 ## Current state
