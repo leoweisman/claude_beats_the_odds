@@ -77,6 +77,17 @@ def decision_label(record: AnalyzedGame) -> str:
     return "thu_pull" if record.pull_timing == "followup" else "tue_pull"
 
 
+def main_timing(by_timing: dict[str, Any]) -> Optional[str]:
+    """
+    The pull timing of a game's main decision: the weekly run's 'standard', or (from the 2026 postseason)
+    the earliest postseason run's own label ('pre_...'). None if the game has neither.
+    """
+    if "standard" in by_timing:
+        return "standard"
+    post = sorted(t for t in by_timing if str(t).startswith("pre_"))
+    return post[0] if post else None
+
+
 def _decision(record: AnalyzedGame, bet_type: str) -> str:
     return (getattr(record, f"{bet_type}_decision") or "").split(":")[0].strip()
 
@@ -92,10 +103,11 @@ def decided_passes(week: int, season: int, db_path: Path | None = None) -> list[
         games.setdefault(g.game_id, {})[g.pull_timing] = g
     out = []
     for by_timing in games.values():
-        if "standard" not in by_timing:
+        main = main_timing(by_timing)
+        if main is None:
             continue
         for bet_type in MARKETS:
-            record, deferred = by_timing["standard"], False
+            record, deferred = by_timing[main], False
             if _decision(record, bet_type) == "defer":
                 deferred = True
                 later = [by_timing["followup"]] if "followup" in by_timing else []

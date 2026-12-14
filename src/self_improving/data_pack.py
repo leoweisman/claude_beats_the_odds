@@ -515,7 +515,14 @@ class PackBuilder:
     """Fetches a week's CFBD data once, then builds a pack for each game."""
 
     def __init__(self, cfbd: CFBDClient, season: int, week: int, now: datetime | None = None,
-                 nws: Optional[NWSClient] = None):
+                 nws: Optional[NWSClient] = None, postseason: bool = False):
+        """
+        postseason: a bowl or CFP run (from the 2026 postseason): also fetch CFBD's postseason games and their
+        weather, so the game can be found (CFBD lists them under seasonType 'postseason'), and add each team's
+        postseason results so far and days since its last game. The season statistics stay the regular season's.
+        """
+        self.postseason = postseason
+        self.post_games: list[dict] = []
         self.cfbd = cfbd
         self.nws = nws if nws is not None else NWSClient()
         self.season = season
@@ -559,6 +566,13 @@ class PackBuilder:
         self.season_stats = self._fetch("season stats", lambda: c.get("/stats/season", year=y, **fresh), [])
         self.weather = {row.get("id"): row for row in self._fetch("weather forecast", lambda: c.get(
             "/games/weather", seasonType="regular", year=y, week=self.week, **fresh), [])}
+        if self.postseason:
+            self.post_games = self._fetch("postseason games", lambda: c.get(
+                "/games", seasonType="postseason", year=y, **fresh), [])
+            self.weather.update({row.get("id"): row for row in self._fetch("postseason weather forecast", lambda: c.get(
+                "/games/weather", seasonType="postseason", year=y, **fresh), [])})
+            if not self.elo:              # the week asked for is past the regular season: the latest ratings
+                self.elo = self._fetch("Elo", lambda: c.get("/ratings/elo", year=y, **fresh), [])
         # Stadium locations and roofs, for the NWS forecast (rarely changes: cached)
         self.venues = {row.get("id"): row for row in self._fetch("venues", lambda: c.get("/venues"), [])}
 
@@ -660,6 +674,8 @@ class PackBuilder:
         week_games = [g for g in self.games if g.get("week") == self.week]
         cfbd_game = find_cfbd_game(odds_home, odds_away, kickoff, week_games) or \
             find_cfbd_game(odds_home, odds_away, kickoff, self.games)
+        if self.postseason:
+            cfbd_game = find_cfbd_game(odds_home, odds_away, kickoff, self.post_games) or cfbd_game
         problems = list(self.problems)
         if cfbd_game is None:
             return DataPack(text=f"(No CollegeFootballData.com match was found for {odds_away} at {odds_home}, "
@@ -708,11 +724,37 @@ class PackBuilder:
         if weather_problem:
             problems.append(weather_problem)
         out += ["", "== 8. Weather forecast ==", weather]
+        if self.postseason:
+            out += ["", "== Postseason: results so far and time off =="]
+            for team in (away, home):
+                done = [g for g in self.post_games if g.get("completed") and team in (g.get("homeTeam"), g.get("awayTeam"))
+                        and (_parse_time(g.get("startDate")) or kickoff) < (kickoff or self.now)]
+                results = []
+                for g in sorted(done, key=lambda g: g.get("startDate") or ""):
+                    mine, theirs = ("home", "away") if g.get("homeTeam") == team else ("away", "home")
+                    opp = g.get(f"{theirs}Team")
+                    a, b = g.get(f"{mine}Points"), g.get(f"{theirs}Points")
+                    wl = "W" if (a or 0) > (b or 0) else "L"
+                    results.append(f"{wl} {a}-{b} vs {opp}" + (f" ({g.get('notes')})" if g.get("notes") else ""))
+                days = self.days_off(team, kickoff)
+                out.append(f"{team}: " + ("; ".join(results) if results else "no postseason games yet")
+                           + (f". {days} days since its last game." if days is not None else "."))
         out += ["", "== 9. Official availability reports (when they are due) ==",
                 report_schedule(cfbd_game.get("homeConference") or "", cfbd_game.get("conferenceGame"),
                                 kickoff, self.now)]
         return DataPack(text="\n".join(out), cfbd_game_id=cfbd_game.get("id"), home_school=home,
                         away_school=away, problems=problems)
+
+    def last_game(self, team: str, before: Optional[datetime]) -> Optional[datetime]:
+        """When a CFBD school last played (regular season or postseason) before `before`."""
+        times = [_parse_time(g.get("startDate")) for g in list(self.games) + list(self.post_games)
+                 if g.get("completed") and team in (g.get("homeTeam"), g.get("awayTeam"))]
+        times = [x for x in times if x is not None and (before is None or x < before)]
+        return max(times) if times else None
+
+    def days_off(self, team: str, kickoff: Optional[datetime]) -> Optional[int]:
+        last = self.last_game(team, kickoff)
+        return None if last is None or kickoff is None else max(0, (kickoff - last).days)
 
     def _ratings_table(self, away: str, home: str) -> str:
         rows = [

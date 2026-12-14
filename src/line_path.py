@@ -101,15 +101,26 @@ CHECKPOINTS = [
 ]
 CHECKPOINT_NAMES = dict(CHECKPOINTS)
 RERUN_PREFIX = "rerun_"           # a Self-Improving re-run's checkpoint (and its picks' pull timing)
+POSTSEASON_PREFIX = "pre_"        # a postseason run's own checkpoint and pull timing (from Week 16, 2026)
+TIMED_PREFIXES = (RERUN_PREFIX, POSTSEASON_PREFIX)
 
 
 def is_rerun_label(label: Optional[str]) -> bool:
-    return bool(label) and str(label).startswith(RERUN_PREFIX)
+    """
+    A timed checkpoint: a re-run's, or (from the 2026 postseason) a postseason run's. Either is its own
+    picks' moment, named by its time rather than a fixed weekday.
+    """
+    return bool(label) and str(label).startswith(TIMED_PREFIXES)
+
+
+def is_postseason_label(label: Optional[str]) -> bool:
+    return bool(label) and str(label).startswith(POSTSEASON_PREFIX)
 
 
 def _label_time(label: str) -> Optional[datetime]:
+    prefix = next((p for p in TIMED_PREFIXES if label.startswith(p)), "")
     try:
-        return datetime.strptime(label[len(RERUN_PREFIX):], "%Y%m%dT%H%M").replace(tzinfo=EASTERN)
+        return datetime.strptime(label[len(prefix):], "%Y%m%dT%H%M").replace(tzinfo=EASTERN)
     except ValueError:
         return None
 
@@ -126,10 +137,11 @@ def checkpoint_order(label: str, as_of: datetime) -> tuple:
 
 
 def checkpoint_name(label: str) -> str:
-    """Short name for tables: 'Tue', 'Fri 9p', or 'Re-run Thu 8:15p'."""
+    """Short name for tables: 'Tue', 'Fri 9p', 'Re-run Thu 8:15p', or 'Run Mon 11:00p' (a postseason run)."""
     if is_rerun_label(label):
         when = _label_time(label)
-        return f"Re-run {when:%a} {when.strftime('%I:%M').lstrip('0')}{when.strftime('%p')[0].lower()}" if when else "Re-run"
+        kind = "Run" if is_postseason_label(label) else "Re-run"
+        return f"{kind} {when:%a} {when.strftime('%I:%M').lstrip('0')}{when.strftime('%p')[0].lower()}" if when else kind
     return CHECKPOINT_NAMES.get(label, label)
 
 # Fixed checkpoints: (days after the week's Sunday, Eastern time)
@@ -219,7 +231,8 @@ def rerun_labels(week: int, season: int, db_paths: Iterable[Path | None] = (None
     labels = {g.pull_timing for db in db_paths for g in get_analyzed_games(SPORT, season, week, db)
               if is_rerun_label(g.pull_timing)}
     prefix = f"{SPORT}_{season}_week_{week}_"
-    labels |= {p.stem[len(prefix):] for p in (directory or LINE_PATH_DIR).glob(f"{prefix}{RERUN_PREFIX}*.json")}
+    for timed in TIMED_PREFIXES:
+        labels |= {p.stem[len(prefix):] for p in (directory or LINE_PATH_DIR).glob(f"{prefix}{timed}*.json")}
     return sorted(labels)
 
 

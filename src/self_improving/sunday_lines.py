@@ -13,6 +13,7 @@ they have no timestamps and may be weeks old.)
 """
 
 import json
+import re
 import logging
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -91,6 +92,21 @@ def load_sunday_snapshot(week: int, season: int, directory: Path | None = None) 
         if best is None or abs(as_of - noon) < abs(best["as_of"] - sunday_before(best["as_of"])):
             best = candidate
     return best
+
+
+def load_latest_sunday_snapshot(season: int, now: datetime, directory: Path | None = None) -> Optional[dict[str, Any]]:
+    """
+    The most recent Sunday snapshot taken by `now`, whatever its week (postseason runs, from Week 16, 2026,
+    analyze games up to four days out, so a game's own week may not have had its Sunday pull yet).
+    """
+    directory = directory or SI_SUNDAY_SNAPSHOTS_DIR
+    weeks = sorted({int(m.group(1)) for p in directory.glob(f"{SPORT}_sunday_{season}_week_*_*.json")
+                    if (m := re.search(r"_week_(\d+)_", p.name))}, reverse=True)
+    for week in weeks:
+        snap = load_sunday_snapshot(week, season, directory)
+        if snap is not None and snap["as_of"] <= now:
+            return snap
+    return None
 
 
 def pull_sunday_lines(

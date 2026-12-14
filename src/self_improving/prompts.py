@@ -16,7 +16,7 @@ from different versions can be compared rather than mixed.
 """
 
 import hashlib
-from typing import Optional
+from typing import Any, Optional
 
 from src.analysis_prompts import CFB_FOLLOWUP_NOTE
 
@@ -364,6 +364,95 @@ This re-run was already moved once, so it can't be moved again: PICK or PASS. If
 unclear, PASS."""
 
 
+# ---------------------------------------------------------------------------
+# The postseason (bowls and the CFP; the operator's design and wording, Dec 11-13, 2026). Postseason runs use
+# these in place of the Tuesday wording, with their own version tags ('-post'); the regular-season prompt and
+# its tags are unchanged.
+# ---------------------------------------------------------------------------
+
+SI_POSTSEASON_SECTION = """\
+## Game Type
+
+{game_type_note}
+
+After your FAIR_LINE block, also record these facts for later study (they don't change how you size bets):
+
+POSTSEASON_FACTS
+HEAD_COACH_CHANGE: [for each team: "yes" (who left, and who coaches this game) or "no"]
+OPT_OUTS: [for each team: the number of starters or key players announced out by opt-out or the transfer portal, with names, or "none found"]
+END_POSTSEASON_FACTS
+
+"""
+
+SI_POSTSEASON_LINE_NOTE = """\
+(Sunday 12:00 PM ET is our most recent Sunday-noon odds pull, the reference for movement. "No Sunday line" means
+the book had not posted one; movement is then measured from the first pull that had it.)"""
+
+SI_DEFER_SECTION_POST = """
+### Deferring a decision to a later re-run (rare)
+
+This analysis runs {run_timing}. You may DEFER a bet type to a re-run of this deep dive
+at a time you choose, but only when specific news expected before that time would decide
+it, and only for one of these:
+- **Player availability:** an injury, suspension, eligibility, opt-out, transfer or depth-chart
+decision about a player who matters to this bet.
+- **Weather** that would significantly affect this bet and is still genuinely uncertain
+(for example a wind or heavy-rain forecast).
+{cfp_rules}
+General uncertainty, a close call, or wanting to see where the line goes is NOT a reason to
+defer: PICK or PASS.
+
+Choose the re-run time from the news itself: name the specific release you are waiting for
+(for example a team's availability update, a coach's scheduled press conference, or a
+forecast update) and when it is due, and choose a time soon after it. You may search to
+find out when it is due. The time is Eastern, on the hour or at :15, :30 or :45, and no
+later than {latest_rerun} (90 minutes before kickoff); there is no earliest time. Each
+deferred bet type gets its own time. At the re-run you will see the odds at that moment and
+how the line moved since this run, and you may PICK, PASS, or move the re-run to a later
+time {moves_allowed} if the news still hasn't come out. A missing or unusable time means a
+re-run at {fallback_text} (or {latest_rerun}, if that is earlier).
+
+A deferral must say exactly what it is waiting for, when to look again, and what it would bet:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: [spread | total | moneyline]
+DEFER: [the specific availability or weather question]
+WAITING_FOR: [the release and when it is due, e.g. "the team's availability update on QB Hank Brown, due Thursday 8:00 PM ET"]
+RERUN_AT: [day, date and Eastern time, e.g. "Thursday Dec 17, 8:15 PM ET"]
+PICK_IF: [the condition and the bet, e.g. "If Brown starts: Iowa Hawkeyes +2.5, play to -115; if not, pass"]
+---
+"""
+
+SI_CFP_DEFER_RULES = """\
+For this College Football Playoff game, two allowances, because it is analyzed well before kickoff:
+- If no weather forecast covers kickoff yet and weather could significantly affect this bet
+(an outdoor stadium), you may defer it for weather until a forecast does.
+- A re-run may be moved twice, not once.
+"""
+
+SI_RESCHEDULE_ALLOWED_POST = """
+If the news you are waiting for has not come out yet and is still expected before
+{latest_rerun} (90 minutes before kickoff), you may instead move the re-run of a deferred
+bet type ({movable}) {moves_left}, to a later time, in the same format as before:
+
+---
+GAME: {away_team} at {home_team}
+BET_TYPE: [the deferred bet type]
+DEFER: [what still hasn't come out]
+WAITING_FOR: [the release and when it is now due]
+RERUN_AT: [a later day, date and Eastern time on :00, :15, :30 or :45, no later than {latest_rerun}]
+PICK_IF: [the condition and the bet]
+---
+
+{after_move} A close call, or wanting to see more line movement, is not a reason to move it:
+PICK or PASS."""
+
+SI_RESCHEDULE_NOT_ALLOWED_POST = """
+This re-run has used every move it is allowed, so it can't be moved again: PICK or PASS. If it is
+still unclear, PASS."""
+
+
 # The Option B test (src/option_b.py; the operator's design, Nov 24, 2026): the test arm's prompt only, inserted
 # before "## Line Movement". The Self-Improving arm's prompt, and its version tag, are unchanged.
 OPTION_B_SECTION = """\
@@ -404,7 +493,8 @@ def si_prompt_version(stage: str = "main", variant: str = "") -> str:
             follow-up, Weeks 6-9, 2026). Weeks before 10 ran 'main' with the
             Control's deferral section; this tag covers SI_DEFER_SECTION.
         variant: 'option_b' for the Option B test arm (its own tag, ending
-            '-optionb'); '' for the Self-Improving arm.
+            '-optionb'); '' for the Self-Improving arm; 'post' or 'post+option_b' for
+            a postseason run (tags ending '-post' / '-post-optionb').
     """
     text = SI_DEEP_DIVE + {
         "main": SI_DEFER_SECTION,
@@ -412,7 +502,13 @@ def si_prompt_version(stage: str = "main", variant: str = "") -> str:
         "followup": CFB_FOLLOWUP_NOTE,
     }.get(stage, "")
     suffix = {"followup": "-followup", "rerun": "-rerun"}.get(stage, "")
-    if variant == "option_b":
+    if "post" in variant.split("+"):
+        text += SI_POSTSEASON_SECTION + SI_POSTSEASON_LINE_NOTE + {
+            "main": SI_DEFER_SECTION_POST + SI_CFP_DEFER_RULES,
+            "rerun": SI_RESCHEDULE_ALLOWED_POST + SI_RESCHEDULE_NOT_ALLOWED_POST,
+        }.get(stage, "")
+        suffix += "-post"
+    if "option_b" in variant.split("+"):
         text += OPTION_B_SECTION
         suffix += "-optionb"
     return "si-deep-dive-" + hashlib.sha256(text.encode()).hexdigest()[:8] + suffix
@@ -438,6 +534,7 @@ def build_si_prompt(
     tool_cap: int = TOOL_CAP,
     latest_rerun: str = "",
     pinnacle_table: Optional[str] = None,
+    postseason: Optional[dict[str, Any]] = None,
 ) -> str:
     """
     Build the Self-Improving deep-dive prompt for one game.
@@ -462,6 +559,8 @@ def build_si_prompt(
         pinnacle_table: The Option B test only: Pinnacle's current prices for this
             game (src/option_b.py). None (the Self-Improving arm) leaves the prompt
             exactly as it is.
+        postseason: A postseason run only (src/postseason.py): {'note', 'run_timing',
+            'fallback_text', 'cfp'}. None leaves the regular-season prompt exactly as it is.
     """
     prompt = SI_DEEP_DIVE.format(
         away_team=away_team,
@@ -480,10 +579,24 @@ def build_si_prompt(
         case_cards=case_cards.strip(),
         tool_cap=tool_cap,
         extra_note=f"\n{extra_note}\n" if extra_note else "",
-        defer_section=SI_DEFER_SECTION.format(away_team=away_team, home_team=home_team,
-                                              latest_rerun=latest_rerun or "90 minutes before kickoff")
+        defer_section=(SI_DEFER_SECTION.format(away_team=away_team, home_team=home_team,
+                                               latest_rerun=latest_rerun or "90 minutes before kickoff")
+                       if postseason is None else
+                       SI_DEFER_SECTION_POST.format(
+                           away_team=away_team, home_team=home_team,
+                           latest_rerun=latest_rerun or "90 minutes before kickoff",
+                           run_timing=postseason.get("run_timing", "well before kickoff"),
+                           fallback_text=postseason.get("fallback_text", "24 hours before kickoff"),
+                           cfp_rules=SI_CFP_DEFER_RULES if postseason.get("cfp") else "",
+                           moves_allowed="(up to twice in all)" if postseason.get("cfp") else "(once)"))
         if allow_defer else "",
     )
+    if postseason is not None:
+        old_note = prompt[prompt.index("(Sunday 12:00 PM ET is this week's opening line"):]
+        old_note = old_note[:old_note.index("first pull that had it.)") + len("first pull that had it.)")]
+        prompt = prompt.replace(old_note, SI_POSTSEASON_LINE_NOTE, 1)
+        prompt = prompt.replace("## Current Odds\n", SI_POSTSEASON_SECTION.format(
+            game_type_note=postseason.get("note", "")) + "## Current Odds\n", 1)
     if pinnacle_table is not None:
         section = OPTION_B_SECTION.format(pinnacle_table=pinnacle_table.strip())
         prompt = prompt.replace("## Line Movement\n", section + "## Line Movement\n", 1)
