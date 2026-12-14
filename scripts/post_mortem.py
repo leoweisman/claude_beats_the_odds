@@ -47,7 +47,7 @@ import logging
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Add project root to path
@@ -61,7 +61,7 @@ from src.notifier import send_email
 from src.odds_client import OddsClient
 from src.arms import CONTROL, get_arm
 from src.line_path import arm_db_paths, email_sections, fill_week, update_arm
-from src.pass_outcomes import all_stand_ins, close_passes, update_pass_path
+from src.pass_outcomes import all_stand_ins, close_passes, decided_passes, get_outcomes, update_pass_path
 from src.oddspapi_client import OddsPapiClient
 from src.pinnacle_estimate import HISTORY_PATH, estimate_passes, estimate_picks, get_estimates
 from src.grading import format_clv_pct
@@ -156,7 +156,35 @@ def pending_weeks(args, season: int, db_path, results_dir) -> list[int]:
     return weeks
 
 
-def line_path_step(args, config: dict, season: int, client, arm, db_path, results_dir) -> list[int]:
+PASS_WINDOW = timedelta(days=14)     # a pass is measured (or tried again) for two weeks after its game
+
+
+def pass_weeks(args, season: int, db_path, now: datetime | None = None) -> list[int]:
+    """
+    Weeks with passes still to measure, picks or not (code review #9; the operator's OK, Dec 14, 2026: Week 15,
+    2026, Army–Navy only and no picks, was never measured because the job worked only on weeks with picks).
+    A week counts while one of its passes, for a game that started in the last two weeks, has no outcome row
+    yet, or has a stand-in bet still without its closing value or result.
+    """
+    now = now or datetime.now(timezone.utc)
+    weeks = set()
+    started = [g for g in get_analyzed_games(args.sport, season, args.week, db_path)
+               if g.commence_time is not None and now - PASS_WINDOW <= g.commence_time <= now]
+    for week in sorted({g.week for g in started}):
+        rows = {r["pass_id"]: r for r in get_outcomes(season, week, db_path)}
+        for record, bet_type, _ in decided_passes(week, season, db_path):
+            if record.commence_time is None or not (now - PASS_WINDOW <= record.commence_time <= now):
+                continue
+            row = rows.get(f"pass:{record.game_id}:{bet_type}:{record.pull_timing}")
+            if row is None or (row.get("lean") == "lean" and row.get("book") and
+                               (row.get("clv_pct_consensus") is None or row.get("result") is None)):
+                weeks.add(week)
+                break
+    return sorted(weeks)
+
+
+def line_path_step(args, config: dict, season: int, client, arm, db_path, results_dir,
+                   extra_weeks: list[int] = ()) -> list[int]:
     """
     Before grading: make each pending week's line path complete (buying any
     checkpoint the scheduled pulls missed, and the alternate lines both
@@ -168,7 +196,7 @@ def line_path_step(args, config: dict, season: int, client, arm, db_path, result
     if args.sport != "ncaaf":
         return []
     now = datetime.now(timezone.utc)
-    weeks = pending_weeks(args, season, db_path, results_dir)
+    weeks = sorted(set(pending_weeks(args, season, db_path, results_dir)) | set(extra_weeks))
     for week in weeks:
         try:
             extra = all_stand_ins(week, season, config, arm_db_paths())
@@ -267,7 +295,8 @@ def main() -> int:
 
     before = {p.pick_id: p for p in get_picks(sport=args.sport, season=season, week=args.week, db_path=db_path)} \
         if args.recheck_clv else {}
-    weeks = line_path_step(args, config, season, client, arm, db_path, results_dir)
+    passes_due = pass_weeks(args, season, db_path) if args.sport == "ncaaf" else []
+    weeks = line_path_step(args, config, season, client, arm, db_path, results_dir, passes_due)
     try:
         report = run_results_job(
             sport=args.sport,
