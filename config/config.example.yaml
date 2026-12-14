@@ -65,3 +65,8 @@ logging:
 season:
   year: 2026
   week_0_start: "2026-08-29"  # Approximate — update when schedule is published
+
+# Scheduled jobs left unloaded by `install_schedules.py --install` (short names after com.cfbagent.), e.g. a
+# paused arm. Their schedule files are still written, so removing a name and reinstalling switches it back on.
+schedules:
+  paused: []

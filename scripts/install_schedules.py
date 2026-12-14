@@ -217,6 +217,23 @@ JOBS = [
         "when": [{"Weekday": 1, "Hour": 2, "Minute": 30}],
         "log": "option_b_results_job.log",
     },
+    # ---- Postseason (bowls and the CFP, from the 2026 postseason) ----
+    {
+        "label": "com.cfbagent.si-postseason",
+        "description": "Self-Improving: postseason deep dives (bowls within 4 days, CFP rounds from their dates; only if any are due) — every night 11:00 PM",
+        "script": "postseason_job.py",
+        "args": [],
+        "when": [{"Hour": 23, "Minute": 0}],
+        "log": "self_improving_postseason_job.log",
+    },
+    {
+        "label": "com.cfbagent.optionb-postseason",
+        "description": "Option B test: postseason deep dives (only if any are due) — every night 11:01 PM",
+        "script": "postseason_job.py",
+        "args": ["--arm", "option_b"],
+        "when": [{"Hour": 23, "Minute": 1}],
+        "log": "option_b_postseason_job.log",
+    },
     # ---- Both arms ----
     {
         "label": "com.cfbagent.line-checkpoints",
@@ -397,7 +414,22 @@ RETIRED_JOBS = [
 ]
 
 
+def paused_jobs() -> set[str]:
+    """
+    Jobs paused in config.yaml (schedules.paused: short names such as 'weekly' or 'si-lessons'): --install
+    writes their files but leaves them unloaded, so a reinstall never switches them back on (from Dec 13, 2026:
+    the Control paused indefinitely, the Monday lessons rebuild off for the postseason).
+    """
+    try:
+        from src.config_loader import load_config
+        names = (load_config().get("schedules") or {}).get("paused") or []
+    except Exception:
+        names = []
+    return {n if str(n).startswith("com.cfbagent.") else f"com.cfbagent.{n}" for n in names}
+
+
 def install() -> int:
+    paused = paused_jobs()
     for job in RETIRED_JOBS:
         if is_loaded(job) or plist_path(job).exists():
             unload(job)
@@ -414,6 +446,9 @@ def install() -> int:
         unload(job)   # so a re-install picks up changes
         with open(plist_path(job), "wb") as f:
             plistlib.dump(build_plist(job), f)
+        if job["label"] in paused:
+            print(f"  Paused (schedules.paused in config.yaml), not loaded: {job['description']}")
+            continue
         result = subprocess.run(
             ["launchctl", "bootstrap", domain(), str(plist_path(job))], capture_output=True, text=True
         )
@@ -422,7 +457,8 @@ def install() -> int:
             return 1
         print(f"  Installed: {job['description']}")
 
-    print(f"\n  All {len(JOBS)} schedules are installed. Check them any time with:")
+    print(f"\n  {len(JOBS) - len(paused & {j['label'] for j in JOBS})} of {len(JOBS)} schedules are installed"
+          + (f" ({len(paused & {j['label'] for j in JOBS})} paused in config.yaml)" if paused else "") + ". Check them any time with:")
     print("    python scripts/install_schedules.py --status")
     return 0
 
@@ -437,8 +473,9 @@ def uninstall() -> int:
 
 
 def status() -> int:
+    paused = paused_jobs()
     for job in JOBS:
-        state = "loaded" if is_loaded(job) else "NOT loaded"
+        state = "loaded" if is_loaded(job) else ("paused in config" if job["label"] in paused else "NOT loaded")
         exists = "file present" if plist_path(job).exists() else "no file"
         print(f"  {job['description']}: {state} ({exists})")
     return 0

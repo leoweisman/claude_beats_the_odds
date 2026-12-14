@@ -42,6 +42,7 @@ LATEST_BEFORE_KICKOFF = timedelta(minutes=90)
 RERUN_GRACE = timedelta(minutes=5)            # start-up allowance at the latest slot (see too_late)
 FALLBACK_WEEKDAY, FALLBACK_TIME = 3, time(21, 0)       # Thursday 9:00 PM ET (Monday = 0)
 MAX_ATTEMPTS = 2                                       # the first re-run may move once; the second decides
+CFP_MAX_ATTEMPTS = 3                                   # a CFP game's re-run may move twice (from the 2026 postseason)
 MAX_FAILURES = 2                                       # a re-run that fails twice is left undecided (a pass)
 STALE_RUNNING = timedelta(hours=3)                     # a "running" item this old was interrupted: run it again
 PULL_TIMING_PREFIX = "rerun_"
@@ -105,11 +106,30 @@ def too_late(now: datetime, kickoff: datetime) -> bool:
     return now > kickoff - LATEST_BEFORE_KICKOFF + RERUN_GRACE
 
 
-def fallback_time(now: datetime, kickoff: datetime) -> Optional[datetime]:
+POSTSEASON_FALLBACK_BEFORE = timedelta(hours=24)
+
+
+def postseason_fallback(now: datetime, kickoff: datetime) -> Optional[datetime]:
+    """
+    A postseason run's default re-run time (from the 2026 postseason): 24 hours before kickoff, on the quarter
+    hour, or the latest allowed time if that is earlier. None if no time is left.
+    """
+    when = (kickoff - POSTSEASON_FALLBACK_BEFORE).astimezone(EASTERN)
+    when = when.replace(minute=when.minute - when.minute % 15, second=0, microsecond=0)
+    when = min(when, latest_rerun(kickoff))
+    if when <= now:
+        when = latest_rerun(kickoff)
+    return when if when > now else None
+
+
+def fallback_time(now: datetime, kickoff: datetime, postseason: bool = False) -> Optional[datetime]:
     """
     The default re-run time: the next Thursday 9:00 PM ET after `now`, or the
-    latest allowed time if that is earlier. None if no time is left.
+    latest allowed time if that is earlier. None if no time is left. A postseason
+    run's default is 24 hours before kickoff (postseason_fallback).
     """
+    if postseason:
+        return postseason_fallback(now, kickoff)
     local = now.astimezone(EASTERN)
     days = (FALLBACK_WEEKDAY - local.weekday()) % 7
     when = datetime.combine(local.date() + timedelta(days=days), FALLBACK_TIME, tzinfo=EASTERN)
@@ -190,7 +210,8 @@ def _nearest_year(month: int, day: int, today: date) -> Optional[date]:
     return min(options, key=lambda d: abs((d - today).days)) if options else None
 
 
-def choose_rerun_time(text: str, now: datetime, kickoff: datetime) -> tuple[Optional[datetime], str]:
+def choose_rerun_time(text: str, now: datetime, kickoff: datetime,
+                      postseason: bool = False) -> tuple[Optional[datetime], str]:
     """
     The re-run time for a deferral: the analyst's RERUN_AT if it is usable
     (Eastern, on :00/:15/:30/:45, after `now`, no later than 90 minutes before
@@ -208,7 +229,7 @@ def choose_rerun_time(text: str, now: datetime, kickoff: datetime) -> tuple[Opti
             problem = f"{format_et(chosen)} is later than {format_et(latest)} (90 minutes before kickoff)"
         else:
             return chosen, ""
-    default = fallback_time(now, kickoff)
+    default = fallback_time(now, kickoff, postseason)
     if default is None:
         return None, f"RERUN_AT: {problem}, and no time is left before kickoff, so it is a pass"
     return default, f"RERUN_AT: {problem}, so it re-runs at the default time, {format_et(default)}"
@@ -269,6 +290,7 @@ def schedule_deferrals(
     deferrals: list[dict], kickoffs: dict[str, Optional[datetime]], rerun_texts: dict[tuple[str, str], str],
     now: datetime, week: int, season: int, root: Path, attempt: int = 1, deferred_in: str = "standard",
     moved_from: Optional[dict[str, dict]] = None,
+    postseason: Optional[dict[str, dict]] = None,
 ) -> tuple[list[dict], list[dict]]:
     """
     Put deferrals on the schedule, each at its own time, and add the time to
@@ -281,6 +303,9 @@ def schedule_deferrals(
         attempt: 1 for the Tuesday run's deferrals, 2 for a move made at a re-run.
         deferred_in: The pull timing of the run that deferred ('standard' or a re-run's).
         moved_from: For a move, the item each (game_id:bet_type) moves from.
+        postseason: For a postseason run (from Week 16, 2026), each game's postseason details
+            ({'note', 'cfp', ...}): its deferrals default to 24 hours before kickoff, and a CFP game's
+            re-run may be moved twice (max_attempts 3). A move keeps the item's details.
 
     Returns:
         (items scheduled, deferrals that had no time left: passes).
@@ -293,10 +318,12 @@ def schedule_deferrals(
             game_id, bet = d.get("game_id", ""), str(d.get("bet_type", "")).lower()
             kickoff = kickoffs.get(game_id)
             text = rerun_texts.get((game_id, bet), "")
+            previous = (moved_from or {}).get(f"{game_id}:{bet}")
+            post = (postseason or {}).get(game_id) or (previous or {}).get("postseason")
             if kickoff is None:
-                when, note = fallback_time(now, now + timedelta(days=7)), "no kickoff time was known"
+                when, note = fallback_time(now, now + timedelta(days=7), bool(post)), "no kickoff time was known"
             else:
-                when, note = choose_rerun_time(text, now, kickoff)
+                when, note = choose_rerun_time(text, now, kickoff, bool(post))
             d["rerun_at_given"] = text
             d["rerun_note"] = note
             if when is None:
@@ -304,14 +331,16 @@ def schedule_deferrals(
                 no_time.append(d)
                 continue
             d["rerun_at"], d["rerun_at_text"] = when.isoformat(), format_et(when)
-            previous = (moved_from or {}).get(f"{game_id}:{bet}")
             item = {
                 "id": uuid.uuid4().hex[:12], "week": week, "season": season, "game_id": game_id,
                 "game": d.get("game", ""), "bet_type": bet, "reason": d.get("reason", ""),
                 "waiting_for": d.get("waiting_for", ""), "pick_if": d.get("pick_if", ""),
                 "rerun_at": when.isoformat(), "rerun_at_text": format_et(when), "rerun_at_given": text,
                 "time_note": note, "kickoff": kickoff.isoformat() if kickoff else "",
-                "attempt": attempt, "deferred_in": deferred_in, "deferred_at": now.isoformat(),
+                "attempt": (previous.get("attempt", 1) + 1) if previous else attempt,
+                "max_attempts": (previous or {}).get("max_attempts") or (CFP_MAX_ATTEMPTS if (post or {}).get("cfp") else MAX_ATTEMPTS),
+                "postseason": post or None,
+                "deferred_in": deferred_in, "deferred_at": now.isoformat(),
                 "first_item": previous.get("first_item") or previous.get("id") if previous else None,
                 "status": "scheduled", "failures": 0, "result": "", "ran_in": "",
             }

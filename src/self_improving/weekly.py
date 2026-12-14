@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -49,7 +49,9 @@ from src.self_improving.line_movement import find_same_game, format_line_movemen
 from src.self_improving.prompts import (
     SI_RERUN_NOTE,
     SI_RESCHEDULE_ALLOWED,
+    SI_RESCHEDULE_ALLOWED_POST,
     SI_RESCHEDULE_NOT_ALLOWED,
+    SI_RESCHEDULE_NOT_ALLOWED_POST,
     TOOL_CAP,
     build_si_prompt,
     si_prompt_version,
@@ -74,7 +76,8 @@ from src.self_improving.records import (
     save_game_extras,
     save_pick_extras,
 )
-from src.self_improving.sunday_lines import buy_missed_sunday_lines, load_sunday_snapshot
+from src.self_improving.sunday_lines import buy_missed_sunday_lines, load_latest_sunday_snapshot, load_sunday_snapshot
+from src import postseason as post
 from src.weekly_job import DEFAULT_BATCH_SIZE, DEFAULT_DEEP_DIVE_CAP, SPORT, WeeklyJobError, current_week
 
 logger = logging.getLogger(__name__)
@@ -93,10 +96,14 @@ class SIPaths:
     # The Option B test only (src/option_b.py): each game's Pinnacle text for the prompt. None for the
     # Self-Improving arm, whose prompt never shows Pinnacle.
     pinnacle: Optional[dict[str, str]] = None
+    # A postseason run (src/postseason.py, from Week 16, 2026): each game's details for the prompt
+    # ({'note', 'run_timing', 'fallback_text', 'cfp', 'category', 'name', 'round'}). None in the regular season.
+    postseason: Optional[dict[str, dict]] = None
 
     @property
     def variant(self) -> str:
-        return "option_b" if self.pinnacle is not None else ""
+        parts = (["post"] if self.postseason is not None else []) + (["option_b"] if self.pinnacle is not None else [])
+        return "+".join(parts)
 
     @property
     def db_path(self) -> Path:
@@ -167,6 +174,8 @@ class _Dive:
     result: DeepDiveResult
     pack_path: str = ""
     pack_problems: list[str] = field(default_factory=list)
+    week: Optional[int] = None                      # the game's own week (postseason runs span weeks)
+    days_off: tuple[Optional[int], Optional[int]] = (None, None)    # (home, away), postseason runs only
 
 
 def _stamp(when: datetime) -> str:
@@ -209,6 +218,7 @@ def dive_one(
         latest_rerun=format_et(latest_rerun(kickoff)) if kickoff else "",
         pinnacle_table=(None if paths.pinnacle is None else paths.pinnacle.get(
             game.get("id", ""), "Pinnacle had no price for this game at the moment; it often posts college lines late.")),
+        postseason=None if paths.postseason is None else paths.postseason.get(game.get("id", ""), {}),
     )
     transcripts = paths.transcripts(week, season)
     slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
@@ -220,7 +230,11 @@ def dive_one(
         scan_flagged=None, allow_defer=allow_defer, only_bet_types=only_bet_types, effort=effort,
         prompt=prompt, mcp_config=mcp_config(season, TOOL_CAP, tool_log),
     )
-    return _Dive(game=game, result=result, pack_path=str(pack_path), pack_problems=pack.problems)
+    days_off = (None, None)
+    if getattr(builder, "postseason", False):
+        days_off = (builder.days_off(pack.home_school, kickoff), builder.days_off(pack.away_school, kickoff))
+    return _Dive(game=game, result=result, pack_path=str(pack_path), pack_problems=pack.problems, week=week,
+                 days_off=days_off)
 
 
 def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, week: int, stage: str,
@@ -254,9 +268,24 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
         save_game_extras(dive.game.get("id", ""), season, week, pull_timing, market, dive.pack_path,
                          lessons.version, result.run.cfbd_lookups, now_text, paths.db_path,
                          own_home_spread=own_spread, own_total=own_total)
+        details = (paths.postseason or {}).get(dive.game.get("id", ""))
+        if details is not None:
+            facts = post.parse_facts(result.run.text)
+            if not facts:
+                report.notes.append(f"{result.label}: no POSTSEASON_FACTS block.")
+            post.save_facts({
+                "game_id": dive.game.get("id", ""), "season": season, "week": week, "pull_timing": pull_timing,
+                "category": details.get("category", ""), "game_name": details.get("name", ""),
+                "cfp_round": details.get("round", ""), "home_team": dive.game.get("home_team", ""),
+                "away_team": dive.game.get("away_team", ""), "head_coach_change": facts.get("head_coach_change"),
+                "opt_outs": facts.get("opt_outs"), "home_layoff_days": dive.days_off[0],
+                "away_layoff_days": dive.days_off[1], "recorded_at": now_text}, paths.db_path)
     log_analyzed_games(report.analyzed, paths.db_path)
 
-    report.logged = log_picks(report.picks, paths.db_path, paths.picks_dir)
+    # Only this call's games' picks (a postseason run records each week's games separately)
+    ids = {d.game.get("id", "") for d in dives}
+    logged = log_picks([pk for pk in report.picks if pk.game_id in ids], paths.db_path, paths.picks_dir)
+    report.logged += logged
     # Each pick's lines come from its OWN game's write-up: two games can have the same
     # selection text (e.g. "Under 43.5"), so lines are never pooled across games
     checks: dict[str, dict[tuple[str, str], str]] = {}
@@ -265,7 +294,7 @@ def _record(dives: list[_Dive], report: SIReport, config: dict, season: int, wee
         game_id = dive.game.get("id", "")
         checks[game_id] = parse_pattern_checks(dive.result.run.text)
         probs[game_id] = parse_pick_lines(dive.result.run.text, "EST_WIN_PROB")
-    for pick in report.logged:
+    for pick in logged:
         key = (pick.bet_type, pick.selection)
         game_checks, game_probs = checks.get(pick.game_id, {}), probs.get(pick.game_id, {})
         for name, found in (("PATTERN_CHECK", game_checks), ("EST_WIN_PROB", game_probs)):
@@ -304,9 +333,11 @@ def run_si_weekly_job(
     batch_size: int | None = None,
     paths: SIPaths | None = None,
     skip_game_ids: set[str] | None = None,
+    postseason: "post.PostseasonRun | None" = None,
 ) -> SIReport:
     """
     The Self-Improving Tuesday run. Logs picks unattended; the caller sends the email.
+    With `postseason` (from Week 16, 2026), a postseason run instead: see _run_postseason.
 
     Args:
         skip_game_ids: Games to leave out (the retry option passes the games
@@ -347,6 +378,10 @@ def run_si_weekly_job(
     except Exception as e:
         raise WeeklyJobError(f"The odds pull failed: {e}")
     snapshot_time = clock()
+    if postseason is not None:
+        return _run_postseason(config, client, cfbd, report, all_games, snapshot_time, clock, fixed_now, rankings,
+                               ratings, paths, postseason, model, claude_path, effort, max_deep_dives, batch_size,
+                               calls_before, season)
     in_window = filter_by_window(all_games, SPORT, now=now)
     espn = load_espn_games(now)
     always_in = special_scope(in_window, espn[0])
@@ -463,6 +498,123 @@ def run_si_weekly_job(
                                f"completed deep dive from the first run.")
     log_session(SPORT, week, season, report.passes, report.rejected, paths.picks_dir, notes=report.notes,
                 sections=report.sections, games=report.games, deferrals=report.deferrals, stage="main")
+    return report
+
+
+def _run_postseason(config: dict, client: OddsClient, cfbd: CFBDClient, report: SIReport, all_games: list[dict],
+                    snapshot_time: datetime, clock, fixed_now: Optional[datetime], rankings: list[Any], ratings: Any,
+                    paths: SIPaths, run: "post.PostseasonRun", model: str, claude_path: str, effort: str,
+                    max_deep_dives: Optional[int], batch_size: Optional[int], calls_before: int, season: int) -> SIReport:
+    """
+    A postseason run (bowls and the CFP; the operator's design, Dec 11-13, 2026): the games src/postseason.py
+    selects (bowls within 4 days of kickoff, CFP rounds from their run dates, none analyzed yet by this arm),
+    each recorded under its own week with the run's own label as pull timing and pick moment, with the frozen
+    Week 15 lessons, the most recent Sunday-noon line, the postseason data pack and prompt wording.
+    """
+    now = clock()
+    analysis = config.get("analysis", {})
+    sel = run.select(all_games, now)
+    in_scope = sel.games
+    report.games_in_scope = len(in_scope)
+    report.notes += sel.waiting
+    details = {}
+    for g in in_scope:
+        p = sel.info[g["id"]]
+        kickoff = kickoff_time(g)
+        details[g["id"]] = {"note": post.game_type_note(p, kickoff, now), "cfp": p.category == "cfp",
+                            "run_timing": post.run_timing_text(kickoff, now),
+                            "fallback_text": "24 hours before kickoff", "category": p.category, "name": p.name,
+                            "round": p.cfp_round}
+    paths = replace(paths, postseason=details)
+    listing = [f"{post.run_timing_text(kickoff_time(g), now).capitalize()}: {g['away_team']} at {g['home_team']} "
+               f"({details[g['id']]['name'] or details[g['id']]['category']})" for g in in_scope]
+    schedule = ("Postseason games in this run", listing or ["None."])
+    if not in_scope:
+        report.nothing_to_do = True
+        report.notes.append("No postseason games were due for analysis, so no deep dives were run.")
+        report.sections.append(schedule)
+        return report
+
+    sunday = load_latest_sunday_snapshot(season, now, paths.sunday_dir)
+    if sunday is None:
+        report.notes.append("WARNING: no Sunday-noon line was found; line movement starts at this run's pull.")
+    sunday_games = sunday["games"] if sunday else []
+    sunday_time = sunday["as_of"] if sunday else None
+
+    lessons = load_lessons(run.lessons_week, season, paths.lessons_dir)
+    if lessons is None:
+        raise WeeklyJobError("No lessons and case cards are available for the postseason deep dives.")
+    report.notes.append(f"Lessons in use: {lessons.version} ({len(lessons.card_ids)} case cards), frozen at Week "
+                        f"{run.lessons_week} for the postseason.")
+
+    run_week = report.week
+    builder = PackBuilder(cfbd, season, run_week, now, postseason=True)
+    builder.load()
+    if builder.problems:
+        report.notes.append("CFBD data not available for the pack: " + "; ".join(builder.problems))
+
+    cap = max_deep_dives if max_deep_dives is not None else analysis.get("deep_dive_cap", DEFAULT_DEEP_DIVE_CAP)
+    size = max(1, batch_size if batch_size is not None else analysis.get("deep_dive_batch_size", DEFAULT_BATCH_SIZE))
+    to_dive = in_scope[:cap]
+    if len(in_scope) > cap:
+        report.notes.append(f"{len(in_scope)} games were due; the safety cap is {cap} deep dives, so these wait for "
+                            f"the next run: " + ", ".join(game_label(g) for g in in_scope[cap:]) + ".")
+
+    def dive(game: dict[str, Any]) -> _Dive:
+        week = current_week(config, kickoff_time(game) or now)
+        pulls = [("Sunday noon", sunday_time, find_same_game(game, sunday_games)), ("This run", snapshot_time, game)]
+        return dive_one(game, week, season, builder, cfbd, pulls, lessons, rankings, paths, "main",
+                        model, claude_path, effort, fixed_now, pull_timing=run.label, allow_defer=True)
+
+    dives: list[_Dive] = []
+    for start in range(0, len(to_dive), size):
+        batch = [g for g in to_dive[start:start + size] if (kickoff_time(g) or clock()) > clock()]
+        if batch:
+            with ThreadPoolExecutor(max_workers=size) as pool:
+                dives += list(pool.map(dive, batch))
+
+    for d in dives:
+        r = d.result
+        report.picks += r.picks
+        report.passes += r.passes
+        report.deferrals += r.deferrals
+        report.rejected += r.rejected
+        report.total_turns += r.run.num_turns
+        report.total_cost_usd += r.run.cost_usd
+        report.games.append({"game": r.label, "game_id": d.game.get("id", ""), "scan_flagged": None,
+                             "picks": len(r.picks), "passes": len(r.passes), "deferrals": len(r.deferrals)})
+        if d.pack_problems and d.pack_problems != builder.problems:
+            report.notes.append(f"{r.label}: data pack — " + "; ".join(p for p in d.pack_problems if p not in builder.problems))
+    report.deep_dived = [d.result.label for d in dives]
+    report.cfbd_calls = cfbd.calls_made - calls_before
+
+    rankings_info = load_rankings_file(paths.rankings_file)
+    weeks = sorted({d.week for d in dives})
+    week_of = {d.game.get("id", ""): d.week for d in dives}
+    for week in weeks:
+        group = [d for d in dives if d.week == week]
+        _record(group, report, config, season, week, "main", snapshot_time, rankings_info, ratings, run.espn_games,
+                lessons, model, paths, pull_timing=run.label)
+        deferrals = [x for x in report.deferrals if week_of.get(x.get("game_id")) == week]
+        if deferrals:
+            _schedule(group, report, clock(), week, season, paths, attempt=1, deferred_in=run.label, deferrals=deferrals)
+    if len(report.picks) - len(report.logged):
+        report.notes.append(f"{len(report.picks) - len(report.logged)} pick(s) were already logged and were not logged again.")
+    if report.deferrals:
+        report.notes.append(f"{len(report.deferrals)} decision(s) deferred; each re-runs at the time shown under Deferred.")
+    report.notes.append(f"{len(in_scope)} postseason game(s) due; {len(dives)} got a deep dive. Line movement from "
+                        f"Sunday noon ({'a ' + sunday['source'] + ' pull, ' + _stamp(sunday['as_of']) if sunday else 'none'}).")
+    report.sections.append(_research_section(dives, report))
+    fair_notes = [n for d in dives for n in d.result.notes]
+    if fair_notes:
+        report.sections.append(("Fair line and format notes", fair_notes))
+    report.sections.append(schedule)
+    for week in weeks:
+        ids = {gid for gid, w in week_of.items() if w == week}
+        log_session(SPORT, week, season, [x for x in report.passes if x.get("game_id") in ids],
+                    report.rejected if week == weeks[0] else [], paths.picks_dir, notes=report.notes,
+                    sections=report.sections, games=[x for x in report.games if x.get("game_id") in ids],
+                    deferrals=[x for x in report.deferrals if x.get("game_id") in ids], stage="main")
     return report
 
 
@@ -626,7 +778,8 @@ def _schedule(dives: list[_Dive], report: SIReport, now: datetime, week: int, se
         for bet, text in rerun_lines(d.result.run.text).items():
             texts[(game_id, bet)] = text
     scheduled, no_time = schedule_deferrals(deferrals, kickoffs, texts, now, week, season, paths.root,
-                                            attempt=attempt, deferred_in=deferred_in, moved_from=moved_from)
+                                            attempt=attempt, deferred_in=deferred_in, moved_from=moved_from,
+                                            postseason=paths.postseason)
     for d in deferrals:
         if d.get("rerun_note"):
             report.notes.append(f"{d.get('game', '?')} ({str(d.get('bet_type', '')).capitalize()}): {d['rerun_note']}.")
@@ -653,7 +806,17 @@ def rerun_note(items: list[dict], record: Optional[AnalyzedGame], now: datetime,
         line += f" (Deferred {format_et(datetime.fromisoformat(item['deferred_at']))}"
         line += "; this is its second look, after it was moved once.)" if item.get("attempt", 1) > 1 else ".)"
         lines.append(line)
-    if movable:
+    post_item = next((i for i in items if i.get("postseason")), None)
+    if post_item is not None:
+        # Postseason (from Week 16, 2026): a CFP game's re-run may be moved twice in all
+        left = min(i.get("max_attempts", MAX_ATTEMPTS) - i.get("attempt", 1) for i in items if i["bet_type"] in movable) \
+            if movable else 0
+        reschedule = SI_RESCHEDULE_ALLOWED_POST.format(
+            latest_rerun=latest_text, away_team=away, home_team=home,
+            movable=", ".join(b.capitalize() for b in movable), moves_left="once more" if left == 1 else "up to twice more",
+            after_move="That later re-run must PICK or PASS." if left == 1 else
+            "If the news still hasn't come out then, you may move it once more.") if movable else SI_RESCHEDULE_NOT_ALLOWED_POST
+    elif movable:
         reschedule = SI_RESCHEDULE_ALLOWED.format(latest_rerun=latest_text, away_team=away, home_team=home,
                                                   movable=", ".join(b.capitalize() for b in movable))
     else:
@@ -723,13 +886,19 @@ def run_si_rerun_batch(
     espn_games, espn_warning = load_espn_games(now)
     if espn_warning:
         report.notes.append(espn_warning)
-    lessons = load_lessons(week, season, paths.lessons_dir)
+    # Postseason deferrals (from Week 16, 2026) carry their game's details: the postseason prompt wording,
+    # the frozen lessons and the most recent Sunday-noon line
+    post_details = {i["game_id"]: i["postseason"] for i in items if i.get("postseason")}
+    if post_details:
+        paths = replace(paths, postseason=post_details)
+    lessons = load_lessons(15 if post_details else week, season, paths.lessons_dir)
     if lessons is None:
         raise WeeklyJobError("No lessons and case cards are available for the Self-Improving deep dives.")
     records = {(g.game_id, g.pull_timing): g for g in get_analyzed_games(SPORT, season, week, paths.db_path)}
     tuesday_records = {gid: g for (gid, timing), g in records.items() if timing == "standard"}
     tuesday_snapshot = _tuesday_snapshot(paths, tuesday_records)
-    sunday = load_sunday_snapshot(week, season, paths.sunday_dir)
+    sunday = (load_latest_sunday_snapshot(season, now, paths.sunday_dir) if post_details
+              else load_sunday_snapshot(week, season, paths.sunday_dir))
 
     by_game: dict[str, list[dict]] = {}
     for item in items:
@@ -751,7 +920,7 @@ def run_si_rerun_batch(
         else:
             to_dive.append((game, group))
 
-    builder = PackBuilder(cfbd, season, week, now)
+    builder = PackBuilder(cfbd, season, week, now, **({"postseason": True} if post_details else {}))
     if to_dive:
         builder.load()
     effort = config.get("analysis", {}).get("deep_dive_effort", DEFAULT_DEEP_DIVE_EFFORT)
@@ -767,7 +936,7 @@ def run_si_rerun_batch(
             if (tuesday_time is None or when > tuesday_time) and when < snapshot_time:
                 pulls.append((name, when, find_same_game(game, board)))
         pulls.append(("Now", snapshot_time, game))
-        movable = [i["bet_type"] for i in group if i.get("attempt", 1) < MAX_ATTEMPTS]
+        movable = [i["bet_type"] for i in group if i.get("attempt", 1) < i.get("max_attempts", MAX_ATTEMPTS)]
         record = records.get((game.get("id", ""), group[0].get("deferred_in", "standard"))) or \
             tuesday_records.get(game.get("id", ""))
         kickoff = kickoff_time(game)
@@ -807,7 +976,7 @@ def run_si_rerun_batch(
         report.rejected += r.rejected
         report.notes += r.notes
         passes = list(r.passes)
-        movable = {i["bet_type"] for i in group if i.get("attempt", 1) < MAX_ATTEMPTS}
+        movable = {i["bet_type"] for i in group if i.get("attempt", 1) < i.get("max_attempts", MAX_ATTEMPTS)}
         bets = {i["bet_type"] for i in group}
         kept_moves = []
         for m in r.deferrals:
