@@ -420,11 +420,12 @@ def paused_jobs() -> set[str]:
     writes their files but leaves them unloaded, so a reinstall never switches them back on (from Dec 13, 2026:
     the Control paused indefinitely, the Monday lessons rebuild off for the postseason).
     """
-    try:
-        from src.config_loader import load_config
-        names = (load_config().get("schedules") or {}).get("paused") or []
-    except Exception:
-        names = []
+    import sys
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from src.config_loader import load_config      # a failure here stops the install: never ignore the list silently
+    names = (load_config().get("schedules") or {}).get("paused") or []
     return {n if str(n).startswith("com.cfbagent.") else f"com.cfbagent.{n}" for n in names}
 
 
