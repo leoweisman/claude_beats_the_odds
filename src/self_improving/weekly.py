@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from src.exchange_fees import fee_adjust_games
 from src.arms import SELF_IMPROVING, SI_CFBD_CACHE_DIR, SI_LESSONS_DIR, SI_SUNDAY_SNAPSHOTS_DIR
 from src.cfbd_client import CFBDClient
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MODEL
@@ -1057,6 +1058,6 @@ def _tuesday_snapshot(paths: SIPaths, records: dict[str, AnalyzedGame]) -> tuple
         except (OSError, ValueError, TypeError):
             continue
         if taken <= target + _GRACE and (best[0] is None or taken > best[0]):
-            best = (taken, data.get("games", []))
+            best = (taken, fee_adjust_games(data.get("games", []), taken))
     return best
 

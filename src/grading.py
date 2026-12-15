@@ -164,7 +164,7 @@ def calculate_line_clv(pick: Pick, closing_line: Optional[float], closing_odds: 
     if pick.bet_type == "moneyline":
         if closing_odds is None:
             raise GradingError("no closing price")
-        return american_to_probability(closing_odds) - american_to_probability(pick.odds)
+        return american_to_probability(closing_odds) - american_to_probability(pick.paid_odds or pick.odds)
 
     if pick.line is None or closing_line is None:
         raise GradingError("no pick line or closing line")
@@ -441,7 +441,7 @@ def find_closing_prices(
 
     if pick.bookmaker_key in prices:
         closing.same_book_price = prices[pick.bookmaker_key]
-        closing.clv_pct_same_book = round(calculate_price_clv(pick.odds, closing.same_book_price), 4)
+        closing.clv_pct_same_book = round(calculate_price_clv(pick.paid_odds or pick.odds, closing.same_book_price), 4)
     else:
         book = pick.bookmaker or pick.bookmaker_key or "the pick's book"
         closing.notes.append(f"{book} had no closing price for {line_text}, so same-book CLV % is blank")
@@ -451,7 +451,7 @@ def find_closing_prices(
         # Median of implied probabilities, the same way the consensus line is built
         median_probability = statistics.median(american_to_probability(p) for p in prices.values())
         closing.consensus_price = round(probability_to_american(median_probability), 1)
-        closing.clv_pct_consensus = round(american_to_decimal(pick.odds) * median_probability - 1.0, 4)
+        closing.clv_pct_consensus = round(american_to_decimal(pick.paid_odds or pick.odds) * median_probability - 1.0, 4)
     else:
         closing.notes.append(f"no configured book had a closing price for {line_text}, so CLV % is blank")
 
@@ -568,6 +568,7 @@ def find_benchmark_price(
     this_side = american_to_probability(result.price)
     total = this_side + american_to_probability(result.other_price)
     result.fair_probability = round(this_side / total, 4)
-    result.clv_pct = round(american_to_decimal(pick.odds) * this_side / total - 1.0, 4)
-    result.clv_pct_plain = round(calculate_price_clv(pick.odds, result.price), 4)
+    paid = pick.paid_odds or pick.odds                  # after Novig's fee where it wasn't in the logged price
+    result.clv_pct = round(american_to_decimal(paid) * this_side / total - 1.0, 4)
+    result.clv_pct_plain = round(calculate_price_clv(paid, result.price), 4)
     return result

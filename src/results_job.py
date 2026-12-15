@@ -33,6 +33,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from src.exchange_fees import fee_adjust_game, fee_adjust_games
 from src.backup import backup_database
 from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import AnalyzedGame, Pick
@@ -119,7 +120,7 @@ def apply_grade(pick: Pick, home_score: int, away_score: int, db_path: Path | No
         GradingError: If the pick can't be graded (e.g. no line recorded).
     """
     result = grade_pick(pick, home_score, away_score)
-    pnl = round(calculate_pnl(pick.odds, pick.unit_size, result), 4)
+    pnl = round(calculate_pnl(pick.paid_odds or pick.odds, pick.unit_size, result), 4)     # after any Novig fee
     update_pick_post_mortem(
         pick.pick_id,
         db_path=db_path,
@@ -368,7 +369,7 @@ def _saved_closing_snapshot(
             continue
         if saved.get("timestamp") and covers(saved.get("games", [])):
             logger.info("Reusing saved closing snapshot %s", path.name)
-            return saved
+            return dict(saved, games=fee_adjust_games(saved.get("games", []), saved["timestamp"]))
     return None
 
 
@@ -401,7 +402,7 @@ def _main_closing_games(
                 saved_snapshot = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            saved = saved_snapshot.get("games", [])
+            saved = fee_adjust_games(saved_snapshot.get("games", []), saved_snapshot.get("timestamp") or kickoff)
             if _has_benchmark(saved_snapshot) and _covers(saved, group):
                 games = saved
                 logger.info("Reusing saved closing snapshot %s", path.name)
@@ -435,7 +436,7 @@ def saved_closing_alternates(game_id: str, kickoff: datetime, closing_dir: Path,
         usable = set(books) <= set(asked) if asked is not None else \
             any(b.get("key") == BENCHMARK_BOOK for b in (game or {}).get("bookmakers", []))
         if game and usable:
-            games.append(game)
+            games.append(fee_adjust_game(game, saved.get("timestamp") or kickoff))
             markets |= set(saved.get("markets") or [])
     return games, markets
 
@@ -1095,6 +1096,13 @@ def build_post_mortem_email(
     few_note = (f"* Median from fewer than {MIN_CONSENSUS_BOOKS} books — treat with care."
                 if any(r.few_books for r in rows) else "")
     no_alt_books = sorted({p.bookmaker or p.bookmaker_key for p in week_picks if _no_alternates_book(p)})
+    fee_picks = [p for p in week_picks if p.paid_odds is not None]
+    if fee_picks:
+        alt_note_extra = ("Novig's pregame fee (from Dec 1, 2026) wasn't in the prices these picks were logged at, so "
+                          "their P/L and CLV % use the after-fee price: " +
+                          "; ".join(f"{p.selection} {p.odds:+d} → {p.paid_odds:+d}" for p in fee_picks) + ".")
+    else:
+        alt_note_extra = ""
     alt_note = (f"{' and '.join(no_alt_books)} publishes no alternate lines, so where the line moved off the "
                 f"pick's number, same-book CLV % is n/a; the median is shown." if no_alt_books else "")
 
@@ -1131,6 +1139,8 @@ def build_post_mortem_email(
             lines.append(f"  {few_note}")
         if alt_note:
             lines.append(f"  {alt_note}")
+        if alt_note_extra:
+            lines.append(f"  {alt_note_extra}")
         if est_note:
             lines.append(f"  {est_note}")
     else:
@@ -1194,7 +1204,7 @@ def build_post_mortem_email(
                 "</tr>"
             )
         note = "".join(f"<div style='font-size:12px;color:#888;margin-top:6px;'>{_escape(n)}</div>"
-                       for n in (few_note, alt_note, est_note) if n)
+                       for n in (few_note, alt_note, alt_note_extra, est_note) if n)
         results_html = (
             "<div style='overflow-x:auto;'><table style='border-collapse:collapse;width:100%;font-size:13px;'>"
             f"<thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>{note}"

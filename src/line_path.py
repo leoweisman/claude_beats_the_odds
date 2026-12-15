@@ -60,6 +60,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from src.exchange_fees import fee_adjust_game, fee_adjust_games
 from src.config_loader import PROJECT_ROOT, get_bookmakers
 from src.data_models import AnalyzedGame, Pick
 from src.game_context import short_matchup, short_selection
@@ -288,6 +289,9 @@ def load_checkpoint(week: int, season: int, label: str, directory: Path | None =
         return None
     data.setdefault("alternates", {})
     data.setdefault("alt_markets", {})
+    # Files saved before the Novig fee fix (Dec 15, 2026) hold Novig's quoted prices: add the fee here
+    data["games"] = fee_adjust_games(data.get("games", []), data["as_of"])
+    data["alternates"] = {gid: fee_adjust_games(games, data["as_of"]) for gid, games in data["alternates"].items()}
     return data
 
 
@@ -850,7 +854,7 @@ def recorded_close(game_id: str, closing_dir: Path, snapshot_time: Optional[date
             continue
         parse = lambda v: datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
         found.append((path.name[len(f"{SPORT}_closing_"):][:13], parse(saved.get("requested") or saved.get("timestamp")),
-                      parse(saved.get("timestamp")), game))
+                      parse(saved.get("timestamp")), fee_adjust_game(game, saved.get("timestamp"))))
     choice = None
     if snapshot_time is not None:
         choice = next((f for f in found if f[2] == snapshot_time), None)
@@ -872,7 +876,7 @@ def recorded_close(game_id: str, closing_dir: Path, snapshot_time: Optional[date
             continue
         markets |= set(saved.get("markets", []))
         if saved.get("game"):
-            alternates.append(saved["game"])
+            alternates.append(fee_adjust_game(saved["game"], saved.get("timestamp") or moment))
     return main, moment, alternates, markets
 
 

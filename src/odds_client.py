@@ -14,7 +14,7 @@ from typing import Any, Optional
 import requests
 
 from src.config_loader import PROJECT_ROOT, get_bookmakers, get_markets, get_sport_key
-from src.exchange_fees import apply_exchange_fees, screen_prices
+from src.exchange_fees import _as_time, apply_exchange_fees, screen_prices
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +229,8 @@ class OddsClient:
             "previous_timestamp": body.get("previous_timestamp"),
             "next_timestamp": body.get("next_timestamp"),
             "bookmakers_requested": sorted(target_bookmakers),
-            "games": self._filter_bookmakers(body.get("data", []), target_bookmakers),
+            "games": self._filter_bookmakers(body.get("data", []), target_bookmakers,
+                                             _as_time(body.get("timestamp")) or when),
         }
         logger.info(
             "Historical snapshot %s: %d games (credits remaining: %s)",
@@ -295,7 +296,8 @@ class OddsClient:
 
         body = response.json()
         data = body.get("data") or None
-        game = self._filter_bookmakers([data], target_bookmakers)[0] if data else None
+        game = self._filter_bookmakers([data], target_bookmakers,
+                                       _as_time(body.get("timestamp")) or when)[0] if data else None
         result = {
             "sport": sport_alias,
             "event_id": event_id,
@@ -435,7 +437,7 @@ class OddsClient:
 
     def _filter_bookmakers(
         self, games: list[dict], target_bookmakers: set[str]
-    ) -> list[dict]:
+    , as_of: Optional[datetime] = None) -> list[dict]:
         """
         Filter each game's bookmakers to only include our configured set,
         with unusable prices dropped and exchange fees added.
@@ -457,7 +459,7 @@ class OddsClient:
                 # Prices that aren't real are dropped, then exchange prices get
                 # their fees added (see src/exchange_fees.py)
                 game_copy["bookmakers"] = [
-                    apply_exchange_fees(screen_prices(bm))
+                    apply_exchange_fees(screen_prices(bm), as_of)
                     for bm in game_copy["bookmakers"]
                     if bm.get("key") in target_bookmakers
                 ]

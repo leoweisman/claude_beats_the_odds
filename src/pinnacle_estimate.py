@@ -335,7 +335,7 @@ def from_ladder(pick: Pick, ladder: dict[float, float], models: dict[str, Outcom
     q = models[pick.bet_type].convert(ladder[anchor], anchor, x)
     fair = q if side == "over" else 1 - q
     est.fair_probability = round(fair, 4)
-    est.clv_pct = round(american_to_decimal(pick.odds) * fair - 1.0, 4)
+    est.clv_pct = round(american_to_decimal(pick.paid_odds or pick.odds) * fair - 1.0, 4)
     return est
 
 
