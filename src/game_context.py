@@ -144,7 +144,7 @@ def find_espn_game(game: dict[str, Any], espn_games: list[dict[str, Any]]) -> Op
 # Market numbers (median across books)
 # ---------------------------------------------------------------------------
 
-def market_consensus(game: Optional[dict[str, Any]], bookmaker_keys: list[str] | None = None) -> dict[str, Optional[float]]:
+def market_consensus(game: Optional[dict[str, Any]], bookmaker_keys: list[str] | None = None, home_team: Optional[str] = None) -> dict[str, Optional[float]]:
     """
     The median main-market numbers for a game across the books in the data.
 
@@ -161,6 +161,8 @@ def market_consensus(game: Optional[dict[str, Any]], bookmaker_keys: list[str] |
     if not game:
         return result
     home, away = game.get("home_team", ""), game.get("away_team", "")
+    if home_team and home_team == away:          # the snapshot lists our record's teams the other way round
+        home, away = away, home
     spreads, totals, home_ml, away_ml = [], [], [], []
     for bookmaker in game.get("bookmakers", []):
         if bookmaker_keys is not None and bookmaker.get("key") not in bookmaker_keys:

@@ -155,8 +155,21 @@ def read_scores(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "completed": bool(event.get("completed")),
             "home_score": points.get(event.get("home_team")),
             "away_score": points.get(event.get("away_team")),
+            "points": points,                                   # by team name (scores_for)
         }
     return by_id
+
+
+def scores_for(entry: dict[str, Any], home_team: str, away_team: str) -> tuple[Optional[int], Optional[int]]:
+    """
+    (home, away) points for OUR home and away teams, by name: the scores feed can list a neutral-site game the
+    other way round from our record (Army–Navy, Week 15, 2026; Dec 15, 2026). Falls back to the feed's order
+    only if a name isn't in it.
+    """
+    points = entry.get("points") or {}
+    if home_team in points and away_team in points:
+        return points[home_team], points[away_team]
+    return entry.get("home_score"), entry.get("away_score")
 
 
 def grade_from_scores(
@@ -203,12 +216,13 @@ def grade_from_scores(
         if not game["completed"]:
             reasons[pick.pick_id] = "game was not final when the results job ran"
             continue
-        if game["home_score"] is None or game["away_score"] is None:
+        home_score, away_score = scores_for(game, pick.home_team, pick.away_team)
+        if home_score is None or away_score is None:
             reasons[pick.pick_id] = "The-Odds-API marked the game final but gave no score"
             continue
 
         try:
-            apply_grade(pick, game["home_score"], game["away_score"], db_path)
+            apply_grade(pick, home_score, away_score, db_path)
         except GradingError as e:
             reasons[pick.pick_id] = str(e)
 
@@ -591,8 +605,9 @@ def fill_game_results(
     for game in games:
         if game.home_score is None and game.commence_time is not None and game.commence_time <= now:
             final = scores.get(game.game_id)
-            if final and final["completed"] and final["home_score"] is not None and final["away_score"] is not None:
-                update_game_results(game, db_path, home_score=final["home_score"], away_score=final["away_score"])
+            home_score, away_score = scores_for(final, game.home_team, game.away_team) if final else (None, None)
+            if final and final["completed"] and home_score is not None and away_score is not None:
+                update_game_results(game, db_path, home_score=home_score, away_score=away_score)
 
     by_kickoff: dict[datetime, list[AnalyzedGame]] = {}
     for game in games:
@@ -625,7 +640,7 @@ def fill_game_results(
             if closing_game is None:
                 problems.append(f"{game.away_team} at {game.home_team}: not in the closing odds snapshot")
                 continue
-            market = market_consensus(closing_game, bookmaker_keys)
+            market = market_consensus(closing_game, bookmaker_keys, home_team=game.home_team)
             update_game_results(
                 game, db_path,
                 closing_snapshot_time=timestamp or kickoff,
