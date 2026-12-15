@@ -43,11 +43,10 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 | When (ET) | What |
 |---|---|
-| Sun Nov 15, 10:00 / 10:15 AM | Week 11 pick reviews (both arms) |
-| Mon Nov 16, 2:00 / 2:15 AM | Final results runs; Week 11 results emails (laptop open and plugged in) |
-| Mon Nov 16, morning | Week 11 pass reviews by hand (Self-Improving), before the rebuild |
-| Mon Nov 16, 12:00 PM | Self-Improving lessons rebuild for Week 12 |
-| Tue Nov 17, 11:00 PM | Week 12, both arms (laptop open and plugged in) |
+| Tue Dec 15, 7:30 PM | Self-Improving re-run, North Texas–Buffalo (look 2 of 3 deferrals; the feed now lists the teams the other way round, which the Dec 15 team-name fix handles) |
+| Nightly 11:00 / 11:01 PM | Postseason runs (Self-Improving, Option B): bowls within 96 hours; CFP quarterfinals Sun Dec 20 |
+| Sun Dec 20, 2:15 / 2:30 AM | First postseason results (Self-Improving, Option B); laptop open and plugged in |
+| Before Sun Dec 20 | Phase 2: pass reviews in the review jobs, rebuild check, game category in CSV/report/compare_arms, postseason results check, stale-rankings warning off for postseason |
 
 ## Watch items
 
