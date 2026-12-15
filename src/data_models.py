@@ -70,6 +70,11 @@ class Pick(BaseModel):
         description="The number picked: spread points (e.g. -3.5) or the total (e.g. 47.5). None for moneylines",
     )
     odds: int = Field(description="American odds at time of pick (e.g., -110, +150)")
+    paid_odds: Optional[int] = Field(
+        default=None, exclude=True,
+        description="Never stored: the after-fee price of a Novig pick logged at its quoted price (Dec 1-15, "
+                    "2026), set when picks are read; P/L and CLV use it (src/exchange_fees.py)",
+    )
     bookmaker: str = Field(
         default="",
         description="Which bookmaker the odds came from (display name, e.g. 'FanDuel')",

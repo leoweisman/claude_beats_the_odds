@@ -66,7 +66,8 @@ def test_every_pick_field_is_stored(tmp_path):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(picks)")}
     conn.close()
 
-    assert set(Pick.model_fields) <= columns
+    stored = {name for name, f in Pick.model_fields.items() if not f.exclude}     # paid_odds is never stored
+    assert stored <= columns
 
 
 def test_json_log_is_written(tmp_path):

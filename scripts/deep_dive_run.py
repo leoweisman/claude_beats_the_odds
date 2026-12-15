@@ -31,6 +31,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.exchange_fees import fee_adjust_games
 from src.claude_runner import DEFAULT_DEEP_DIVE_EFFORT, DEFAULT_MAX_TURNS, DEFAULT_MODEL, VALID_EFFORTS
 from src.config_loader import load_config
 from src.deep_dive import (
@@ -105,6 +106,8 @@ def load_games(args: argparse.Namespace) -> tuple[list[dict], str, datetime | No
 
     with open(path) as f:
         snapshot = json.load(f)
+    # Snapshots saved before the Novig fee fix (Dec 15, 2026) hold Novig's quoted prices
+    snapshot["games"] = fee_adjust_games(snapshot.get("games", []), snapshot.get("fetched_at"))
     print(f"  Using odds snapshot {path.name} (pulled {snapshot.get('fetched_at', '?')[:16]} UTC)")
     try:
         pulled = datetime.fromisoformat(snapshot.get("fetched_at", ""))

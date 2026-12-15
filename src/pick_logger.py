@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from src.exchange_fees import paid_odds_for
 from src.config_loader import PROJECT_ROOT
 from src.data_models import Pick
 
@@ -446,7 +447,9 @@ def _row_to_pick(row: sqlite3.Row) -> Pick:
     # Rows logged before bookmaker_key existed have NULL there
     if data.get("bookmaker_key") is None:
         data["bookmaker_key"] = ""
-    return Pick(**data)
+    pick = Pick(**data)
+    pick.paid_odds = paid_odds_for(pick.bookmaker_key, pick.odds, pick.timestamp)
+    return pick
 
 
 def _log_pick_sqlite(pick: Pick, db_path: Path | None = None) -> None:

@@ -19,7 +19,7 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from src.exchange_fees import screen_prices
+from src.exchange_fees import fee_adjust_games, screen_prices
 from src.arms import SI_SUNDAY_SNAPSHOTS_DIR
 from src.game_filter import EASTERN
 from src.odds_client import OddsClient
@@ -87,6 +87,7 @@ def load_sunday_snapshot(week: int, season: int, directory: Path | None = None) 
         # Files saved before unusable prices were screened out get screened here
         games = [dict(g, bookmakers=[screen_prices(b) for b in g["bookmakers"]]) if "bookmakers" in g else g
                  for g in data.get("games", [])]
+        games = fee_adjust_games(games, as_of)          # Novig's fee, for files saved before the Dec 15 fix
         candidate = {"as_of": as_of, "source": data.get("source", "historical"), "games": games, "path": path}
         noon = sunday_before(as_of)
         if best is None or abs(as_of - noon) < abs(best["as_of"] - sunday_before(best["as_of"])):
