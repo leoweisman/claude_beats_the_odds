@@ -208,12 +208,7 @@ def find_closing_lines(
         closing.notes.append("game not found in the closing odds snapshot")
         return closing
 
-    outcome_name = {
-        "home": closing_game.get("home_team", pick.home_team),
-        "away": closing_game.get("away_team", pick.away_team),
-        "over": "Over",
-        "under": "Under",
-    }[pick.selection_side]
+    outcome_name = _outcome_name(pick, closing_game)
     market_key = MARKET_KEYS.get(pick.bet_type)
     is_moneyline = pick.bet_type == "moneyline"
 
@@ -318,14 +313,26 @@ def calculate_price_clv(pick_odds: float, closing_odds: float) -> float:
     return american_to_decimal(pick_odds) / american_to_decimal(closing_odds) - 1.0
 
 
+def _team_name(pick: Pick, game: dict[str, Any], side: str) -> Optional[str]:
+    """
+    The odds data's name for the team on `side` ('home' or 'away') OF THE PICK: the pick's own team name when
+    the data uses it, whatever the data calls home. The odds feed can list a neutral-site game's teams the other
+    way round from one pull to the next (Army–Navy, Week 15, 2026: Army at home when it was analyzed, Navy at the
+    close), so positions are only the fallback (Dec 15, 2026).
+    """
+    names = {game.get("home_team"), game.get("away_team")}
+    mine = pick.home_team if side == "home" else pick.away_team
+    if mine in names:
+        return mine
+    return game.get("home_team" if side == "home" else "away_team", mine)
+
+
 def _outcome_name(pick: Pick, game: dict[str, Any]) -> Optional[str]:
-    """The outcome name the odds data uses for a pick's side."""
-    return {
-        "home": game.get("home_team", pick.home_team),
-        "away": game.get("away_team", pick.away_team),
-        "over": "Over",
-        "under": "Under",
-    }.get(pick.selection_side or "")
+    """The outcome name the odds data uses for a pick's side (its team by name; see _team_name)."""
+    side = pick.selection_side or ""
+    if side in ("home", "away"):
+        return _team_name(pick, game, side)
+    return {"over": "Over", "under": "Under"}.get(side)
 
 
 def prices_at_pick_line(
@@ -500,8 +507,8 @@ def _other_side_price(pick: Pick, games: list[Optional[dict[str, Any]]], book: s
         if not game:
             continue
         name = {
-            "home": game.get("away_team", pick.away_team),
-            "away": game.get("home_team", pick.home_team),
+            "home": _team_name(pick, game, "away"),
+            "away": _team_name(pick, game, "home"),
             "over": "Under",
             "under": "Over",
         }.get(pick.selection_side or "")

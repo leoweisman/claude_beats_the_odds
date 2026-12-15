@@ -17,6 +17,10 @@ Usage:
   # Narrow to a week, or correct a score entered wrongly
   python scripts/grade_pick.py --team "Iowa" --week 5 --home-score 20 --away-score 27 --regrade
 
+  # Also correct the game's analyzed-game records (final score, and the closing figures worked out again from
+  # the recorded close by team name), e.g. a pass-only game the feed listed the other way round (Dec 15, 2026)
+  python scripts/grade_pick.py --arm self_improving --team "Army" --week 15 --home-score 27 --away-score 24 --game-records --regrade
+
 Afterwards, to send the updated post-mortem email:
   python scripts/post_mortem.py --week 5 --resend
 """
@@ -36,6 +40,11 @@ from src.grading import GradingError, format_clv
 from src.odds_client import OddsClient
 from src.pick_logger import get_picks
 from src.results_job import apply_grade, fetch_closing_lines, find_picks_for_team
+from src.game_context import market_consensus
+from src.game_log import get_analyzed_games, update_game_results
+from src.line_path import recorded_close
+from src.odds_client import CLOSING_SNAPSHOTS_DIR
+from src.team_names import match_strength
 
 logging.basicConfig(
     level=logging.WARNING,
@@ -57,7 +66,43 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--yes", action="store_true", help="Don't ask for confirmation")
     parser.add_argument("--arm", default="control", choices=["control", "self_improving", "option_b"],
                         help="Which arm's picks to grade (default: control)")
+    parser.add_argument("--game-records", action="store_true",
+                        help="Also set the game's analyzed-game records: the final score (with --regrade, even if one is "
+                             "recorded) and the closing figures again from the recorded close, matched by team name")
     return parser.parse_args()
+
+
+def correct_game_records(args, season: int, db, config: dict) -> int:
+    """
+    The analyzed-game records of the game (this arm, every pull timing): final score as entered (home and away as
+    in OUR record), and the closing spread, total and moneylines worked out again from the recorded close by team
+    name. Post-mortem fields only (update_game_results refuses anything else). Returns how many records changed.
+    """
+    records = [g for g in get_analyzed_games(args.sport, season, args.week, db)
+               if max(match_strength(args.team, g.home_team), match_strength(args.team, g.away_team)) >= 2]
+    games = {(g.game_id, g.week) for g in records}
+    if len(games) != 1:
+        print(f"\n  Game records: {'no' if not games else 'more than one'} game matches '{args.team}'"
+              f"{'' if args.week is None else f' in Week {args.week}'}; add --week or a fuller name.")
+        return 0
+    changed = 0
+    for g in records:
+        fields = {}
+        if g.home_score is None or args.regrade:
+            fields.update(home_score=args.home_score, away_score=args.away_score)
+        if g.closing_snapshot_time is not None:
+            main, _, _, _ = recorded_close(g.game_id, CLOSING_SNAPSHOTS_DIR, snapshot_time=g.closing_snapshot_time)
+            if main is not None:
+                m = market_consensus(main, get_bookmakers(config), home_team=g.home_team)
+                fields.update(closing_home_spread=m["home_spread"], closing_total=m["total"],
+                              closing_home_ml=m["home_ml"], closing_away_ml=m["away_ml"])
+        if fields:
+            update_game_results(g, db, **fields)
+            changed += 1
+            print(f"    Game record ({g.pull_timing}): {g.away_team} {args.away_score}, {g.home_team} {args.home_score}"
+                  + (f"; closing {g.home_team} {fields['closing_home_spread']:+g}, total {fields['closing_total']}"
+                     if fields.get("closing_home_spread") is not None else ""))
+    return changed
 
 
 def main() -> int:
@@ -79,6 +124,14 @@ def main() -> int:
     picks = find_picks_for_team(args.team, args.sport, season, args.week, db)
     games = {(p.away_team, p.home_team, p.week) for p in picks}
     if not picks:
+        if args.game_records:
+            if not args.yes and (not sys.stdin.isatty() or input(
+                    "\n  No picks on this game; correct its game records? Home and away as in our record. [y/N]: "
+                    ).strip().lower() != "y"):
+                print("  Nothing was changed (add --yes to confirm when running without a keyboard).")
+                return 1 if not args.yes else 0
+            print("\n  No picks on this game; correcting its game records only:")
+            return 0 if correct_game_records(args, season, db, config) else 1
         print(f"\n  No picks found on a game involving '{args.team}' ({args.sport}, {season}).")
         return 1
     if len(games) > 1:
@@ -120,6 +173,10 @@ def main() -> int:
         get_picks(sport=args.sport, season=season, week=week, db_path=db),
         client, get_bookmakers(config), datetime.now(timezone.utc), db,
     )
+
+    if args.game_records:
+        print("\n  Game records:")
+        correct_game_records(args, season, db, config)
 
     print("\n  Result:")
     for pick in find_picks_for_team(args.team, args.sport, season, week, db):

@@ -224,8 +224,13 @@ def _chance(price: float) -> float:
     return 100 / (price + 100) if price > 0 else -price / (-price + 100)
 
 
-def pinnacle_ladder(games: Iterable[Optional[dict]], bet_type: str, book: str = "pinnacle") -> dict[float, float]:
-    """A book's two-sided lines for a spread or total in The-Odds-API game dicts (main and alternates)."""
+def pinnacle_ladder(games: Iterable[Optional[dict]], bet_type: str, book: str = "pinnacle",
+                    home_team: Optional[str] = None) -> dict[float, float]:
+    """
+    A book's two-sided lines for a spread or total in The-Odds-API game dicts (main and alternates). For a
+    spread, 'over' is `home_team`'s side when given (the pick's home team, by name: the feed can list a
+    neutral-site game the other way round; Dec 15, 2026), else each game dict's own home team.
+    """
     sides: dict[float, dict[str, int]] = {}
     for game in games:
         if not game or "bookmakers" not in game:
@@ -241,7 +246,8 @@ def pinnacle_ladder(games: Iterable[Optional[dict]], bet_type: str, book: str = 
                         continue
                     if bet_type == "total":
                         x, side = float(o["point"]), "over" if o["name"] == "Over" else "under"
-                    elif o["name"] == game.get("home_team"):
+                    elif o["name"] == (home_team if home_team in (game.get("home_team"), game.get("away_team"))
+                                       else game.get("home_team")):
                         x, side = -float(o["point"]), "over"
                     else:
                         x, side = float(o["point"]), "under"
@@ -560,7 +566,7 @@ def estimate_one(item_id: str, kind: str, pick: Pick, games: list[dict], models:
                  oddspapi=None) -> Estimate:
     """One bet: from Pinnacle's lines at the close if it had any for the market, else the OddsPapi fallback."""
     base = _base(item_id, kind, pick, pick.closing_snapshot_time)
-    ladder = pinnacle_ladder(games, pick.bet_type)
+    ladder = pinnacle_ladder(games, pick.bet_type, home_team=pick.home_team)
     if ladder:
         return from_ladder(pick, ladder, models, base, "close")
     return from_oddspapi(pick, oddspapi, models, base)
