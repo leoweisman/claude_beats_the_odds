@@ -61,5 +61,5 @@ Loaded into every session through `CLAUDE.md`. Holds only what changes week to w
 
 ## Git
 
-- All master commits through `fed660f` were pushed Oct 28. Push only when the operator asks.
-- Unpushed on master: everything after `fed660f`.
+- Pushed to GitHub (now public) on Tue Dec 15, 2026: everything through `cccd19b`. Push only when the operator asks.
+- Unpushed on master: anything after `cccd19b`.
